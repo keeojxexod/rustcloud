@@ -127,8 +127,8 @@ check "navigation apps files" 1 "$R"
 
 # --- XML PROPFIND валиден (регрессия: потерянный закрывающий тег ломал всех клиентов)
 curl -s -u $AUTH -X PROPFIND $DAV/ -H "Depth: 1" --data \
-  '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>' > /tmp/propfind.xml
-python -c "import xml.dom.minidom,sys; xml.dom.minidom.parse('/tmp/propfind.xml')" 2>/dev/null
+  '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>' \
+  | python -c "import sys,xml.dom.minidom; xml.dom.minidom.parseString(sys.stdin.buffer.read())" 2>/dev/null
 check "propfind xml well-formed" 0 $?
 
 # --- уборка
