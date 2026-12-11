@@ -357,6 +357,7 @@ pub(crate) async fn dav_handler(
         let _ = fs::create_dir_all(target.parent().unwrap_or(Path::new(".")));
         // If-Match: проверка конфликта ДО записи — клиент шлёт etag существующего
         // файла (propagateupload.cpp:823). Несовпадение -> 412.
+        let existed_before = target.exists();
         if let Some(v) = headers.get("If-Match").and_then(|v| v.to_str().ok()) {
             match fs::metadata(&target) {
                 Ok(_) if etag_of(&target) == v => {}
@@ -365,6 +366,7 @@ pub(crate) async fn dav_handler(
         }
         match fs::write(&target, &body) {
             Ok(_) => {
+                let md_existed = existed_before;
                 // X-OC-MTime: клиент просит сохранить время модификации.
                 let mut mtime_accepted = false;
                 if let Some(v) = headers.get("X-OC-MTime").and_then(|v| v.to_str().ok()) {
@@ -374,7 +376,12 @@ pub(crate) async fn dav_handler(
                         }
                     }
                 }
-                let mut resp = StatusCode::CREATED.into_response();
+                // Создание файла -> 201, перезапись существующего -> 204 (как у NC).
+                let mut resp = if md_existed {
+                    StatusCode::NO_CONTENT.into_response()
+                } else {
+                    StatusCode::CREATED.into_response()
+                };
                 let h = resp.headers_mut();
                 let etag = etag_of(&target);
                 h.insert("ETag", etag.parse().unwrap());
@@ -462,12 +469,26 @@ pub(crate) async fn dav_handler(
         }
     } else if m == "PROPPATCH" {
         // Клиенты ставят избранное через <oc:favorite>1|0</oc:favorite>.
-        // Прочие свойства игнорируем, но отвечаем "всё установлено".
+        // Прочие свойства игнорируем. В ответе эхом возвращаем установленный
+        // <oc:favorite> со значением — как у настоящего сервера (иначе клиенты
+        // считают свойство не установленным).
         let b = String::from_utf8_lossy(&body);
         if let Some(v) = parse_oc_favorite(&b) {
             favorite_set(&state, &target, v);
         }
-        xml_error_multistatus(&dav_href(&state, &user, &target))
+        let fav = if favorite_get(&state, &target) { 1 } else { 0 };
+        let href = dav_href(&state, &user, &target);
+        let resp_body = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+             <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\
+             <d:response><d:href>{href}</d:href>\
+             <d:propstat><d:prop><oc:favorite>{fav}</oc:favorite></d:prop>\
+             <d:status>HTTP/1.1 200 OK</d:status></d:propstat>\
+             </d:response></d:multistatus>"
+        );
+        let mut resp = (StatusCode::MULTI_STATUS, resp_body).into_response();
+        resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+        resp
     } else {
         // LOCK/UNLOCK/POST и прочее: фиктивный успех.
         StatusCode::OK.into_response()

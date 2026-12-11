@@ -73,7 +73,7 @@ check "etag changes on write" changed "$([ "$E1" != "$E2" ] && echo changed || e
 printf 'ifmatch v1
 ' | curl -s -o /dev/null -u $AUTH -T - $DAV/smoke/im.txt
 ET=$(curl -s -u $AUTH -X PROPFIND $DAV/smoke/im.txt | grep -o '<d:getetag>[^<]*' | cut -d'>' -f2)
-check "if-match correct -> 201" 201 "$(printf 'ifmatch v2
+check "if-match correct -> 204 (overwrite)" "$(printf 'ifmatch v2
 ' | curl -s -o /dev/null -w '%{http_code}' -u $AUTH -T - -H "If-Match: $ET" $DAV/smoke/im.txt)"
 check "if-match stale -> 412" 412 "$(printf 'ifmatch v3
 ' | curl -s -o /dev/null -w '%{http_code}' -u $AUTH -T - -H "If-Match: $ET" $DAV/smoke/im.txt)"
