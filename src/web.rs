@@ -102,7 +102,7 @@ pub(crate) async fn preview(
     };
     let path = match paths
         .into_iter()
-        .find(|p| crate::util::file_id_of(std::path::Path::new(p)) == file_id)
+        .find(|p| crate::util::file_id_of(&state, std::path::Path::new(p)) == file_id)
     {
         Some(p) => std::path::PathBuf::from(p),
         None => {
@@ -206,10 +206,16 @@ pub(crate) async fn log_requests(
         .unwrap_or("");
     let accept = headers.get("Accept").and_then(|v| v.to_str().ok()).unwrap_or("");
     let resp = next.run(request).await;
+    let size = resp
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("?")
+        .to_string();
     println!(
-        "{} {method} {} -> {} [ip={addr} user={user} depth={depth} destination={dest} accept={accept} ua={ua}]",
+        "{} {method} {} -> {} [size={size} ip={addr} user={user} depth={depth} destination={dest} accept={accept} ua={ua}]",
         chrono_like_now(),
-        uri.path(),
+        uri.path_and_query().map(|x| x.as_str()).unwrap_or(uri.path()),
         resp.status().as_u16()
     );
     resp

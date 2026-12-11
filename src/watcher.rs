@@ -53,7 +53,7 @@ pub(crate) async fn storage_watcher(state: AppState) {
                     // точечного списка вместо полного рескана.
                     let mut cur = Some(p.as_path());
                     while let Some(path) = cur {
-                        pending_ids.insert(file_id_of(path));
+                        pending_ids.insert(file_id_of(&state, path));
                         cur = path.parent();
                     }
                 }

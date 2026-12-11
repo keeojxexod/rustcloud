@@ -32,11 +32,14 @@ pub(crate) fn etag_of(path: &Path) -> String {
     format!("\"{:016x}\"", h.finish())
 }
 
-/// Числовой id, стабильный между запросами (хеш полного пути).
-
-pub(crate) fn file_id_of(path: &Path) -> u64 {
+/// Числовой id, стабильный между запусками: хеш пути относительно корня
+/// хранилища (все слэши '/'). Полный абсолютный путь нельзя — каноникализация
+/// и префиксы \\?\ меняют строку, и все fileId «плывут» между перезапусками.
+pub(crate) fn file_id_of(state: &crate::state::AppState, path: &Path) -> u64 {
+    let rel = path.strip_prefix(&state.storage_root).unwrap_or(path);
+    let norm = rel.to_string_lossy().replace('\\', "/");
     let mut h = DefaultHasher::new();
-    path.to_string_lossy().hash(&mut h);
+    norm.hash(&mut h);
     h.finish() % 10_000_000_000
 }
 

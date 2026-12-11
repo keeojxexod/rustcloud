@@ -335,7 +335,7 @@ pub(crate) async fn dav_handler(
                 let etag = etag_of(&target);
                 h.insert("ETag", etag.parse().unwrap());
                 h.insert("OC-ETag", etag.parse().unwrap());
-                h.insert("OC-FileID", file_id_of(&target).to_string().parse().unwrap());
+                h.insert("OC-FileID", file_id_of(&state, &target).to_string().parse().unwrap());
                 if mtime_accepted {
                     h.insert("X-OC-MTime", HeaderValue::from_static("accepted"));
                 }
@@ -520,7 +520,7 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
             "{props}<oc:favorite>{}</oc:favorite>",
             if favorite_get(state, entry) { 1 } else { 0 }
         );
-        let fid = file_id_of(entry);
+        let fid = file_id_of(state, entry);
         // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
         // сервера: Android-клиент показывает oc:size для папок.
         let size = if is_dir { folder_size(state, entry) } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
