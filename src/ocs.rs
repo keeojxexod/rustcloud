@@ -277,3 +277,23 @@ pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: Header
         &headers,
     )
 }
+
+/// GET /ocs/v2.php/apps/user_status/api/v1/user_status — текущий статус пользователя.
+
+pub(crate) async fn user_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    ocs_response(
+        serde_json::json!({
+            "userId": user,
+            "message": null,
+            "messageIsPredefined": false,
+            "icon": null,
+            "clearAt": null,
+            "status": "online",
+            "statusIsUserDefined": false
+        }),
+        &headers,
+    )
+}
