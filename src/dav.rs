@@ -139,84 +139,8 @@ pub(crate) fn propfind_response(state: &AppState, user: &str, target: &Path, dep
         entries.extend(children);
     }
 
-    let mut responses = String::new();
-    for entry in &entries {
-        let href = dav_href(state, user, entry);
-        let is_dir = entry.is_dir();
-        let props = if is_dir {
-            let (used, free) = quota(state, user);
-            format!(
-                "<d:getlastmodified>{}</d:getlastmodified>\
-                 <d:resourcetype><d:collection/></d:resourcetype>\
-                 <d:quota-used-bytes>{used}</d:quota-used-bytes>\
-                 <d:quota-available-bytes>{free}</d:quota-available-bytes>\
-                 <d:getetag>{}</d:getetag>\
-                 <oc:permissions>GWDNCKR</oc:permissions>",
-                http_date(entry),
-                folder_etag(state, entry)
-            )
-        } else {
-            let size = fs::metadata(entry).map(|m| m.len()).unwrap_or(0);
-            let name = entry.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            format!(
-                "<d:getlastmodified>{}</d:getlastmodified>\
-                 <d:resourcetype/>\
-                 <d:getcontentlength>{size}</d:getcontentlength>\
-                 <d:getetag>{}</d:getetag>\
-                 <d:getcontenttype>{}</d:getcontenttype>\
-                 <oc:permissions>GWDNVWR</oc:permissions>",
-                http_date(entry),
-                etag_of(entry),
-                guess_mime(&name),
-            )
-        };
-        let props = format!(
-            "{props}<oc:favorite>{}</oc:favorite>",
-            if favorite_get(state, entry) { 1 } else { 0 }
-        );
-        let fid = file_id_of(entry);
-        // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
-        // сервера: Android-клиент показывает oc:size для папок.
-        let size = if is_dir { folder_size(state, entry) } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
-        // Превью заявляем только для картинок — их умеет отдавать /index.php/core/preview.
-        let has_preview = !is_dir
-            && matches!(
-                entry
-                    .extension()
-                    .map(|e| e.to_ascii_lowercase().to_string_lossy().into_owned())
-                    .as_deref(),
-                Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp")
-            );
-        let mut props = format!(
-            "{props}<oc:id>{fid:08x}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
-             <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>{}</nc:has-preview>",
-            if has_preview { "true" } else { "false" }
-        );
-        // data-fingerprint — только на корне синхронизации (Depth 0/1 на самом target).
-        if entry == target && (depth == "0" || depth == "1") {
-            props.push_str("<oc:data-fingerprint></oc:data-fingerprint>");
-        }
-        responses.push_str(&format!(
-            "<d:response><d:href>{href}</d:href>\
-             <d:propstat><d:prop>{props}</d:prop>\
-             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
-        ));
-    }
-
-    let body = format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" \
-         xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\">\
-         {responses}</d:multistatus>"
-    );
-
-    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
-    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
-    resp.headers_mut().insert("DAV", HeaderValue::from_static("1, 3"));
-    resp.headers_mut().insert("MS-Author-Via", HeaderValue::from_static("DAV"));
-    resp
+    entries_multistatus(state, user, &entries)
 }
-
 pub(crate) fn xml_error_multistatus(href: &str) -> Response {
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
@@ -267,6 +191,28 @@ pub(crate) async fn dav_handler(
         );
         resp.headers_mut().insert("MS-Author-Via", HeaderValue::from_static("DAV"));
         return resp;
+    }
+
+    if m == "REPORT" {
+        // oc:filter-files с правилом favorite — выборка избранных (экран "Избранное" Android).
+        let b = String::from_utf8_lossy(&body);
+        if b.contains("filter-files") && b.contains("favorite") {
+            let prefix = path_str(&target);
+            let favs: Vec<PathBuf> = {
+                let conn = state.db.lock().unwrap();
+                let mut stmt = match conn.prepare("SELECT path FROM favorites WHERE path LIKE ?1 || '%'") {
+                    Ok(s) => s,
+                    Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+                stmt.query_map([prefix], |r| r.get::<_, String>(0))
+                    .ok()
+                    .map(|rows| rows.filter_map(|r| r.ok()).map(PathBuf::from).collect())
+                    .unwrap_or_default()
+            };
+            let entries: Vec<PathBuf> = favs.into_iter().filter(|p| p.exists()).collect();
+            return entries_multistatus(&state, &user, &entries);
+        }
+        return StatusCode::BAD_REQUEST.into_response();
     }
 
     if m == "PROPFIND" {
@@ -533,3 +479,78 @@ mod tests {
         assert_eq!(parse_oc_favorite("<d:prop><d:getlastmodified/></d:prop>"), None);
     }
 }
+
+/// Multistatus для списка путей (PROPFIND и REPORT filter-files).
+pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathBuf]) -> Response {
+    let mut responses = String::new();
+    for entry in entries.iter() {
+        let href = dav_href(state, user, entry);
+        let is_dir = entry.is_dir();
+        let props = if is_dir {
+            let (used, free) = quota(state, user);
+            format!(
+                "<d:getlastmodified>{}</d:getlastmodified>\
+                 <d:resourcetype><d:collection/></d:resourcetype>\
+                 <d:quota-used-bytes>{used}</d:quota-used-bytes>\
+                 <d:quota-available-bytes>{free}</d:quota-available-bytes>\
+                 <d:getetag>{}</d:getetag>\
+                 <oc:permissions>GWDNCKR</oc:permissions>",
+                http_date(entry),
+                folder_etag(state, entry)
+            )
+        } else {
+            let size = fs::metadata(entry).map(|m| m.len()).unwrap_or(0);
+            let name = entry.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            format!(
+                "<d:getlastmodified>{}</d:getlastmodified>\
+                 <d:resourcetype/>\
+                 <d:getcontentlength>{size}</d:getcontentlength>\
+                 <d:getetag>{}</d:getetag>\
+                 <d:getcontenttype>{}</d:getcontenttype>\
+                 <oc:permissions>GWDNVWR</oc:permissions>",
+                http_date(entry),
+                etag_of(entry),
+                guess_mime(&name),
+            )
+        };
+        let props = format!(
+            "{props}<oc:favorite>{}</oc:favorite>",
+            if favorite_get(state, entry) { 1 } else { 0 }
+        );
+        let fid = file_id_of(entry);
+        // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
+        // сервера: Android-клиент показывает oc:size для папок.
+        let size = if is_dir { folder_size(state, entry) } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
+        // Превью заявляем только для картинок — их умеет отдавать /index.php/core/preview.
+        let has_preview = !is_dir
+            && matches!(
+                entry
+                    .extension()
+                    .map(|e| e.to_ascii_lowercase().to_string_lossy().into_owned())
+                    .as_deref(),
+                Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp")
+            );
+        let mut props = format!(
+            "{props}<oc:id>{fid:08x}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
+             <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>{}</nc:has-preview>",
+            if has_preview { "true" } else { "false" }
+        );
+        // data-fingerprint: только на корнях синхронизации (первый entry — сам target).
+        if entries.len() > 1 && entry == &entries[0] {
+            props.push_str("<oc:data-fingerprint></oc:data-fingerprint>");
+        }
+        responses.push_str(&format!(
+            "<d:response><d:href>{href}</d:href>\
+             <d:propstat><d:prop>{props}</d:prop>\
+             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        ));
+    }
+
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"          xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\">         {responses}</d:multistatus>"
+    );
+    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
+    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+    resp
+}
+
