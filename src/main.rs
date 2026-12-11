@@ -148,6 +148,7 @@ async fn main() {
         .route("/ocs/v2.php/core/navigation/apps", get(navigation_apps))
         // Аватар: заглушка 200 image/png (как генерирует настоящий сервер).
         .route("/remote.php/dav/avatars/{*rest}", get(avatar))
+        .route("/index.php/avatar/{*rest}", get(avatar))
         .route("/ocs/v1.php/cloud/capabilities", get(capabilities))
         .route("/ocs/v2.php/cloud/capabilities", get(capabilities))
         .route("/ocs/v1.php/cloud/user", get(ocs_user))
