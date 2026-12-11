@@ -8,3 +8,4 @@ stderr.out
 config.json
 scratch/
 uploads/
+.etag-salt
