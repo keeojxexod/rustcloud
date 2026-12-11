@@ -125,6 +125,12 @@ rm -f data/demo/smokefile-xyz.txt
 R=$(curl -s -u $AUTH $BASE/ocs/v2.php/core/navigation/apps | grep -c '"id":"files"')
 check "navigation apps files" 1 "$R"
 
+# --- XML PROPFIND валиден (регрессия: потерянный закрывающий тег ломал всех клиентов)
+curl -s -u $AUTH -X PROPFIND $DAV/ -H "Depth: 1" --data \
+  '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>' > /tmp/propfind.xml
+python -c "import xml.dom.minidom,sys; xml.dom.minidom.parse('/tmp/propfind.xml')" 2>/dev/null
+check "propfind xml well-formed" 0 $?
+
 # --- уборка
 curl -s -o /dev/null -u $AUTH -X DELETE $DAV/smoke/
 
