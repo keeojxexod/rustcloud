@@ -131,8 +131,13 @@ pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap) 
         "id": user,
         "display-name": user,
         "email": format!("{user}@fake.local"),
+        // "quota" — лимит пользователя (как у настоящего сервера; клиенты
+        // вроде Android ждут это поле в ответе cloud/user).
         "quota": {"free": free, "used": used, "total": total,
-                  "relative": relative, "definition": "default"},
+                  "relative": relative, "quota": total, "definition": "default"},
+        "displayname": user,
+        "firstLoginTimestamp": 0,
+        "lastLoginTimestamp": 0,
         "enabled": true,
         "groups": [],
         "language": "ru",
@@ -266,13 +271,25 @@ pub(crate) async fn shares_empty(State(state): State<AppState>, headers: HeaderM
 /// GET .../apps/files_sharing/api/v1/sharees — поиск получателей шаринга (пустой).
 
 pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(_) = check_basic_auth(&headers, &state) else {
+    let Some(user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
     ocs_response(
         serde_json::json!({
-            "exact": {"users": [], "groups": [], "remotes": []},
-            "users": [], "groups": [], "remotes": []
+            // Полный набор ключей, как у настоящего сервера: клиенты
+            // разбирают все массивы и падают на отсутствующих.
+            "exact": {"users": [], "groups": [], "remotes": [],
+                      "remote_groups": [], "emails": [], "circles": [], "rooms": []},
+            "users": [{
+                "label": user,
+                "subline": "",
+                "icon": "icon-user",
+                "value": {"shareType": 0, "shareWith": user},
+                "shareWithDisplayNameUnique": user,
+                "status": {"status": "online", "message": null, "icon": null, "clearAt": null}
+            }],
+            "groups": [], "remotes": [], "remote_groups": [], "emails": [],
+            "circles": [], "rooms": [], "lookup": []
         }),
         &headers,
     )
