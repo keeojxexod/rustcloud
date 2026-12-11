@@ -86,6 +86,7 @@ pub(crate) async fn capabilities(headers: HeaderMap) -> Response {
             "dav": {"chunking": "1.0"},
             "files": {"bigfilechunking": false, "versioning": false,
                       "undelete": false, "favorites": true},
+            "activity": {"apiv2": ["filters", "filters-api", "previews", "rich-strings"]},
             "files_sharing": {
                 "api_enabled": true,
                 "public": {
@@ -313,4 +314,23 @@ pub(crate) async fn user_status(State(state): State<AppState>, headers: HeaderMa
         }),
         &headers,
     )
+}
+
+/// GET/POST /ocs/v2.php/apps/activity/api/v2/activity/filter — лента активности.
+/// У нас нет событий, отдаём пустой список (экран "Избранное" клиента).
+
+pub(crate) async fn activity_empty(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(_) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    ocs_response(serde_json::json!([]), &headers)
+}
+
+/// DELETE /ocs/v2.php/core/apppassword — клиент отзывает пароль приложения при выходе.
+
+pub(crate) async fn apppassword_delete(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(_) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    ocs_response(serde_json::json!({}), &headers)
 }
