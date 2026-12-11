@@ -169,7 +169,10 @@ async fn main() {
         )
         .route("/ocs/v2.php/apps/user_status/api/v1/user_status", get(user_status))
         .route("/ocs/v2.php/apps/activity/api/v2/activity/filter", any(activity_empty))
-        .route("/ocs/v2.php/apps/notifications/api/v2/push", post(push_register))
+        .route(
+            "/ocs/v2.php/apps/notifications/api/v2/push",
+            post(push_register).delete(push_register),
+        )
         .route("/ocs/v2.php/core/apppassword", delete(apppassword_delete))
         .route("/ocs/v1.php/apps/files_sharing/api/v1/shares", any(shares_empty))
         .route("/ocs/v2.php/apps/files_sharing/api/v1/shares", any(shares_empty))
