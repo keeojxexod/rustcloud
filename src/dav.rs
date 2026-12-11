@@ -535,7 +535,9 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
             );
         let mut props = format!(
             "{props}<oc:id>{fid:08x}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
-             <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>{}</nc:has-preview>",
+             <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>{}\
+             <nc:sharees/><oc:owner-id>{user}</oc:owner-id>\
+             <oc:owner-display-name>{user}</oc:owner-display-name>",
             if has_preview { "true" } else { "false" }
         );
         // data-fingerprint: только на корнях синхронизации (первый entry — сам target).
