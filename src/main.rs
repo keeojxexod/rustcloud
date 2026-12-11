@@ -46,6 +46,7 @@ use push::ws_handler;
 use state::{AppState, PushPayload};
 use watcher::storage_watcher;
 use web::{app_icon_svg, avatar, heartbeat, index, log_requests, status_php};
+use util::init_etag_salt;
 
 #[tokio::main]
 async fn main() {
@@ -196,6 +197,7 @@ async fn main() {
         .unwrap_or_else(|e| panic!("не удалось занять порт {addr}: {e}"));
     println!("Rustcloud on http://{addr}");
     println!("Storage root: {}", state.storage_root.display());
+    init_etag_salt(&state);
     println!("Users: {}", state.users.keys().cloned().collect::<Vec<_>>().join(", "));
 
     // Наблюдатель хранилища для notify_push

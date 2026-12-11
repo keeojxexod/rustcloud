@@ -242,16 +242,39 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 pub(crate) static ETAG_SALT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
+/// Загрузить/создать постоянный salt etag'ов из файла рядом с index.db.
+///
+/// Salt должен переживать рестарты: иначе etag всех папок меняется при каждом
+/// запуске сервера и клиенты считают все файлы изменёнными (у Android это
+/// даёт массовые ложные конфликты).
+pub(crate) fn init_etag_salt(state: &crate::state::AppState) {
+    let salt_path = state
+        .storage_root
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(".etag-salt");
+    let salt = std::fs::read_to_string(&salt_path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+                .hash(&mut h);
+            let s = h.finish();
+            let _ = std::fs::write(&salt_path, format!("{s}\n"));
+            s
+        });
+    let _ = ETAG_SALT.set(salt);
+}
+
 pub(crate) fn etag_salt() -> u64 {
     *ETAG_SALT.get_or_init(|| {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        std::time::SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-            .hash(&mut h);
-        h.finish()
+        // Фолбэк, если init_etag_salt не вызван (например, в тестах).
+        0
     })
 }
 
