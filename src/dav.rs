@@ -178,9 +178,19 @@ pub(crate) fn propfind_response(state: &AppState, user: &str, target: &Path, dep
         // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
         // сервера: Android-клиент показывает oc:size для папок.
         let size = if is_dir { folder_size(state, entry) } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
+        // Превью заявляем только для картинок — их умеет отдавать /index.php/core/preview.
+        let has_preview = !is_dir
+            && matches!(
+                entry
+                    .extension()
+                    .map(|e| e.to_ascii_lowercase().to_string_lossy().into_owned())
+                    .as_deref(),
+                Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp")
+            );
         let mut props = format!(
             "{props}<oc:id>{fid:08x}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
-             <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>false</nc:has-preview>"
+             <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>{}</nc:has-preview>",
+            if has_preview { "true" } else { "false" }
         );
         // data-fingerprint — только на корне синхронизации (Depth 0/1 на самом target).
         if entry == target && (depth == "0" || depth == "1") {

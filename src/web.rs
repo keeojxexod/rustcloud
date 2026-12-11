@@ -54,6 +54,66 @@ pub(crate) async fn avatar() -> Response {
     resp
 }
 
+/// GET /index.php/core/preview?fileId=... — превью: отдаём сам файл (без
+/// масштабирования; для эскизов на мобильных это достаточно быстро).
+
+pub(crate) async fn preview(
+    axum::extract::State(state): axum::extract::State<crate::state::AppState>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    use crate::auth::check_basic_auth;
+    use crate::index::path_str;
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let _ = user;
+    let q = query.unwrap_or_default();
+    let file_id: u64 = q
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("fileId="))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if file_id == 0 {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    // Обратный lookup fileId -> путь: наш file_id — хеш полного пути.
+    let paths: Vec<String> = {
+        let conn = state.db.lock().unwrap();
+        let mut stmt = match conn.prepare("SELECT path FROM files") {
+            Ok(s) => s,
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|rows| rows.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
+    };
+    for p in paths {
+        if crate::util::file_id_of(std::path::Path::new(&p)) == file_id {
+            if let Ok(bytes) = std::fs::read(&p) {
+                let mime = guess_mime(
+                    &std::path::Path::new(&p)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                );
+                let mime_header = HeaderValue::from_str(mime)
+                    .unwrap_or(HeaderValue::from_static("application/octet-stream"));
+                return (
+                    [
+                        ("content-type", mime_header),
+                        ("cache-control", HeaderValue::from_static("max-age=3600")),
+                    ],
+                    bytes,
+                )
+                    .into_response();
+            }
+        }
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
 pub(crate) async fn index() -> Response {
     axum::Json(serde_json::json!({
         "productname": "Nextcloud (fake)",

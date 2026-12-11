@@ -45,7 +45,7 @@ use ocs::{capabilities, navigation_apps, notifications_empty, ocs_user, predefin
 use push::ws_handler;
 use state::{AppState, PushPayload};
 use watcher::storage_watcher;
-use web::{app_icon_svg, avatar, heartbeat, index, log_requests, status_php};
+use web::{app_icon_svg, avatar, heartbeat, index, log_requests, preview, status_php};
 use util::init_etag_salt;
 
 #[tokio::main]
@@ -150,6 +150,7 @@ async fn main() {
         // Аватар: заглушка 200 image/png (как генерирует настоящий сервер).
         .route("/remote.php/dav/avatars/{*rest}", get(avatar))
         .route("/index.php/avatar/{*rest}", get(avatar))
+        .route("/index.php/core/preview", get(preview))
         .route("/ocs/v1.php/cloud/capabilities", get(capabilities))
         .route("/ocs/v2.php/cloud/capabilities", get(capabilities))
         .route("/ocs/v1.php/cloud/user", get(ocs_user))
