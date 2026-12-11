@@ -86,6 +86,13 @@ pub(crate) async fn capabilities(headers: HeaderMap) -> Response {
             "dav": {"chunking": "1.0"},
             "files": {"bigfilechunking": false, "versioning": false,
                       "undelete": false, "favorites": false},
+            "files_sharing": {
+                "api_enabled": true,
+                "public": {"enabled": false},
+                "resharing": false,
+                "user": {"send_mail": false, "expire_date": {"enabled": false}},
+                "group_sharing": false
+            },
             "notifications": {"ocs-endpoints": ["list", "get", "delete"]},
             "notify_push": {
                 "endpoints": {"websocket": format!("ws://{}/ws", headers.get("Host").and_then(|v| v.to_str().ok()).unwrap_or("127.0.0.1:8080"))},
@@ -229,3 +236,27 @@ pub(crate) fn search_collect(
     }
 }
 
+
+/// GET /ocs/v{1,2}.php/apps/files_sharing/api/v1/shares — список шарингов пользователя (пустой).
+
+pub(crate) async fn shares_empty(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(_) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    ocs_response(serde_json::json!([]), &headers)
+}
+
+/// GET .../apps/files_sharing/api/v1/sharees — поиск получателей шаринга (пустой).
+
+pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(_) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    ocs_response(
+        serde_json::json!({
+            "exact": {"users": [], "groups": [], "remotes": []},
+            "users": [], "groups": [], "remotes": []
+        }),
+        &headers,
+    )
+}

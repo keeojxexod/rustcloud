@@ -17,7 +17,14 @@ pub(crate) const DAV_BASE: &str = "/remote.php/dav/files";
 
 /// HEAD/GET /remote.php/dav — проба доступности DAV от Android-клиента.
 pub(crate) async fn dav_root() -> Response {
-    unauthorized()
+    // OPTIONS доступен и без авторизации — Android-клиент так проверяет DAV.
+    (
+        StatusCode::OK,
+        [
+            ("DAV", "1, 3"),
+            ("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY"),
+        ],
+    ).into_response()
 }
 
 /// Проверка HTTP Basic; возвращает логин или None.
