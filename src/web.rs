@@ -205,6 +205,45 @@ pub(crate) async fn log_requests(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let accept = headers.get("Accept").and_then(|v| v.to_str().ok()).unwrap_or("");
+
+    // Отладочный режим: логируем тело запроса (и мелкий ответ целиком).
+    // Тела больше DEBUG_BODY_LIMIT и потоковые (chunked) — не трогаем,
+    // чтобы не ломать загрузку файлов.
+    const DEBUG_BODY_LIMIT: usize = 64 * 1024;
+    let has_len = headers.contains_key(axum::http::header::CONTENT_LENGTH);
+    let len_small = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|n| n <= DEBUG_BODY_LIMIT)
+        .unwrap_or(false);
+    let request = if has_len && len_small {
+        let (parts, body) = request.into_parts();
+        match axum::body::to_bytes(body, DEBUG_BODY_LIMIT).await {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let text = text.trim();
+                if !text.is_empty() {
+                    let shown: String = text.chars().take(2048).collect();
+                    println!(
+                        "{} {method} {} BODY >>> {}{}",
+                        chrono_like_now(),
+                        uri.path_and_query().map(|x| x.as_str()).unwrap_or(uri.path()),
+                        shown,
+                        if text.chars().count() > 2048 { "…(обрезано)" } else { "" }
+                    );
+                }
+                axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
+            }
+            Err(_) => {
+                eprintln!("{} {method} {}: не удалось прочитать тело", chrono_like_now(), uri.path());
+                axum::extract::Request::from_parts(parts, axum::body::Body::empty())
+            }
+        }
+    } else {
+        request
+    };
+
     let resp = next.run(request).await;
     let size = resp
         .headers()
@@ -218,6 +257,48 @@ pub(crate) async fn log_requests(
         uri.path_and_query().map(|x| x.as_str()).unwrap_or(uri.path()),
         resp.status().as_u16()
     );
+
+    // Отладка: тело мелких XML/JSON-ответов (ошибки, OCS) — чтобы видеть,
+    // что именно мы возвращаем клиенту.
+    let is_err = resp.status().as_u16() >= 400;
+    let ctype = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let (resp, rbody) = if is_err
+        || (ctype.contains("xml") || ctype.contains("json"))
+            && resp
+                .headers()
+                .get(axum::http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<usize>().ok())
+                .map(|n| n <= DEBUG_BODY_LIMIT)
+                .unwrap_or(false)
+    {
+        let (parts, body) = resp.into_parts();
+        match axum::body::to_bytes(body, DEBUG_BODY_LIMIT).await {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let shown: String = text.trim().chars().take(2048).collect();
+                if !shown.is_empty() {
+                    println!(
+                        "{} {method} {} RESP <<< {}{}",
+                        chrono_like_now(),
+                        uri.path(),
+                        shown,
+                        if text.chars().count() > 2048 { "…(обрезано)" } else { "" }
+                    );
+                }
+                (axum::response::Response::from_parts(parts, axum::body::Body::from(bytes)), true)
+            }
+            Err(_) => (axum::response::Response::from_parts(parts, axum::body::Body::empty()), true),
+        }
+    } else {
+        (resp, false)
+    };
+    let _ = rbody;
     resp
 }
 
