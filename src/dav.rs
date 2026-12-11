@@ -170,6 +170,10 @@ pub(crate) fn propfind_response(state: &AppState, user: &str, target: &Path, dep
                 guess_mime(&name),
             )
         };
+        let props = format!(
+            "{props}<oc:favorite>{}</oc:favorite>",
+            if favorite_get(state, entry) { 1 } else { 0 }
+        );
         let fid = file_id_of(entry);
         // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
         // сервера: Android-клиент показывает oc:size для папок.
@@ -418,11 +422,15 @@ pub(crate) async fn dav_handler(
                 let _ = fs::create_dir_all(parent);
             }
             match fs::rename(&target, &dest) {
-                Ok(_) => StatusCode::CREATED.into_response(),
+                Ok(_) => {
+                    favorite_move(&state, &target, &dest);
+                    StatusCode::CREATED.into_response()
+                }
                 // rename через диски/симлинки может падать — fallback copy+delete.
                 Err(_) => match fs_extra_copy(&target, &dest) {
                     Ok(_) => {
                         let _ = remove_recursive(&target);
+                        favorite_move(&state, &target, &dest);
                         StatusCode::CREATED.into_response()
                     }
                     Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -443,7 +451,12 @@ pub(crate) async fn dav_handler(
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
     } else if m == "PROPPATCH" {
-        // Фиктивный «все свойства установлены».
+        // Клиенты ставят избранное через <oc:favorite>1|0</oc:favorite>.
+        // Прочие свойства игнорируем, но отвечаем "всё установлено".
+        let b = String::from_utf8_lossy(&body);
+        if let Some(v) = parse_oc_favorite(&b) {
+            favorite_set(&state, &target, v);
+        }
         xml_error_multistatus(&dav_href(&state, &user, &target))
     } else {
         // LOCK/UNLOCK/POST и прочее: фиктивный успех.
@@ -452,6 +465,18 @@ pub(crate) async fn dav_handler(
 }
 
 /// Destination может быть абсолютным URL ("http://host/remote.php/...") или path ("/remote.php/...").
+
+/// Значение <oc:favorite>N</oc:favorite> из тела PROPPATCH (None — свойства нет).
+
+pub(crate) fn parse_oc_favorite(body: &str) -> Option<bool> {
+    let lower = body.to_lowercase();
+    let tag = "oc:favorite";
+    let start = lower.find(tag)?;
+    let open_end = lower[start..].find('>')? + start + 1;
+    let val = body[open_end..lower[open_end..].find("</")? + open_end].trim();
+    let n = val.split('.').next()?.parse::<i64>().ok()?;
+    Some(n != 0)
+}
 
 pub(crate) fn parse_destination_path(dest: &str) -> String {
     if let Some(idx) = dest.find("://") {
@@ -465,3 +490,15 @@ pub(crate) fn parse_destination_path(dest: &str) -> String {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::parse_oc_favorite;
+    #[test]
+    fn favorite_parse() {
+        assert_eq!(parse_oc_favorite("<oc:favorite>1</oc:favorite>"), Some(true));
+        assert_eq!(parse_oc_favorite("<oc:favorite>0</oc:favorite>"), Some(false));
+        assert_eq!(parse_oc_favorite(r#"<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:set><d:prop><oc:favorite>1</oc:favorite></d:prop></d:set></d:propertyupdate>"#), Some(true));
+        assert_eq!(parse_oc_favorite("<d:prop><d:getlastmodified/></d:prop>"), None);
+    }
+}

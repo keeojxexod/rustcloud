@@ -85,7 +85,7 @@ pub(crate) async fn capabilities(headers: HeaderMap) -> Response {
             // (POST /remote.php/dav/bulk мы не реализуем.)
             "dav": {"chunking": "1.0"},
             "files": {"bigfilechunking": false, "versioning": false,
-                      "undelete": false, "favorites": false},
+                      "undelete": false, "favorites": true},
             "files_sharing": {
                 "api_enabled": true,
                 "public": {"enabled": false},

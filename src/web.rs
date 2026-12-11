@@ -84,9 +84,10 @@ pub(crate) async fn log_requests(
         .get("User-Agent")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    let accept = headers.get("Accept").and_then(|v| v.to_str().ok()).unwrap_or("");
     let resp = next.run(request).await;
     println!(
-        "{} {method} {} -> {} [ip={addr} user={user} depth={depth} destination={dest} ua={ua}]",
+        "{} {method} {} -> {} [ip={addr} user={user} depth={depth} destination={dest} accept={accept} ua={ua}]",
         chrono_like_now(),
         uri.path(),
         resp.status().as_u16()

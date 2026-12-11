@@ -53,7 +53,10 @@ pub(crate) fn db_init(state: &AppState) {
              path      TEXT PRIMARY KEY,
              size      INTEGER NOT NULL,
              nfiles    INTEGER NOT NULL,
-             maxmtime  INTEGER NOT NULL);",
+             maxmtime  INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS favorites(
+             path TEXT PRIMARY KEY,
+             fav  INTEGER NOT NULL);",
     )
     .expect("index: схема");
     // Полный обход — только при старте (stat на каждый файл).
@@ -340,3 +343,40 @@ pub(crate) fn collect_snapshot(dir: &Path, out: &mut std::collections::BTreeMap<
     }
 }
 
+
+/// Избранное файла/папки (oc:favorite): читаем из БД.
+
+pub(crate) fn favorite_get(state: &AppState, path: &Path) -> bool {
+    let conn = state.db.lock().unwrap();
+    conn.query_row(
+        "SELECT fav FROM favorites WHERE path = ?1",
+        [path_str(path)],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|v| v != 0)
+    .unwrap_or(false)
+}
+
+/// Установить/снять избранное.
+
+pub(crate) fn favorite_set(state: &AppState, path: &Path, fav: bool) {
+    let conn = state.db.lock().unwrap();
+    if fav {
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO favorites(path, fav) VALUES (?1, 1)",
+            [path_str(path)],
+        );
+    } else {
+        let _ = conn.execute("DELETE FROM favorites WHERE path = ?1", [path_str(path)]);
+    }
+}
+
+/// При переименовании/перемещении — переносим признак избранного за файлом.
+
+pub(crate) fn favorite_move(state: &AppState, from: &Path, to: &Path) {
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "UPDATE OR REPLACE favorites SET path = ?2 WHERE path = ?1",
+        [path_str(from), path_str(to)],
+    );
+}
