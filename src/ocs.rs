@@ -88,10 +88,27 @@ pub(crate) async fn capabilities(headers: HeaderMap) -> Response {
                       "undelete": false, "favorites": true},
             "files_sharing": {
                 "api_enabled": true,
-                "public": {"enabled": false},
-                "resharing": false,
+                "public": {
+                    "enabled": true,
+                    "password": {"enforced": false, "askForOptionalPassword": false},
+                    "expire_date": {"enabled": false},
+                    "send_mail": false,
+                    "upload": true,
+                    "supports_upload_only": false,
+                    "multiple_links": true
+                },
+                "resharing": true,
                 "user": {"send_mail": false, "expire_date": {"enabled": false}},
-                "group_sharing": false
+                "group_sharing": true,
+                "group": {"enabled": true, "expire_date": {"enabled": false}},
+                "default_permissions": 31,
+                "federation": {
+                    "outgoing": false,
+                    "incoming": false,
+                    "expire_date": {"enabled": false},
+                    "expire_date_supported": {"enabled": false}
+                },
+                "sharee": {"query_lookup_default": false, "always_show_unique": true}
             },
             "notifications": {"ocs-endpoints": ["list", "get", "delete"]},
             "notify_push": {
