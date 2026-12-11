@@ -15,14 +15,14 @@ Rustcloud gives you the best of both worlds:
 
 ## ✨ Key Features
 
-- 📂 **Full WebDAV**: PROPFIND / GET / PUT / MKCOL / MOVE / COPY / DELETE / PROPPATCH, chunked upload (`/remote.php/dav/uploads`) and `Range` resume for large files.
-- 📱 **Mobile Auto-Upload**: Automatic backup for your photos and videos via the official Android/iOS Nextcloud app.
-- 💻 **Virtual Files (VFS) Support**: Fully compatible with Windows VFS (Cloud Files API) on-demand file streaming.
-- ⚡ **Instant Change Propagation**: Native filesystem events (no polling) bubble up to the sync root; connected clients are notified over WebSocket (`notify_push`) and rescan immediately.
-- 🔎 **File Search**: Implements the client search API (search providers) over the served folder.
-- 📊 **Real Quota**: Free/used space is reported from the actual disk.
-- 🔒 **Basic Auth + Login Flow v2**: Credentials in `config.json` or on the command line; clients authenticate through the standard browser login flow.
-- 🌐 **Reverse-Proxy Friendly**: Correct absolute URLs behind HTTPS reverse proxies (`X-Forwarded-*`).
+- **Full WebDAV**: PROPFIND / GET / PUT / MKCOL / MOVE / COPY / DELETE / PROPPATCH, chunked upload (`/remote.php/dav/uploads`) and `Range` resume for large files.
+- **Mobile Auto-Upload**: Automatic backup for your photos and videos via the official Android/iOS Nextcloud app.
+- **Virtual Files (VFS) Support**: Fully compatible with Windows VFS (Cloud Files API) on-demand file streaming.
+- **Instant Change Propagation**: Native filesystem events (no polling) bubble up to the sync root; connected clients are notified over WebSocket (`notify_push`) and rescan immediately.
+- **File Search**: Implements the client search API (search providers) over the served folder.
+- **Real Quota**: Free/used space is reported from the actual disk.
+- **Basic Auth + Login Flow v2**: Credentials in `config.json` or on the command line; clients authenticate through the standard browser login flow.
+- **Reverse-Proxy Friendly**: Correct absolute URLs behind HTTPS reverse proxies (`X-Forwarded-*`).
 
 ## 🛠️ Quick Start
 
@@ -91,7 +91,7 @@ Log in with the credentials set during startup. You're good to go!
       └───────────────────────────┬───────────────────────────┘
                                   │
 +-------------------------------------------------------------------+
-|               Host File System                                    |
+|                        Host File System                           |
 |             e.g., C:\Data or /mnt/storage/my_files                |
 +-------------------------------------------------------------------+
 ```
