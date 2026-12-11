@@ -1,0 +1,342 @@
+//! Индекс хранилища в SQLite: рекурсивные размеры папок, события ФС, etag папок.
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+
+use crate::state::AppState;
+use crate::util::*;
+pub(crate) fn quota(state: &AppState, user: &str) -> (u64, u64) {
+    let user_root = state.storage_root.join(user);
+    let used = folder_size(state, &user_root);
+    let free = fs2::available_space(&state.storage_root).unwrap_or(0);
+    (used, free)
+}
+
+pub(crate) fn dir_size(path: &Path) -> u64 {
+    let mut total = 0;
+    if let Ok(rd) = fs::read_dir(path) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.is_dir() {
+                total += dir_size(&p);
+            } else if let Ok(md) = e.metadata() {
+                total += md.len();
+            }
+        }
+    }
+    total
+}
+
+/// Парсит "Range: bytes=a-b" | "bytes=a-" | "bytes=-N" с учётом размера файла
+
+/// -> Some((start, end включительно)) или None (включая невалидные диапазоны).
+
+/// Открыть/создать индекс и синхронизировать его с диском.
+pub(crate) fn db_init(state: &AppState) {
+    let db_path = state
+        .storage_root
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("index.db");
+    let conn = rusqlite::Connection::open(&db_path)
+        .unwrap_or_else(|e| panic!("index: не удалось открыть {}: {e}", db_path.display()));
+    let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    // Память под педж-кэш ограничена, не растёт с числом файлов.
+    let _ = conn.pragma_update(None, "cache_size", -8192); // 8 МБ
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS files(
+             path  TEXT PRIMARY KEY,
+             size  INTEGER NOT NULL,
+             mtime INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS dirs(
+             path      TEXT PRIMARY KEY,
+             size      INTEGER NOT NULL,
+             nfiles    INTEGER NOT NULL,
+             maxmtime  INTEGER NOT NULL);",
+    )
+    .expect("index: схема");
+    // Полный обход — только при старте (stat на каждый файл).
+    let root = state.storage_root.clone();
+    let mut files: Vec<(String, u64, i64)> = Vec::new();
+    collect_paths(&root, &mut files);
+    let _ = conn.execute("DELETE FROM files", []);
+    let _ = conn.execute("DELETE FROM dirs", []);
+    let _ = conn.execute("BEGIN", []);
+    {
+        let mut stmt = conn
+            .prepare("INSERT OR REPLACE INTO files(path, size, mtime) VALUES (?1, ?2, ?3)")
+            .expect("index: prepare files");
+        for (p, size, mtime) in &files {
+            let _ = stmt.execute(rusqlite::params![p, size, mtime]);
+        }
+    }
+    {
+        let mut stmt = conn
+            .prepare("INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, ?2, ?3, ?4)")
+            .expect("index: prepare dirs");
+        for dir in all_dirs(&root) {
+            let (size, nfiles, maxmtime) = dir_stats(&dir);
+            let _ = stmt.execute(rusqlite::params![path_str(&dir), size as i64, nfiles as i64, maxmtime]);
+        }
+    }
+    let _ = conn.execute("COMMIT", []);
+    *state.db.lock().unwrap() = conn;
+}
+
+pub(crate) fn path_str(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// Локальное время для строк лога: "2026-12-11 09:41:23".
+
+pub(crate) fn collect_paths(dir: &Path, out: &mut Vec<(String, u64, i64)>) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if let Ok(md) = e.metadata() {
+                if md.is_dir() {
+                    collect_paths(&p, out);
+                } else {
+                    let mtime = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    out.push((path_str(&p), md.len(), mtime));
+                }
+            }
+        }
+    }
+}
+
+/// Все папки, включая корень.
+
+pub(crate) fn all_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut out = vec![root.to_path_buf()];
+    let mut i = 0;
+    while i < out.len() {
+        if let Ok(rd) = fs::read_dir(&out[i]) {
+            for e in rd.filter_map(|e| e.ok()) {
+                if e.path().is_dir() {
+                    out.push(e.path());
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Точечное применение события ФС к индексу.
+
+pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
+    use notify::EventKind;
+    for path in &event.paths {
+        match event.kind {
+            EventKind::Remove(_) => db_remove_prefix(state, path),
+            EventKind::Create(_) | EventKind::Modify(_) => {
+                if path.is_dir() {
+                    // Новая папка: регистрируем её и все файлы внутри.
+                    let conn = state.db.lock().unwrap();
+                    let (size, nfiles, maxmtime) = dir_stats(path);
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![path_str(path), size as i64, nfiles as i64, maxmtime],
+                    );
+                    let mut files: Vec<(String, u64, i64)> = Vec::new();
+                    collect_paths(path, &mut files);
+                    for (p, size, mtime) in files {
+                        upsert_file(&conn, &state.storage_root, &p, size, mtime);
+                    }
+                } else {
+                    update_file(state, path);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn update_file(state: &AppState, path: &Path) {
+    let md = match fs::metadata(path) {
+        Ok(md) => md,
+        Err(_) => return db_remove_prefix(state, path),
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let conn = state.db.lock().unwrap();
+    upsert_file(&conn, &state.storage_root, &path_str(path), md.len(), mtime);
+}
+
+/// Вставить/обновить файл и поправить агрегаты всех папок-предков.
+
+pub(crate) fn upsert_file(conn: &rusqlite::Connection, root: &Path, path: &str, size: u64, mtime: i64) {
+    let (old_size, existed): (i64, bool) = conn
+        .query_row("SELECT size FROM files WHERE path = ?1", [path], |r| r.get(0))
+        .map(|s| (s, true))
+        .unwrap_or((0, false));
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO files(path, size, mtime) VALUES (?1, ?2, ?3)",
+        rusqlite::params![path, size as i64, mtime],
+    );
+    adjust_dirs(
+        conn,
+        root,
+        Path::new(path),
+        size as i64 - old_size,
+        if existed { 0 } else { 1 },
+        mtime,
+    );
+}
+
+/// Удалить файл/папку (вместе с содержимым) из индекса.
+
+pub(crate) fn db_remove_prefix(state: &AppState, path: &Path) {
+    let prefix = path_str(path);
+    let pattern = format!(
+        "{}%",
+        prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+    );
+    let conn = state.db.lock().unwrap();
+    let (removed, nremoved): (i64, i64) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(size),0), COUNT(*) FROM files WHERE path LIKE ?1 ESCAPE '\\'",
+            [&pattern],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0));
+    let _ = conn.execute("DELETE FROM files WHERE path LIKE ?1 ESCAPE '\\'", [&pattern]);
+    let _ = conn.execute("DELETE FROM dirs WHERE path = ?1", [prefix]);
+    adjust_dirs(&conn, &state.storage_root, path, -removed, -nremoved, 0);
+}
+
+/// Обновить агрегаты (size, nfiles, maxmtime) всех папок-предков до корня хранилища.
+
+pub(crate) fn adjust_dirs(
+    conn: &rusqlite::Connection,
+    root: &Path,
+    file: &Path,
+    size_delta: i64,
+    count_delta: i64,
+    mtime: i64,
+) {
+    if size_delta == 0 && count_delta == 0 {
+        return;
+    }
+    let mut d = file.parent().map(Path::to_path_buf);
+    while let Some(dir) = d {
+        let _ = conn.execute(
+            "UPDATE dirs SET size = MAX(0, size + ?1),
+                              nfiles = MAX(0, nfiles + ?2),
+                              maxmtime = MAX(maxmtime, ?3)
+             WHERE path = ?4",
+            rusqlite::params![size_delta, count_delta, mtime, path_str(&dir)],
+        );
+        if dir == root {
+            break;
+        }
+        d = dir.parent().map(Path::to_path_buf);
+    }
+}
+
+/// Рекурсивные агрегаты папки прямым обходом (используется при старте/промахе).
+
+pub(crate) fn dir_stats(dir: &Path) -> (u64, u64, i64) {
+    let mut size = 0u64;
+    let mut nfiles = 0u64;
+    let mut maxmtime = 0i64;
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.is_dir() {
+                let (s, n, m) = dir_stats(&p);
+                size += s;
+                nfiles += n;
+                maxmtime = maxmtime.max(m);
+            } else if let Ok(md) = e.metadata() {
+                size += md.len();
+                nfiles += 1;
+                let m = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                maxmtime = maxmtime.max(m);
+            }
+        }
+    }
+    (size, nfiles, maxmtime)
+}
+
+/// Размер папки: из индекса; при промахе — прямой обход (новая папка до события).
+
+pub(crate) fn folder_size(state: &AppState, dir: &Path) -> u64 {
+    let conn = state.db.lock().unwrap();
+    conn.query_row(
+        "SELECT size FROM dirs WHERE path = ?1",
+        [path_str(dir)],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|s| s.max(0) as u64)
+    .unwrap_or_else(|_| dir_size(dir))
+}
+
+/// Etag папки, отражающий всё её поддерево: меняется при любом изменении
+
+/// внутри, как у настоящего сервера ("пузырится" до корня).
+
+pub(crate) fn folder_etag(state: &AppState, dir: &Path) -> String {
+    let conn = state.db.lock().unwrap();
+    let row: Option<(i64, i64, i64)> = conn
+        .query_row(
+            "SELECT size, nfiles, maxmtime FROM dirs WHERE path = ?1",
+            [path_str(dir)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    match row {
+        Some((size, nfiles, maxmtime)) => {
+            etag_from_stats(size.max(0) as u64, nfiles.max(0) as u64, maxmtime)
+        }
+        // Промах (папка ещё не в индексе): считаем прямым обходом.
+        None => {
+            let (s, n, m) = dir_stats(dir);
+            etag_from_stats(s, n, m)
+        }
+    }
+}
+
+/// Nonce запуска сервера: с каждым рестартом все etag папок меняются, и
+
+/// клиенты гарантированно делают полный рескан (лечит застрявшие журналы).
+
+/// Полный снимок дерева (резерв для принудительной пересборки индекса).
+#[allow(dead_code)]
+pub(crate) fn collect_snapshot(dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, (u64, i64)>) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if let Ok(md) = e.metadata() {
+                let mtime = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                if md.is_dir() {
+                    collect_snapshot(&p, out);
+                } else {
+                    out.insert(p, (md.len(), mtime));
+                }
+            }
+        }
+    }
+}
+

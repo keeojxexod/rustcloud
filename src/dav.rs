@@ -1,0 +1,460 @@
+//! WebDAV: /remote.php/dav/files/...
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+
+pub mod uploads;
+
+use crate::state::AppState;
+use crate::util::*;
+use crate::auth::*;
+use crate::index::*;
+pub(crate) const DAV_BASE: &str = "/remote.php/dav/files";
+
+/// HEAD/GET /remote.php/dav — проба доступности DAV от Android-клиента.
+pub(crate) async fn dav_root() -> Response {
+    unauthorized()
+}
+
+/// Проверка HTTP Basic; возвращает логин или None.
+
+pub(crate) fn path_of(uri: &Uri) -> String {
+    url_decode(uri.path())
+}
+
+/// Путь внутри хранилища: None при выходе за его пределы (path traversal).
+
+pub(crate) fn resolve_safe(state: &AppState, parts: &[&str]) -> Option<PathBuf> {
+    let mut target = state.storage_root.clone();
+    for p in parts {
+        if *p == ".." || p.contains('\\') || p.contains(':') {
+            return None;
+        }
+        target.push(p);
+    }
+    // Проверка выхода за пределы хранилища: канонизируем ближайший существующий
+    // предок и добавляем к нему несуществующий хвост.
+    let root_canon = state.storage_root.canonicalize().unwrap_or(state.storage_root.clone());
+    let mut existing = target.clone();
+    let mut tail: Vec<PathBuf> = Vec::new();
+    while !existing.exists() {
+        match (existing.parent(), existing.file_name()) {
+            (Some(p), Some(name)) => {
+                tail.push(name.into());
+                existing = p.to_path_buf();
+            }
+            _ => return None,
+        }
+    }
+    let canon = match existing.canonicalize() {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    if !canon.starts_with(&root_canon) {
+        return None;
+    }
+    // Хвост лексически безопасен: ".." и ':' отсечены выше.
+    Some(target)
+}
+
+/// Разбирает /remote.php/dav/files/<user>/<sub>/... -> (user, Path).
+
+/// Возвращает Err(()) на path traversal, None если путь не DAV.
+
+pub(crate) fn dav_user_and_path(state: &AppState, uri: &Uri) -> Result<Option<(String, PathBuf)>, ()> {
+    let rest = path_of(uri);
+    let rel = match rest.strip_prefix(DAV_BASE) {
+        Some(r) if r.starts_with('/') => &r[1..],
+        _ => return Ok(None),
+    };
+    let (user, sub) = rel.split_once('/').unwrap_or((rel, ""));
+    let user = user.trim();
+    if user.is_empty() {
+        return Ok(None);
+    }
+    let sub_parts: Vec<&str> = sub.split('/').filter(|s| !s.is_empty()).collect();
+    let mut parts = vec![user];
+    parts.extend(sub_parts);
+    match resolve_safe(state, &parts) {
+        Some(p) => Ok(Some((user.to_string(), p))),
+        None => Err(()),
+    }
+}
+
+/// href для d:response: полный путь от корня сервера
+
+/// ("/remote.php/dav/files/demo", "/remote.php/dav/files/demo/sub", ...).
+
+/// Клиент (networkjobs.cpp:233) требует, чтобы href начинался с пути запроса.
+
+pub(crate) fn dav_href(_state: &AppState, user: &str, target: &Path) -> String {
+    let rel = target
+        .strip_prefix(&_state.storage_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    // href обязан быть percent-кодированным: пробелы/скобки/кириллица в
+    // необработанном виде делают URL невалидным, клиент отбрасывает запись.
+    let encoded = encode_href(&rel);
+    if rel.is_empty() {
+        format!("{DAV_BASE}/{user}/")
+    } else if target.is_dir() {
+        format!("{DAV_BASE}/{encoded}/")
+    } else {
+        format!("{DAV_BASE}/{encoded}")
+    }
+}
+
+/// Percent-кодирование пути для d:href: слэши сохраняются, всё остальное
+
+/// вне unreserved-набора кодируется (включая кириллицу — как у настоящего сервера).
+
+pub(crate) fn propfind_response(state: &AppState, user: &str, target: &Path, depth: &str) -> Response {
+    if !target.exists() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let mut entries = vec![target.to_path_buf()];
+    if target.is_dir() && (depth == "1" || depth == "infinity") {
+        let mut children: Vec<PathBuf> = match fs::read_dir(target) {
+            Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.path()).collect(),
+            Err(_) => vec![],
+        };
+        // Папки-первыми, затем по имени без учёта регистра.
+        children.sort_by_key(|p| {
+            let is_dir = !p.is_dir();
+            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            (is_dir, name)
+        });
+        entries.extend(children);
+    }
+
+    let mut responses = String::new();
+    for entry in &entries {
+        let href = dav_href(state, user, entry);
+        let is_dir = entry.is_dir();
+        let props = if is_dir {
+            let (used, free) = quota(state, user);
+            format!(
+                "<d:getlastmodified>{}</d:getlastmodified>\
+                 <d:resourcetype><d:collection/></d:resourcetype>\
+                 <d:quota-used-bytes>{used}</d:quota-used-bytes>\
+                 <d:quota-available-bytes>{free}</d:quota-available-bytes>\
+                 <d:getetag>{}</d:getetag>\
+                 <oc:permissions>GWDNCKR</oc:permissions>",
+                http_date(entry),
+                folder_etag(state, entry)
+            )
+        } else {
+            let size = fs::metadata(entry).map(|m| m.len()).unwrap_or(0);
+            let name = entry.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            format!(
+                "<d:getlastmodified>{}</d:getlastmodified>\
+                 <d:resourcetype/>\
+                 <d:getcontentlength>{size}</d:getcontentlength>\
+                 <d:getetag>{}</d:getetag>\
+                 <d:getcontenttype>{}</d:getcontenttype>\
+                 <oc:permissions>GWDNVWR</oc:permissions>",
+                http_date(entry),
+                etag_of(entry),
+                guess_mime(&name),
+            )
+        };
+        let fid = file_id_of(entry);
+        // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
+        // сервера: Android-клиент показывает oc:size для папок.
+        let size = if is_dir { folder_size(state, entry) } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
+        let mut props = format!(
+            "{props}<oc:id>{fid:08x}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
+             <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>false</nc:has-preview>"
+        );
+        // data-fingerprint — только на корне синхронизации (Depth 0/1 на самом target).
+        if entry == target && (depth == "0" || depth == "1") {
+            props.push_str("<oc:data-fingerprint></oc:data-fingerprint>");
+        }
+        responses.push_str(&format!(
+            "<d:response><d:href>{href}</d:href>\
+             <d:propstat><d:prop>{props}</d:prop>\
+             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        ));
+    }
+
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" \
+         xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\">\
+         {responses}</d:multistatus>"
+    );
+
+    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
+    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+    resp.headers_mut().insert("DAV", HeaderValue::from_static("1, 3"));
+    resp.headers_mut().insert("MS-Author-Via", HeaderValue::from_static("DAV"));
+    resp
+}
+
+pub(crate) fn xml_error_multistatus(href: &str) -> Response {
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{href}</d:href>\
+         <d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat>\
+         </d:response></d:multistatus>"
+    );
+    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
+    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+    resp
+}
+
+// ---------------------------------------------------------------- WebDAV-хендлер
+
+pub(crate) async fn dav_handler(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let user = match check_basic_auth(&headers, &state) {
+        Some(u) => u,
+        None => return unauthorized(),
+    };
+    // Алиас /remote.php/webdav/<path> == /remote.php/dav/files/<user>/<path>.
+    let path = path_of(&uri);
+    let uri = if let Some(rest) = path.strip_prefix("/remote.php/webdav") {
+        let new_path = format!("/remote.php/dav/files/{user}{rest}");
+        Uri::builder().path_and_query(new_path).build().unwrap_or(uri)
+    } else {
+        uri
+    };
+    let (user, target) = match dav_user_and_path(&state, &uri) {
+        Ok(Some(ut)) => ut,
+        Ok(None) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(()) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+
+    let m = method.as_str();
+
+    if m == "OPTIONS" {
+        let mut resp = StatusCode::OK.into_response();
+        resp.headers_mut().insert("DAV", HeaderValue::from_static("1, 3"));
+        resp.headers_mut().insert(
+            "Allow",
+            HeaderValue::from_static("OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY"),
+        );
+        resp.headers_mut().insert("MS-Author-Via", HeaderValue::from_static("DAV"));
+        return resp;
+    }
+
+    if m == "PROPFIND" {
+        let depth = headers.get("Depth").and_then(|v| v.to_str().ok()).unwrap_or("0");
+        return propfind_response(&state, &user, &target, depth);
+    }
+
+    if m == "GET" || m == "HEAD" {
+        // HEAD на существующую папку: Android-клиент так проверяет её наличие.
+        if m == "HEAD" && target.is_dir() {
+            let mut resp = StatusCode::OK.into_response();
+            let h = resp.headers_mut();
+            let fetag = folder_etag(&state, &target);
+            h.insert("ETag", fetag.parse().unwrap());
+            h.insert("OC-ETag", fetag.parse().unwrap());
+            h.insert("Content-Length", HeaderValue::from_static("0"));
+            h.insert("Last-Modified", http_date(&target).parse().unwrap());
+            return resp;
+        }
+        if !target.is_file() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let meta = match fs::metadata(&target) {
+            Ok(md) => md,
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        };
+        let etag = etag_of(&target);
+        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let total = meta.len();
+        // Range: bytes=a-b / a- / -N (только один диапазон, как делает клиент).
+        let range = headers
+            .get("Range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| parse_range(v, total));
+        if m == "HEAD" {
+            let mut resp = StatusCode::OK.into_response();
+            let h = resp.headers_mut();
+            h.insert("ETag", etag.parse().unwrap());
+            h.insert("OC-ETag", etag.parse().unwrap());
+            h.insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+            h.insert("Content-Length", meta.len().to_string().parse().unwrap());
+            h.insert("Last-Modified", http_date(&target).parse().unwrap());
+            return resp;
+        }
+        let read_result = (|| -> std::io::Result<(u64, u64, Vec<u8>)> {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut f = fs::File::open(&target)?;
+            if total == 0 {
+                return Ok((0, 0, Vec::new()));
+            }
+            let (start, end) = range.unwrap_or((0, total - 1));
+            f.seek(SeekFrom::Start(start))?;
+            let len = end - start + 1;
+            let mut buf = vec![0u8; len as usize];
+            f.read_exact(&mut buf)?;
+            Ok((start, end, buf))
+        })();
+        match read_result {
+            Ok((start, end, data)) => {
+                let status = if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
+                let mut resp = (status, data).into_response();
+                let h = resp.headers_mut();
+                h.insert("Content-Type", guess_mime(&name).parse().unwrap());
+                h.insert("ETag", etag.parse().unwrap());
+                h.insert("OC-ETag", etag.parse().unwrap());
+                h.insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+                if range.is_some() {
+                    h.insert(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{total}").parse().unwrap(),
+                    );
+                }
+                resp
+            }
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else if m == "PUT" {
+        // Как в Python-эталоне: недостающие родители создаются, 409 только
+        // если на месте родителя лежит файл.
+        if let Some(parent) = target.parent() {
+            if parent.exists() && !parent.is_dir() {
+                return StatusCode::CONFLICT.into_response();
+            }
+        }
+        if target.is_dir() {
+            return StatusCode::CONFLICT.into_response();
+        }
+        let _ = fs::create_dir_all(target.parent().unwrap_or(Path::new(".")));
+        // If-Match: проверка конфликта ДО записи — клиент шлёт etag существующего
+        // файла (propagateupload.cpp:823). Несовпадение -> 412.
+        if let Some(v) = headers.get("If-Match").and_then(|v| v.to_str().ok()) {
+            match fs::metadata(&target) {
+                Ok(_) if etag_of(&target) == v => {}
+                _ => return StatusCode::PRECONDITION_FAILED.into_response(),
+            }
+        }
+        match fs::write(&target, &body) {
+            Ok(_) => {
+                // X-OC-MTime: клиент просит сохранить время модификации.
+                let mut mtime_accepted = false;
+                if let Some(v) = headers.get("X-OC-MTime").and_then(|v| v.to_str().ok()) {
+                    if let Ok(secs) = v.parse::<u64>() {
+                        if set_mtime(&target, secs).is_ok() {
+                            mtime_accepted = true;
+                        }
+                    }
+                }
+                let mut resp = StatusCode::CREATED.into_response();
+                let h = resp.headers_mut();
+                let etag = etag_of(&target);
+                h.insert("ETag", etag.parse().unwrap());
+                h.insert("OC-ETag", etag.parse().unwrap());
+                h.insert("OC-FileID", file_id_of(&target).to_string().parse().unwrap());
+                if mtime_accepted {
+                    h.insert("X-OC-MTime", HeaderValue::from_static("accepted"));
+                }
+                resp
+            }
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else if m == "MKCOL" {
+        if target.exists() {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        // Родитель должен существовать (RFC 4918), Python-версия создаёт рекурсивно —
+        // сохраняем поведение эталона.
+        match fs::create_dir_all(&target) {
+            Ok(_) => StatusCode::CREATED.into_response(),
+            Err(_) => StatusCode::CONFLICT.into_response(),
+        }
+    } else if m == "MOVE" || m == "COPY" {
+        if !target.exists() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let dest_raw = headers
+            .get("Destination")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        // Destination приходит абсолютным URL — берём path-часть после схемы/хоста.
+        let dest_path_part = parse_destination_path(dest_raw);
+        let rel = match dest_path_part.strip_prefix(DAV_BASE) {
+            Some(r) if r.starts_with('/') => &r[1..],
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        let (dest_user, dest_sub) = rel.split_once('/').unwrap_or((rel, ""));
+        let dest_sub_parts: Vec<&str> = dest_sub.split('/').filter(|s| !s.is_empty()).collect();
+        let mut parts = vec![dest_user];
+        parts.extend(dest_sub_parts);
+        let dest = match resolve_safe(&state, &parts) {
+            Some(p) => p,
+            None => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        let overwrite = headers.get("Overwrite").and_then(|v| v.to_str().ok()).unwrap_or("T");
+        if dest.exists() && overwrite == "F" {
+            return StatusCode::PRECONDITION_FAILED.into_response();
+        }
+        if m == "MOVE" {
+            // При Overwrite: T (по умолчанию) существующая цель затирается.
+            if dest.exists() {
+                let _ = remove_recursive(&dest);
+            }
+            if let Some(parent) = dest.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            match fs::rename(&target, &dest) {
+                Ok(_) => StatusCode::CREATED.into_response(),
+                // rename через диски/симлинки может падать — fallback copy+delete.
+                Err(_) => match fs_extra_copy(&target, &dest) {
+                    Ok(_) => {
+                        let _ = remove_recursive(&target);
+                        StatusCode::CREATED.into_response()
+                    }
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                },
+            }
+        } else {
+            match fs_extra_copy(&target, &dest) {
+                Ok(_) => StatusCode::CREATED.into_response(),
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+    } else if m == "DELETE" {
+        if !target.exists() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        match remove_recursive(&target) {
+            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else if m == "PROPPATCH" {
+        // Фиктивный «все свойства установлены».
+        xml_error_multistatus(&dav_href(&state, &user, &target))
+    } else {
+        // LOCK/UNLOCK/POST и прочее: фиктивный успех.
+        StatusCode::OK.into_response()
+    }
+}
+
+/// Destination может быть абсолютным URL ("http://host/remote.php/...") или path ("/remote.php/...").
+
+pub(crate) fn parse_destination_path(dest: &str) -> String {
+    if let Some(idx) = dest.find("://") {
+        let after_scheme = &dest[idx + 3..];
+        match after_scheme.find('/') {
+            Some(slash) => url_decode(&after_scheme[slash..]),
+            None => "/".to_string(),
+        }
+    } else {
+        url_decode(dest)
+    }
+}
+

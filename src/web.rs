@@ -1,0 +1,97 @@
+//! Прочие HTTP-эндпоинты: status.php, heartbeat, аватар, статика, логирование.
+
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+
+use crate::state::VERSION_STRING;
+use crate::util::*;
+pub(crate) async fn status_php() -> Response {
+    axum::Json(serde_json::json!({
+        "installed": true,
+        "maintenance": false,
+        "needsDbUpgrade": false,
+        "version": "32.0.0.0",
+        "versionstring": VERSION_STRING,
+        "edition": "",
+        "productname": "Nextcloud",
+        "extendedSupport": false,
+    }))
+    .into_response()
+}
+
+pub(crate) async fn app_icon_svg() -> Response {
+    (
+        StatusCode::OK,
+        [("Content-Type", "image/svg+xml")],
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='2' fill='#0082c9'/><path d='M3 10.5V4a1 1 0 011-1h3.2l1.3 1.5H12a1 1 0 011 1v5a1 1 0 01-1 1H4a1 1 0 01-1-1z' fill='#fff'/></svg>",
+    )
+        .into_response()
+}
+
+/// GET /index.php/204 — heartbeat клиента: пустой 204, как у настоящего сервера.
+
+pub(crate) async fn heartbeat() -> Response {
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Минимальный валидный PNG (1x1, прозрачный) — как аватар-заглушка.
+
+/// Настоящий сервер без фото генерирует PNG с инициалами и отдаёт 200 image/png.
+
+pub(crate) const AVATAR_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+/// GET /remote.php/dav/avatars/<user>/<size>.png — заглушка аватара (200, PNG).
+
+pub(crate) async fn avatar() -> Response {
+    let mut resp = (StatusCode::OK, AVATAR_PNG).into_response();
+    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("image/png"));
+    resp
+}
+
+pub(crate) async fn index() -> Response {
+    axum::Json(serde_json::json!({
+        "productname": "Nextcloud (fake)",
+        "note": "This is a minimal fake server for the desktop client."
+    }))
+    .into_response()
+}
+
+/// Логирование всех запросов: метод, путь, ключевые заголовки и статус ответа.
+
+pub(crate) async fn log_requests(
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let depth = headers.get("Depth").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let dest = headers.get("Destination").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let auth = headers.get("Authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let user = auth
+        .strip_prefix("Basic ")
+        .and_then(base64_decode)
+        .and_then(|s| s.split(':').next().map(String::from))
+        .unwrap_or_default();
+    let ua = headers
+        .get("User-Agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let resp = next.run(request).await;
+    println!(
+        "{} {method} {} -> {} [ip={addr} user={user} depth={depth} destination={dest} ua={ua}]",
+        chrono_like_now(),
+        uri.path(),
+        resp.status().as_u16()
+    );
+    resp
+}
+
+// ------------------------------------------------- chunked upload (/dav/uploads)

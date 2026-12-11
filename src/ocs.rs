@@ -1,0 +1,231 @@
+//! OCS-эндпоинты: capabilities, user, поиск, навигация.
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use axum::extract::State;
+use axum::http::{HeaderMap, Uri};
+use axum::response::{IntoResponse, Response};
+
+use crate::state::{AppState, VERSION_STRING};
+use crate::util::*;
+use crate::auth::*;
+use crate::index::*;
+pub(crate) fn ocs_response(data: serde_json::Value, headers: &HeaderMap) -> Response {
+    let meta = serde_json::json!({
+        "status": "ok", "statuscode": 200, "message": "",
+        "totalitems": "", "itemsperpage": ""
+    });
+    let body = serde_json::json!({
+        "ocs": { "meta": meta, "data": data }
+    });
+    // Настоящий сервер по умолчанию отвечает XML; JSON — только если клиент
+    // просит его в Accept. Android не шлёт format=json и ждёт XML.
+    let accept = headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .map(|a| a.to_lowercase())
+        .unwrap_or_default();
+    let wants_json = !accept.contains("xml") || accept.contains("json");
+    if wants_json {
+        return axum::Json(body).into_response();
+    }
+    let mut xml = String::from("<?xml version=\"1.0\"?>\n<ocs>\n");
+    json_to_xml("meta", &meta, 1, &mut xml);
+    json_to_xml("data", &data, 1, &mut xml);
+    xml.push_str("</ocs>\n");
+    (
+        [("content-type", "text/xml; charset=utf-8")],
+        xml,
+    )
+        .into_response()
+}
+
+/// Рендер значения OCS в XML: объекты — вложенные теги, массивы — <element>.
+
+pub(crate) fn json_to_xml(tag: &str, value: &serde_json::Value, indent: usize, out: &mut String) {
+    let pad = "  ".repeat(indent);
+    match value {
+        serde_json::Value::Object(map) => {
+            out.push_str(&format!("{pad}<{tag}>\n"));
+            for (k, v) in map {
+                json_to_xml(k, v, indent + 1, out);
+            }
+            out.push_str(&format!("{pad}</{tag}>\n"));
+        }
+        serde_json::Value::Array(items) => {
+            out.push_str(&format!("{pad}<{tag}>\n"));
+            for v in items {
+                json_to_xml("element", v, indent + 1, out);
+            }
+            out.push_str(&format!("{pad}</{tag}>\n"));
+        }
+        serde_json::Value::Null => {
+            out.push_str(&format!("{pad}<{tag}/>\n"));
+        }
+        serde_json::Value::String(s) => {
+            out.push_str(&format!("{pad}<{tag}>{}</{tag}>\n", xml_escape(s)));
+        }
+        other => {
+            out.push_str(&format!("{pad}<{tag}>{other}</{tag}>\n"));
+        }
+    }
+}
+
+pub(crate) async fn capabilities(headers: HeaderMap) -> Response {
+    ocs_response(serde_json::json!({
+        "version": {"major": 32, "minor": 0, "micro": 0,
+                    "string": VERSION_STRING, "edition": "", "extendedSupport": false},
+        "capabilities": {
+            "core": {
+                "pollinterval": 5,
+                "webdav-root": "remote.php/webdav",
+                "status": {"version": VERSION_STRING, "edition": ""}
+            },
+            // bulkupload НЕ заявляем: клиент тогда льёт файлы обычным PUT.
+            // (POST /remote.php/dav/bulk мы не реализуем.)
+            "dav": {"chunking": "1.0"},
+            "files": {"bigfilechunking": false, "versioning": false,
+                      "undelete": false, "favorites": false},
+            "notifications": {"ocs-endpoints": ["list", "get", "delete"]},
+            "notify_push": {
+                "endpoints": {"websocket": format!("ws://{}/ws", headers.get("Host").and_then(|v| v.to_str().ok()).unwrap_or("127.0.0.1:8080"))},
+                "type": ["files"]
+            }
+        }
+    }), &headers)
+}
+
+pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    // Реальная квота: занято файлами пользователя / свободно на диске.
+    let (used, free) = quota(&state, &user);
+    let total = used + free;
+    let relative = if total > 0 { (used as f64 / total as f64 * 100.0).round() as u64 } else { 0 };
+    ocs_response(serde_json::json!({
+        "id": user,
+        "display-name": user,
+        "email": format!("{user}@fake.local"),
+        "quota": {"free": free, "used": used, "total": total,
+                  "relative": relative, "definition": "default"},
+        "enabled": true,
+        "groups": [],
+        "language": "ru",
+        "two_factor_auth_enabled": false
+    }), &headers)
+}
+
+/// GET /ocs/v*.php/apps/notifications/api/v2/notifications — пустой список (заявлены в capabilities).
+
+pub(crate) async fn notifications_empty(headers: HeaderMap) -> Response {
+    ocs_response(serde_json::json!([]), &headers)
+}
+
+/// Заглушка predefined_statuses для Android-клиента.
+
+pub(crate) async fn predefined_statuses(headers: HeaderMap) -> Response {
+    ocs_response(serde_json::json!([]), &headers)
+}
+
+/// Простая SVG-иконка для /apps/files/img/app.svg.
+
+/// GET /ocs/v2.php/core/navigation/apps — навигация «голого» сервера: только Files.
+pub(crate) async fn navigation_apps(headers: HeaderMap) -> Response {
+    let base = base_url(&headers);
+    ocs_response(serde_json::json!([
+        {
+            "id": "files",
+            "name": "Files",
+            "href": format!("{base}/apps/files/"),
+            "icon": format!("{base}/apps/files/img/app.svg"),
+            "order": 1
+        }
+    ]), &headers)
+}
+
+/// GET /ocs/v2.php/search/providers — список провайдеров поиска (только Files).
+
+pub(crate) async fn search_providers(headers: HeaderMap) -> Response {
+    ocs_response(serde_json::json!([
+        {
+            "id": "files",
+            "appId": "files",
+            "name": "Files",
+            "icon": "",
+            "order": 1,
+            "isExternalProvider": false,
+            "triggersOptionalSearchParameters": [],
+            "inAppSearch": false
+        }
+    ]), &headers)
+}
+
+/// GET /ocs/v2.php/search/providers/files/search?term=... — поиск по именам файлов.
+
+pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    let term = uri
+        .query()
+        .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("term=")).map(url_decode))
+        .unwrap_or_default();
+    let term_lc = term.to_lowercase();
+    let user_root = state.storage_root.join(&user);
+    let mut entries = Vec::new();
+    if !term_lc.is_empty() {
+        search_collect(&state, &user_root, &user_root, &term_lc, &mut entries, 30);
+    }
+    ocs_response(serde_json::json!({
+        "entries": entries,
+        "isPaginated": false,
+        "cursor": null
+    }), &headers)
+}
+
+pub(crate) fn search_collect(
+    state: &AppState,
+    user_root: &Path,
+    dir: &Path,
+    term_lc: &str,
+    out: &mut Vec<serde_json::Value>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut kids: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    kids.sort_by_key(|p| (p.is_file(), p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()));
+    for p in kids {
+        if out.len() >= limit {
+            return;
+        }
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.to_lowercase().contains(term_lc) {
+            let _rel = p
+                .strip_prefix(&state.storage_root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            // Каталог файла относительно корня пользователя.
+            let subline = p
+                .parent()
+                .and_then(|pp| pp.strip_prefix(user_root).ok())
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            out.push(serde_json::json!({
+                "title": name,
+                "subline": subline,
+                "resourceUrl": "",
+                "icon": "",
+                "thumbnailUrl": "",
+                "rounded": false
+            }));
+        }
+        if p.is_dir() {
+            search_collect(state, user_root, &p, term_lc, out, limit);
+        }
+    }
+}
+

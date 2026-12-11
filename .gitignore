@@ -1,0 +1,10 @@
+target/
+data/
+.nextcloud-fake-uploads/
+*.log
+index.db
+index.db-*
+stderr.out
+config.json
+scratch/
+uploads/

@@ -1,0 +1,276 @@
+//! Вспомогательные функции: даты, etag, кодирование, mime, файловые операции.
+use std::collections::hash_map::DefaultHasher;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+use axum::http::HeaderMap;
+
+pub(crate) fn base_url(headers: &HeaderMap) -> String {
+    // За обратным прокси реальный адрес приходит в X-Forwarded-Host / X-Forwarded-Proto.
+    let host = headers
+        .get("X-Forwarded-Host")
+        .or_else(|| headers.get("Host"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("127.0.0.1:8080");
+    // X-Forwarded-Host может быть списком "client, proxy" — берём первый.
+    let host = host.split(',').next().unwrap_or(host).trim();
+    let proto = headers
+        .get("X-Forwarded-Proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|p| p.split(',').next().unwrap_or(p).trim().to_string())
+        .unwrap_or_else(|| "http".into());
+    format!("{proto}://{host}")
+}
+
+pub(crate) fn etag_of(path: &Path) -> String {
+    let md = fs::metadata(path).expect("etag: metadata");
+    let mut h = DefaultHasher::new();
+    md.modified().ok().map(|t| t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)).hash(&mut h);
+    md.len().hash(&mut h);
+    format!("\"{:016x}\"", h.finish())
+}
+
+/// Числовой id, стабильный между запросами (хеш полного пути).
+
+pub(crate) fn file_id_of(path: &Path) -> u64 {
+    let mut h = DefaultHasher::new();
+    path.to_string_lossy().hash(&mut h);
+    h.finish() % 10_000_000_000
+}
+
+pub(crate) fn http_date(path: &Path) -> String {
+    let secs = fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    httpdate::fmt_http_date(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+}
+
+pub(crate) fn guess_mime(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "txt" | "md" | "log" => "text/plain",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" => "text/javascript",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "ico" => "image/vnd.microsoft.icon",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+pub(crate) fn base64_decode(s: &str) -> Option<String> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut acc: u32 = 0;
+    let mut bits = 0u32;
+    let mut out = Vec::new();
+    for c in s.bytes() {
+        if c == b'=' || c == b'\r' || c == b'\n' {
+            continue;
+        }
+        let v = TABLE.iter().position(|&t| t == c)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xFF) as u8);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// URL-decode без внешних крейтов (достаточно для путей).
+
+pub(crate) fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = &s[i + 1..i + 3];
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Отрезает query, декодирует.
+
+pub(crate) fn parse_range(v: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = v.strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    if a.is_empty() {
+        // последние N байт
+        let n: u64 = b.parse().ok()?;
+        if n == 0 {
+            return None; // невалидный, игнорируем (отдадим 200 целиком)
+        }
+        let start = total.saturating_sub(n);
+        return Some((start, total - 1));
+    }
+    let start: u64 = a.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end: u64 = if b.is_empty() {
+        total - 1
+    } else {
+        match b.parse::<u64>() {
+            Ok(e) => e.min(total - 1),
+            Err(_) => return None,
+        }
+    };
+    if start > end {
+        return None;
+    }
+    Some((start, end))
+}
+
+pub(crate) fn encode_href(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.as_bytes() {
+        match b {
+            b'/' => out.push('/'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            other => out.push_str(&format!("%{:02X}", other)),
+        }
+    }
+    out
+}
+
+/// Реальная квота: занято файлами пользователя, свободно на диске.
+
+/// Устанавливает время модификации файла (unix-секунды).
+pub(crate) fn set_mtime(path: &Path, secs: u64) -> std::io::Result<()> {
+    let time = UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    file.set_modified(time)
+}
+
+pub(crate) fn remove_recursive(path: &Path) -> std::io::Result<()> {    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Копирование файла или папки рекурсивно (аналог shutil.copy2/copytree).
+
+pub(crate) fn fs_extra_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let to = dst.join(entry.file_name());
+            fs_extra_copy(&entry.path(), &to)?;
+        }
+        Ok(())
+    } else {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(src, dst)?;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- публичные эндпоинты
+
+pub(crate) fn chrono_like_now() -> String {
+    let d = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = d.as_secs();
+    // UTC: для отладки достаточно, месяц/день считаем упрощённо через civil date.
+    let days = secs / 86400;
+    let (y, m, dd) = civil_from_days(days as i64);
+    let rest = secs % 86400;
+    format!("{y:04}-{m:02}-{dd:02} {:02}:{:02}:{:02}", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// Алгоритм Говарда Анта (civil date из числа дней).
+
+pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Рекурсивный сбор файлов (путь, размер, mtime_ms) — используется только при старте.
+
+pub(crate) static ETAG_SALT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+pub(crate) fn etag_salt() -> u64 {
+    *ETAG_SALT.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .hash(&mut h);
+        h.finish()
+    })
+}
+
+/// Стабильный etag: меняется при каждом изменении содержимого (mtime_ns + size).
+pub(crate) fn etag_from_stats(size: u64, nfiles: u64, maxmtime: i64) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    etag_salt().hash(&mut h);
+    size.hash(&mut h);
+    nfiles.hash(&mut h);
+    maxmtime.hash(&mut h);
+    format!("\"{:016x}\"", h.finish())
+}
+
+pub(crate) fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+// ---------------------------------------------------------------- PROPFIND
