@@ -334,3 +334,14 @@ pub(crate) async fn apppassword_delete(State(state): State<AppState>, headers: H
     };
     ocs_response(serde_json::json!({}), &headers)
 }
+
+/// POST /ocs/v2.php/apps/notifications/api/v2/push — регистрация push-токена.
+/// Мы не умеем слать push, но успешный 200 останавливает бесконечные ретраи
+/// клиента (которые он показывает как всплывающую ошибку).
+
+pub(crate) async fn push_register(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(_) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    ocs_response(serde_json::json!({}), &headers)
+}
