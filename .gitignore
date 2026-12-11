@@ -9,3 +9,4 @@ config.json
 scratch/
 uploads/
 .etag-salt
+previews/

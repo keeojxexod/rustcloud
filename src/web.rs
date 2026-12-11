@@ -3,6 +3,8 @@
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
+use std::fs;
+
 use crate::state::VERSION_STRING;
 use crate::util::*;
 pub(crate) async fn status_php() -> Response {
@@ -63,20 +65,29 @@ pub(crate) async fn preview(
     headers: HeaderMap,
 ) -> Response {
     use crate::auth::check_basic_auth;
-    use crate::index::path_str;
-    let Some(user) = check_basic_auth(&headers, &state) else {
+    let Some(_user) = check_basic_auth(&headers, &state) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let _ = user;
     let q = query.unwrap_or_default();
-    let file_id: u64 = q
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("fileId="))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let get_param = |name: &str| -> Option<u64> {
+        let prefix = format!("{name}=");
+        q.split('&')
+            .find_map(|kv| kv.strip_prefix(&prefix)?.parse().ok())
+    };
+    let file_id = get_param("fileId").unwrap_or(0);
     if file_id == 0 {
         return StatusCode::NOT_FOUND.into_response();
     }
+    // Размер эскиза округляем к стандартной сетке — меньше вариантов в кэше.
+    let req_x = get_param("x").unwrap_or(256);
+    let bucket = if req_x <= 64 {
+        64
+    } else if req_x <= 256 {
+        256
+    } else {
+        1024
+    };
+
     // Обратный lookup fileId -> путь: наш file_id — хеш полного пути.
     let paths: Vec<String> = {
         let conn = state.db.lock().unwrap();
@@ -89,29 +100,78 @@ pub(crate) async fn preview(
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
             .unwrap_or_default()
     };
-    for p in paths {
-        if crate::util::file_id_of(std::path::Path::new(&p)) == file_id {
-            if let Ok(bytes) = std::fs::read(&p) {
-                let mime = guess_mime(
-                    &std::path::Path::new(&p)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                );
-                let mime_header = HeaderValue::from_str(mime)
-                    .unwrap_or(HeaderValue::from_static("application/octet-stream"));
-                return (
-                    [
-                        ("content-type", mime_header),
-                        ("cache-control", HeaderValue::from_static("max-age=3600")),
-                    ],
-                    bytes,
-                )
-                    .into_response();
-            }
+    let path = match paths
+        .into_iter()
+        .find(|p| crate::util::file_id_of(std::path::Path::new(p)) == file_id)
+    {
+        Some(p) => std::path::PathBuf::from(p),
+        None => {
+            eprintln!("preview: fileId {file_id} не найден в индексе");
+            return StatusCode::NOT_FOUND.into_response();
         }
+    };
+    let md = match fs::metadata(&path) {
+        Ok(m) => m,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    // Кэш эскизов: рядом с index.db, в папке previews/.
+    let cache_dir = state
+        .storage_root
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join("previews");
+    let _ = fs::create_dir_all(&cache_dir);
+    let cache_path = cache_dir.join(format!("{file_id}-{mtime}-{bucket}.jpg"));
+    if let Ok(bytes) = fs::read(&cache_path) {
+        return image_response(bytes);
     }
-    StatusCode::NOT_FOUND.into_response()
+
+    // Генерация: декодируем оригинал и уменьшаем. Блокирующая работа — в отдельном потоке.
+    let src = path.clone();
+    let thumb = tokio::task::spawn_blocking(move || generate_thumbnail(&src, bucket)).await;
+    match thumb {
+        Ok(Some(bytes)) => {
+            let _ = fs::write(&cache_path, &bytes);
+            image_response(bytes)
+        }
+        // Не смогли декодировать — отдаём оригинал (лучше, чем битая плитка).
+        Ok(None) => match fs::read(&path) {
+            Ok(bytes) => image_response(bytes),
+            Err(_) => StatusCode::NOT_FOUND.into_response(),
+        },
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn image_response(bytes: Vec<u8>) -> Response {
+    (
+        [
+            ("content-type", HeaderValue::from_static("image/jpeg")),
+            ("cache-control", HeaderValue::from_static("max-age=3600")),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// Уменьшенная копия картинки (JPEG). None — формат не поддержан.
+
+fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<Vec<u8>> {
+    use image::ImageReader;
+    let img = ImageReader::open(path).ok()?.decode().ok()?;
+    let thumb = img.thumbnail(bucket as u32, bucket as u32);
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(thumb.into_rgb8())
+        .write_to(&mut out, image::ImageFormat::Jpeg)
+        .ok()?;
+    Some(out.into_inner())
 }
 
 pub(crate) async fn index() -> Response {
