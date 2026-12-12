@@ -19,57 +19,66 @@ Rustcloud gives you the best of both worlds:
 - **Mobile Auto-Upload**: Automatic backup for your photos and videos via the official Android/iOS Nextcloud app.
 - **Virtual Files (VFS) Support**: Fully compatible with Windows VFS (Cloud Files API) on-demand file streaming.
 - **Instant Change Propagation**: Native filesystem events (no polling) bubble up to the sync root; connected clients are notified over WebSocket (`notify_push`) and rescan immediately.
+- **Image Thumbnails**: JPEG/PNG/GIF/WebP/BMP previews are generated automatically (256 px, cached on disk) with EXIF-orientation handling; Photos Albums endpoints are supported.
+- **Favorites**: The "Favorites" view in mobile and desktop clients works via SEARCH/REPORT over `oc:favorite`.
 - **File Search**: Implements the client search API (search providers) over the served folder.
 - **Real Quota**: Free/used space is reported from the actual disk.
-- **Basic Auth + Login Flow v2**: Credentials in `config.json` or on the command line; clients authenticate through the standard browser login flow.
+- **Multi-User**: Several users, each with their own root folder; passwords are stored as PBKDF2-HMAC-SHA256 hashes (never in plain text).
+- **Basic Auth + Login Flow v2**: Clients authenticate through the standard browser login flow.
 - **Reverse-Proxy Friendly**: Correct absolute URLs behind HTTPS reverse proxies (`X-Forwarded-*`).
+- **Cross-Platform**: Windows (x64) and Linux (x64 glibc, x64 static musl, arm64 musl); quiet/background mode without a console window on Windows.
 
-## 🛠️ Quick Start
+## 📦 Download
 
-### 1. Installation
+Ready-to-run binaries are published on the [Releases](https://github.com/keeojxexod/rustcloud/releases) page. Every release includes:
 
-Build it yourself:
+| Archive | Platform |
+|---|---|
+| `rustcloud-vX.Y.Z-windows-x64.zip` | Windows x64 |
+| `rustcloud-vX.Y.Z-linux-x64.tar.gz` | Linux x64 (glibc) |
+| `rustcloud-vX.Y.Z-linux-x64-musl.tar.gz` | Linux x64, static — runs on any distribution |
+| `rustcloud-vX.Y.Z-linux-arm64-musl.tar.gz` | Linux ARM64 (e.g. Raspberry Pi), static |
+
+Or build it yourself:
 
 ```
-git clone <repository-url>
+git clone https://github.com/keeojxexod/rustcloud
 cd rustcloud
 cargo build --release
 ```
 
-### 2. Run in One Line
+## 🛠️ Quick Start
 
-Point the server to any directory on your computer or NAS:
+### 1. First Run
+
+Unpack the archive and start the binary (no arguments needed):
+
+```
+./rustcloud            # Linux
+rustcloud.exe          # Windows
+```
+
+A **first-run wizard** starts in the terminal: it asks for an administrator name,
+a password (stored as a PBKDF2-HMAC-SHA256 hash, never in plain text) and a sync
+folder, then prints the addresses clients can connect to, e.g. `http://192.168.0.10:8080/`.
+It can also relaunch the server in **quiet mode** — a background process with no
+console window (Windows), logging to `rustcloud.log`.
+
+### 2. Add More Users (Optional)
+
+```
+rustcloud --adduser
+```
+
+You will be asked for the user name, password and the folder to share for that user.
+For scripts there is a non-interactive variant: `RUSTCLOUD_ADDUSER="login:password[:folder]"`.
+Restart the server afterwards so it picks up the new user.
+
+You can also share a single folder without any setup:
 
 ```
 ./rustcloud --root "/path/to/your/files" --port 8080 --user "user" --password "secret"
 ```
-
-Or use a `config.json` next to the binary (also supports multiple users):
-
-```json
-{
-  "host": "0.0.0.0",
-  "port": 8080,
-  "storage_root": "data",
-  "users": { "demo": "demo" }
-}
-```
-
-```
-./rustcloud
-```
-
-If no users are configured yet, a **first-run wizard** starts in the terminal: it asks for
-an administrator name, a password (stored as a PBKDF2-HMAC-SHA256 hash, never in plain
-text) and a sync folder, then prints the addresses clients can connect to. It can also
-relaunch the server in **quiet mode** — a background process with no console window
-(Windows), logging to `rustcloud.log`. Users live in the `users` table of `index.db`;
-plain-text users in `config.json` are migrated to hashed entries automatically.
-
-All application data lives in the per-user config directory — `%APPDATA%\rustcloud`
-on Windows, `~/.config/rustcloud` (XDG) on Linux: `config.json`, `index.db` (index,
-favorites, users), `previews/`, `uploads/`, `.etag-salt` and `rustcloud.log`.
-Settings next to the binary are detected and migrated there on first start.
 
 ### 3. Connect Your Clients
 
@@ -124,7 +133,18 @@ Options:
   -h, --help           Print help information
 ```
 
-Without `--root` the server reads `config.json` (found in the working directory or next to the binary). On the first run (no users yet) the setup wizard runs instead, and the chosen settings are written back to `config.json`.
+All application data lives in the per-user config directory — `%APPDATA%\rustcloud`
+on Windows, `~/.config/rustcloud` (XDG) on Linux:
+
+| File / Folder | Purpose |
+|---|---|
+| `config.json` | host, port, storage root (written by the setup wizard) |
+| `index.db` | SQLite index (files, folder sizes, favorites, users) |
+| `previews/` | cached image thumbnails |
+| `uploads/` | temporary chunked-upload files |
+| `rustcloud.log` | server log in quiet mode |
+
+Settings found next to the binary from older versions are migrated there automatically.
 
 ## 🛣️ Roadmap
 
@@ -134,10 +154,14 @@ Without `--root` the server reads `config.json` (found in the working directory 
 - [x] Chunked upload + Range (resume) downloads
 - [x] `notify_push` (WebSocket) change notifications
 - [x] SQLite index with recursive folder sizes
-- [ ] On-the-fly image thumbnails
+- [x] On-the-fly image thumbnails with caching (JPEG/PNG/GIF/WebP/BMP, EXIF orientation)
+- [x] Favorites (mobile & desktop clients)
+- [x] Multi-user with per-user folders and PBKDF2 password hashes
+- [x] First-run setup wizard and quiet background mode
 - [ ] Public sharing links & File Drop web interface
 - [ ] Direct Subsonic API layer for streaming /Music folder
 - [ ] CalDAV / CardDAV support over plain .ics / .vcf files
+- [ ] Video thumbnails
 
 ## 📜 License
 
