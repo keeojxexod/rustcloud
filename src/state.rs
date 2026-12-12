@@ -1,6 +1,6 @@
 //! Состояние сервера (AppState) и типы push-уведомлений.
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
@@ -19,13 +19,12 @@ pub(crate) struct AppState {
     /// Каталог данных приложения (config.json, index.db, previews/, uploads/).
     /// Windows: %APPDATA%\rustcloud, Linux: $XDG_CONFIG_HOME/rustcloud (~/.config/rustcloud).
     pub(crate) data_dir: PathBuf,
-    pub(crate) storage_root: PathBuf,
     /// Временные папки chunked upload (/remote.php/dav/uploads/...).
     pub(crate) uploads_root: PathBuf,
     /// Пользователи: логин -> PBKDF2-хеш пароля (см. users.rs; источник — index.db).
     pub(crate) users: HashMap<String, String>,
-    /// Индивидуальные корни папок пользователей (если заданы при создании).
-    /// Отсутствующие здесь пользователи получают storage_root/<логин>.
+    /// Корневые папки пользователей: логин -> папка, которую ему раздаём.
+    /// У каждого пользователя своя произвольная папка (обязательно).
     pub(crate) user_roots: HashMap<String, PathBuf>,
     /// Login Flow v2: token -> Some((loginName, appPassword)) после подтверждения в браузере.
     pub(crate) login_flow: Arc<Mutex<HashMap<String, Option<(String, String)>>>>,
@@ -37,12 +36,27 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
-    /// Корень файлов пользователя: индивидуальная папка или storage_root/<логин>.
+    /// Корень файлов пользователя: его индивидуальная папка.
     pub(crate) fn user_root(&self, user: &str) -> PathBuf {
         self.user_roots
             .get(user)
             .cloned()
-            .unwrap_or_else(|| self.storage_root.join(user))
+            .unwrap_or_else(|| self.data_dir.join("data").join(user))
+    }
+
+    /// Самый длинный корень пользователя, содержащий путь (для индекса и id файлов).
+    pub(crate) fn root_of(&self, path: &Path) -> PathBuf {
+        self.user_roots
+            .values()
+            .filter(|r| path.starts_with(r))
+            .max_by_key(|r| r.as_os_str().len())
+            .cloned()
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+
+    /// Все корни пользователей (для наблюдателя ФС и первичного скана).
+    pub(crate) fn all_roots(&self) -> Vec<PathBuf> {
+        self.user_roots.values().cloned().collect()
     }
 }
 

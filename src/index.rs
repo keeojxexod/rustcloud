@@ -9,7 +9,7 @@ use crate::util::*;
 pub(crate) fn quota(state: &AppState, user: &str) -> (u64, u64) {
     let user_root = state.user_root(user);
     let used = folder_size(state, &user_root);
-    let free = fs2::available_space(&state.storage_root).unwrap_or(0);
+    let free = fs2::available_space(&state.user_root(user)).unwrap_or(0);
     (used, free)
 }
 
@@ -55,10 +55,13 @@ pub(crate) fn db_init(state: &AppState) {
              fav  INTEGER NOT NULL);",
     )
     .expect("index: схема");
-    // Полный обход — только при старте (stat на каждый файл).
-    let root = state.storage_root.clone();
+    // Полный обход — только при старте (stat на каждый файл); по всем корням пользователей.
     let mut files: Vec<(String, u64, i64)> = Vec::new();
-    collect_paths(&root, &mut files);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for root in state.all_roots() {
+        roots.push(root.clone());
+        collect_paths(&root, &mut files);
+    }
     let _ = conn.execute("DELETE FROM files", []);
     let _ = conn.execute("DELETE FROM dirs", []);
     let _ = conn.execute("BEGIN", []);
@@ -74,9 +77,11 @@ pub(crate) fn db_init(state: &AppState) {
         let mut stmt = conn
             .prepare("INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, ?2, ?3, ?4)")
             .expect("index: prepare dirs");
-        for dir in all_dirs(&root) {
-            let (size, nfiles, maxmtime) = dir_stats(&dir);
-            let _ = stmt.execute(rusqlite::params![path_str(&dir), size as i64, nfiles as i64, maxmtime]);
+        for root in &roots {
+            for dir in all_dirs(root) {
+                let (size, nfiles, maxmtime) = dir_stats(&dir);
+                let _ = stmt.execute(rusqlite::params![path_str(&dir), size as i64, nfiles as i64, maxmtime]);
+            }
         }
     }
     let _ = conn.execute("COMMIT", []);
@@ -147,7 +152,7 @@ pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
                     let mut files: Vec<(String, u64, i64)> = Vec::new();
                     collect_paths(path, &mut files);
                     for (p, size, mtime) in files {
-                        upsert_file(&conn, &state.storage_root, &p, size, mtime);
+                        upsert_file(&conn, &state.root_of(Path::new(&p)), &p, size, mtime);
                     }
                 } else {
                     update_file(state, path);
@@ -170,7 +175,7 @@ pub(crate) fn update_file(state: &AppState, path: &Path) {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let conn = state.db.lock().unwrap();
-    upsert_file(&conn, &state.storage_root, &path_str(path), md.len(), mtime);
+    upsert_file(&conn, &state.root_of(path), &path_str(path), md.len(), mtime);
 }
 
 /// Вставить/обновить файл и поправить агрегаты всех папок-предков.
@@ -212,7 +217,7 @@ pub(crate) fn db_remove_prefix(state: &AppState, path: &Path) {
         .unwrap_or((0, 0));
     let _ = conn.execute("DELETE FROM files WHERE path LIKE ?1 ESCAPE '\\'", [&pattern]);
     let _ = conn.execute("DELETE FROM dirs WHERE path = ?1", [prefix]);
-    adjust_dirs(&conn, &state.storage_root, path, -removed, -nremoved, 0);
+    adjust_dirs(&conn, &state.root_of(path), path, -removed, -nremoved, 0);
 }
 
 /// Обновить агрегаты (size, nfiles, maxmtime) всех папок-предков до корня хранилища.

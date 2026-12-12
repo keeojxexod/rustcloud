@@ -23,7 +23,8 @@ Rustcloud gives you the best of both worlds:
 - **Favorites**: The "Favorites" view in mobile and desktop clients works via SEARCH/REPORT over `oc:favorite`.
 - **File Search**: Implements the client search API (search providers) over the served folder.
 - **Real Quota**: Free/used space is reported from the actual disk.
-- **Multi-User**: Several users, each with their own root folder; passwords are stored as PBKDF2-HMAC-SHA256 hashes (never in plain text).
+- **Multi-User**: Each user has their own arbitrary folder on disk (`user1` → `C:\temp`,
+  `user2` → `D:\data`, ...); passwords are stored as PBKDF2-HMAC-SHA256 hashes (never in plain text).
 - **Basic Auth + Login Flow v2**: Clients authenticate through the standard browser login flow.
 - **Reverse-Proxy Friendly**: Correct absolute URLs behind HTTPS reverse proxies (`X-Forwarded-*`).
 - **Cross-Platform**: Windows (x64) and Linux (x64 glibc, x64 static musl, arm64 musl); quiet/background mode without a console window on Windows.
@@ -59,8 +60,9 @@ rustcloud.exe          # Windows
 ```
 
 A **first-run wizard** starts in the terminal: it asks for an administrator name,
-a password (stored as a PBKDF2-HMAC-SHA256 hash, never in plain text) and a sync
-folder, then prints the addresses clients can connect to, e.g. `http://192.168.0.10:8080/`.
+a password (stored as a PBKDF2-HMAC-SHA256 hash, never in plain text) and the
+administrator's folder, then prints the addresses clients can connect to,
+e.g. `http://192.168.0.10:8080/`.
 It can also relaunch the server in **quiet mode** — a background process with no
 console window (Windows), logging to `rustcloud.log`.
 
@@ -71,7 +73,13 @@ rustcloud --adduser
 ```
 
 You will be asked for the user name, password and the folder to share for that user.
-For scripts there is a non-interactive variant: `RUSTCLOUD_ADDUSER="login:password[:folder]"`.
+Each user gets **their own arbitrary folder** — it can be anywhere on disk:
+
+- `user1` → `C:\temp`
+- `user2` → `C:\downloads\test`
+- `user3` → `D:\data`
+
+For scripts there is a non-interactive variant: `RUSTCLOUD_ADDUSER="login:password:folder"`.
 Restart the server afterwards so it picks up the new user.
 
 You can also specify the listen port and address on the command line:
@@ -125,8 +133,8 @@ Usage: rustcloud [OPTIONS]
 Options:
   --port <PORT>        Listen port [default: 8080]
   --host <ADDRESS>     Listen address [default: 0.0.0.0]
-  --adduser            Add a user (name, password, shared folder) and exit;
-                       non-interactive: RUSTCLOUD_ADDUSER="login:password[:folder]"
+  --adduser            Add a user (name, password, their folder) and exit;
+                       non-interactive: RUSTCLOUD_ADDUSER="login:password:folder"
   stop                 Stop the running server (reads rustcloud.pid)
   -h, --help           Print help information
 ```

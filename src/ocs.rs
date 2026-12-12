@@ -236,10 +236,6 @@ pub(crate) fn search_collect(
         }
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if name.to_lowercase().contains(term_lc) {
-            let _rel = p
-                .strip_prefix(&state.storage_root)
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
             // Каталог файла относительно корня пользователя.
             let subline = p
                 .parent()

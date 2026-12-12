@@ -133,9 +133,9 @@ pub(crate) fn dav_user_and_path(state: &AppState, uri: &Uri) -> Result<Option<(S
 
 /// Клиент (networkjobs.cpp:233) требует, чтобы href начинался с пути запроса.
 
-pub(crate) fn dav_href(_state: &AppState, user: &str, target: &Path) -> String {
+pub(crate) fn dav_href(state: &AppState, user: &str, target: &Path) -> String {
     let rel = target
-        .strip_prefix(&_state.storage_root)
+        .strip_prefix(state.user_root(user))
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
     // href обязан быть percent-кодированным: пробелы/скобки/кириллица в
@@ -144,9 +144,9 @@ pub(crate) fn dav_href(_state: &AppState, user: &str, target: &Path) -> String {
     if rel.is_empty() {
         format!("{DAV_BASE}/{user}/")
     } else if target.is_dir() {
-        format!("{DAV_BASE}/{encoded}/")
+        format!("{DAV_BASE}/{user}/{encoded}/")
     } else {
-        format!("{DAV_BASE}/{encoded}")
+        format!("{DAV_BASE}/{user}/{encoded}")
     }
 }
 

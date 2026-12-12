@@ -22,9 +22,10 @@ pub(crate) async fn storage_watcher(state: AppState) {
             return;
         }
     };
-    if let Err(e) = watcher.watch(&state.storage_root, notify::RecursiveMode::Recursive) {
-        eprintln!("watcher: не удалось наблюдать {}: {e}", state.storage_root.display());
-        return;
+    for root in state.all_roots() {
+        if let Err(e) = watcher.watch(&root, notify::RecursiveMode::Recursive) {
+            eprintln!("watcher: не удалось наблюдать {}: {e}", root.display());
+        }
     }
 
     // Мост из блокирующего канала notify в async-мир.

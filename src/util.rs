@@ -36,7 +36,7 @@ pub(crate) fn etag_of(path: &Path) -> String {
 /// хранилища (все слэши '/'). Полный абсолютный путь нельзя — каноникализация
 /// и префиксы \\?\ меняют строку, и все fileId «плывут» между перезапусками.
 pub(crate) fn file_id_of(state: &crate::state::AppState, path: &Path) -> u64 {
-    let rel = path.strip_prefix(&state.storage_root).unwrap_or(path);
+    let rel = path.strip_prefix(state.root_of(path)).unwrap_or(path);
     let norm = rel.to_string_lossy().replace('\\', "/");
     let mut h = DefaultHasher::new();
     norm.hash(&mut h);

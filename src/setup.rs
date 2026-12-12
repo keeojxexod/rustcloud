@@ -6,8 +6,8 @@ use std::process::{Command, Stdio};
 pub(crate) struct Setup {
     pub(crate) username: String,
     pub(crate) pass_hash: String,
-    /// None — использовать стандартный корень storage_root/<логин>.
-    pub(crate) folder: Option<PathBuf>,
+    /// Папка, которую раздаём этому пользователю (обязательна).
+    pub(crate) folder: PathBuf,
 }
 
 pub(crate) fn read_line(prompt: &str) -> String {    print!("{prompt}");
@@ -26,6 +26,13 @@ pub(crate) fn read_password(prompt: &str) -> String {    loop {
         }
         println!("Пароль не может быть пустым.");
     }
+}
+
+/// Канонизировать путь и срезать префикс \\?\, который Windows добавляет при canonicalize.
+fn canon_no_prefix(f: &Path) -> PathBuf {
+    let c = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
+    let s = c.display().to_string();
+    PathBuf::from(s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s))
 }
 
 /// Опрос данных нового пользователя (режим --adduser): имя, пароль, папка.
@@ -53,20 +60,14 @@ pub(crate) fn prompt_new_user(existing: &[String]) -> Setup {
         println!("Пароли не совпадают, попробуйте ещё раз.");
     };
     let folder = loop {
-        let raw = read_line("Папка, которую будем раздавать (Enter — по умолчанию): ");
+        let raw = read_line("Папка, которую будем раздавать: ");
         if raw.is_empty() {
-            break None;
+            println!("Папка обязательна: у каждого пользователя своя.");
+            continue;
         }
         let f = PathBuf::from(raw);
         match std::fs::create_dir_all(&f) {
-            Ok(_) => {
-                let c = f.canonicalize().unwrap_or(f);
-                // Срезаем префикс \\?\, который Windows добавляет при canonicalize.
-                let s = c.display().to_string();
-                break Some(std::path::PathBuf::from(
-                    s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s),
-                ));
-            }
+            Ok(_) => break canon_no_prefix(&f),
             Err(e) => println!("Не удалось создать папку: {e}"),
         }
     };
@@ -97,26 +98,18 @@ pub(crate) fn run_wizard(default_root: &Path) -> Setup {
         println!("Пароли не совпадают, попробуйте ещё раз.");
     };
     let folder = loop {
-        let raw = read_line(&format!(
-            "Общая папка хранилища [{}]: ",
-            default_root.display()
-        ));
-        if raw.is_empty() {
-            break None;
-        }
-        let f = PathBuf::from(raw);
+        let raw = read_line(&format!("Папка, которую будем раздавать [{}]: ", default_root.display()));
+        let f = if raw.is_empty() {
+            default_root.to_path_buf()
+        } else {
+            PathBuf::from(raw)
+        };
         match std::fs::create_dir_all(&f) {
-            Ok(_) => {
-                let f = f.canonicalize().unwrap_or(f);
-                break Some(f);
-            }
+            Ok(_) => break canon_no_prefix(&f),
             Err(e) => println!("Не удалось создать папку: {e}"),
         }
     };
-    println!(
-        "Сканирую папку {} ...",
-        folder.as_ref().unwrap_or(&default_root.to_path_buf()).display()
-    );
+    println!("Сканирую папку {} ...", folder.display());
     Setup {
         username,
         pass_hash: crate::users::hash_password(&password),

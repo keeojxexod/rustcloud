@@ -176,18 +176,23 @@ async fn main() {
                         PathBuf::from(s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s))
                     });
                 if username.is_empty() || password.is_empty() {
-                    eprintln!("--adduser: формат RUSTCLOUD_ADDUSER=\"логин:пароль[:папка]\"");
+                    eprintln!("--adduser: формат RUSTCLOUD_ADDUSER=\"логин:пароль:папка\"");
                     std::process::exit(2);
                 }
+                let folder = match folder {
+                    Some(f) => f,
+                    None => {
+                        eprintln!("--adduser: папка обязательна (у каждого пользователя своя)");
+                        std::process::exit(2);
+                    }
+                };
                 setup::Setup { username, pass_hash: users::hash_password(&password), folder }
             }
             Err(_) => setup::prompt_new_user(&users.keys().cloned().collect::<Vec<_>>()),
         };
-        users::save_user(&db_path, &s.username, &s.pass_hash, s.folder.as_deref());
-        if let Some(f) = &s.folder {
-            let _ = fs::create_dir_all(f);
-            println!("Папка пользователя: {}", f.display());
-        }
+        users::save_user(&db_path, &s.username, &s.pass_hash, Some(&s.folder));
+        let _ = fs::create_dir_all(&s.folder);
+        println!("Папка пользователя: {}", s.folder.display());
         println!("Пользователь {} добавлен.", s.username);
         if cfg!(windows) && !args.iter().any(|a| a == "--daemon") {
             println!("Если сервер сейчас работает — перезапусти его, чтобы он увидел нового пользователя.");
@@ -195,13 +200,13 @@ async fn main() {
         return;
     }
 
-    let (host, port, users, user_roots, storage_root, uploads_root) = {
-        // config.json живёт в каталоге данных приложения; --root переопределяет хранилище.
+    let (host, port, users, user_roots, uploads_root) = {
+        // config.json живёт в каталоге данных приложения.
         let config_path = data_dir.join("config.json");
         let (cfg_host, cfg_port, cfg_users, cfg_root) = if config_path.exists() {
             let raw = fs::read_to_string(&config_path).expect("не удалось прочитать config.json");
             let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
-            // Относительный storage_root — относительно каталога данных.
+            // storage_root из старых конфигов — база для миграции папок старых пользователей.
             let root = data_dir.join(&config.storage_root);
             let root = root.canonicalize().unwrap_or(root);
             (config.host, config.port, config.users, root)
@@ -213,7 +218,6 @@ async fn main() {
                 data_dir.join("data"),
             )
         };
-        let mut storage_root = cfg_root;
 
         // Пользователи живут в index.db в каталоге данных (пароли — PBKDF2-хеши).
         // Разовая миграция из config.json (открытые пароли), если таблица ещё пуста.
@@ -221,13 +225,27 @@ async fn main() {
         users::migrate_config_users(&db_path, &cfg_users);
         let (mut users, mut user_roots) = users::load_users(&db_path);
 
+        // Пользователи без папки (из старых версий): раздаём им папку
+        // из старого storage_root/<логин> и фиксируем её в БД.
+        for name in users.keys().cloned().collect::<Vec<_>>() {
+            if !user_roots.contains_key(&name) {
+                let folder = cfg_root.join(&name);
+                let _ = fs::create_dir_all(&folder);
+                let folder = folder.canonicalize().unwrap_or(folder);
+                let s = folder.display().to_string();
+                let folder = PathBuf::from(
+                    s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s),
+                );
+                users::save_user(&db_path, &name, &users[&name], Some(&folder));
+                user_roots.insert(name, folder);
+            }
+        }
+
         // Первый запуск: ни одного пользователя — проводим через мастер.
         if users.is_empty() {
-            let s = setup::run_wizard(&storage_root);
-            if let Some(f) = s.folder {
-                storage_root = f;
-            }
-            users::save_user(&db_path, &s.username, &s.pass_hash, None);
+            let s = setup::run_wizard(&data_dir.join("data"));
+            let _ = fs::create_dir_all(&s.folder);
+            users::save_user(&db_path, &s.username, &s.pass_hash, Some(&s.folder));
             let (u, r) = users::load_users(&db_path);
             users = u;
             user_roots = r;
@@ -237,7 +255,6 @@ async fn main() {
                 serde_json::json!({
                     "host": cfg_host,
                     "port": cfg_port,
-                    "storage_root": storage_root.display().to_string(),
                     "users": {}
                 })
                 .to_string(),
@@ -252,22 +269,24 @@ async fn main() {
             }
         }
 
+        // Создаём папки пользователей, если их ещё нет.
+        for root in user_roots.values() {
+            let _ = fs::create_dir_all(root);
+        }
+
         let uploads_root = data_dir.join("uploads");
         (
             cli_host.unwrap_or(cfg_host),
             cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(cfg_port),
             users,
             user_roots,
-            storage_root,
             uploads_root,
         )
     };
-    fs::create_dir_all(&storage_root).expect("не удалось создать хранилище");
 
     let state = AppState {
         data_dir: data_dir.clone(),
         user_roots,
-        storage_root,
         uploads_root,
         users,
         login_flow: Arc::new(Mutex::new(HashMap::new())),
@@ -358,7 +377,10 @@ async fn main() {
         .await
         .unwrap_or_else(|e| panic!("не удалось занять порт {addr}: {e}"));
     println!("Rustcloud on http://{addr}");
-    println!("Storage root: {}", state.storage_root.display());
+    println!("Папки пользователей:");
+    for (u, r) in &state.user_roots {
+        println!("  {u} -> {}", r.display());
+    }
     init_etag_salt(&state);
     println!("Users: {}", state.users.keys().cloned().collect::<Vec<_>>().join(", "));
 
