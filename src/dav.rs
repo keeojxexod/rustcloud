@@ -21,8 +21,10 @@ pub(crate) async fn dav_root() -> Response {
     (
         StatusCode::OK,
         [
-            ("DAV", "1, 3"),
-            ("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY"),
+            ("DAV", "1, 3, extended-mkcol, access-control, nc-paginate, 2"),
+            ("Allow", "OPTIONS, GET, HEAD, DELETE, PROPFIND, PUT, PROPPATCH, COPY, MOVE, REPORT, SEARCH, LOCK, UNLOCK"),
+            ("MS-Author-Via", "DAV"),
+            ("DASL", "<DAV:basicsearch>"),
         ],
     ).into_response()
 }
@@ -184,12 +186,22 @@ pub(crate) async fn dav_handler(
 
     if m == "OPTIONS" {
         let mut resp = StatusCode::OK.into_response();
-        resp.headers_mut().insert("DAV", HeaderValue::from_static("1, 3"));
+        // Как у настоящего сервера: клиент (Android «Избранное») проверяет
+        // поддержку REPORT по этому заголовку и без неё обрывает запрос.
+        resp.headers_mut().insert(
+            "DAV",
+            HeaderValue::from_static(
+                "1, 3, extended-mkcol, access-control, nc-paginate, 2",
+            ),
+        );
         resp.headers_mut().insert(
             "Allow",
-            HeaderValue::from_static("OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY"),
+            HeaderValue::from_static(
+                "OPTIONS, GET, HEAD, DELETE, PROPFIND, PUT, PROPPATCH, COPY, MOVE, REPORT, SEARCH, LOCK, UNLOCK",
+            ),
         );
         resp.headers_mut().insert("MS-Author-Via", HeaderValue::from_static("DAV"));
+        resp.headers_mut().insert("DASL", HeaderValue::from_static("<DAV:basicsearch>"));
         return resp;
     }
 
