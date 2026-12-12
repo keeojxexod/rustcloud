@@ -96,7 +96,7 @@ check "chunk assembled" "CHUNK-ACHUNK-B" "$(curl -s -u $AUTH $DAV/smoke/assemble
 check "chunk temp cleaned" no "$([ -d "uploads/demo/$TID" ] && echo yes || echo no)"
 
 # --- квота
-Q=$(curl -s -u $AUTH $BASE/ocs/v2.php/cloud/user | grep -o '"used":[0-9]*' | cut -d: -f2)
+Q=$(curl -s -u $AUTH "$BASE/ocs/v2.php/cloud/user?format=json" | grep -o '"used":[0-9]*' | cut -d: -f2)
 check "quota used > 0" yes "$([ "${Q:-0}" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 QU=$(curl -s -u $AUTH -X PROPFIND $DAV/smoke | grep -o '<d:quota-used-bytes>[0-9]*' | grep -o '[0-9]*')
 check "propfind quota used > 0" yes "$([ "${QU:-0}" -gt 0 ] 2>/dev/null && echo yes || echo no)"
@@ -115,14 +115,14 @@ fi
 
 # --- поиск
 mkdir -p data/demo && echo x > data/demo/smokefile-xyz.txt
-R=$(curl -s -u $AUTH "$BASE/ocs/v2.php/search/providers/files/search?term=smokefile-xyz" | grep -c smokefile-xyz)
+R=$(curl -s -u $AUTH "$BASE/ocs/v2.php/search/providers/files/search?term=smokefile-xyz&format=json" | grep -c smokefile-xyz)
 check "search finds file" 1 "$R"
-R=$(curl -s -u $AUTH "$BASE/ocs/v2.php/search/providers" | grep -c '"id":"files"')
+R=$(curl -s -u $AUTH "$BASE/ocs/v2.php/search/providers?format=json" | grep -c '"id":"files"')
 check "search providers" 1 "$R"
 rm -f data/demo/smokefile-xyz.txt
 
 # --- навигация
-R=$(curl -s -u $AUTH $BASE/ocs/v2.php/core/navigation/apps | grep -c '"id":"files"')
+R=$(curl -s -u $AUTH "$BASE/ocs/v2.php/core/navigation/apps?format=json" | grep -c '"id":"files"')
 check "navigation apps files" 1 "$R"
 
 # --- XML PROPFIND валиден (регрессия: потерянный закрывающий тег ломал всех клиентов)

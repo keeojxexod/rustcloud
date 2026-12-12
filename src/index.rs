@@ -316,14 +316,16 @@ fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) {
 /// внутри, как у настоящего сервера ("пузырится" до корня).
 
 pub(crate) fn folder_etag(state: &AppState, dir: &Path) -> String {
-    let conn = state.db.lock().unwrap();
-    let row: Option<(i64, i64, i64)> = conn
-        .query_row(
+    // Кэш смотрим под блокировкой, но обход ФС при промахе — после её снятия.
+    let row: Option<(i64, i64, i64)> = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row(
             "SELECT size, nfiles, maxmtime FROM dirs WHERE path = ?1",
             [path_str(dir)],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .ok();
+        .ok()
+    };
     match row {
         Some((size, nfiles, maxmtime)) => {
             etag_from_stats(size.max(0) as u64, nfiles.max(0) as u64, maxmtime)
