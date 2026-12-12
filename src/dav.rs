@@ -29,6 +29,41 @@ pub(crate) async fn dav_root() -> Response {
     ).into_response()
 }
 
+/// SEARCH/REPORT на /remote.php/dav (без пользователя в пути) — так клиент
+/// запрашивает избранное (DASL basicsearch по oc:favorite).
+pub(crate) async fn dav_favorites_root(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method == Method::OPTIONS {
+        return dav_root().await;
+    }
+    let user = match check_basic_auth(&headers, &state) {
+        Some(u) => u,
+        None => return unauthorized(),
+    };
+    let m = method.as_str();
+    if (m == "SEARCH" || m == "REPORT") && String::from_utf8_lossy(&body).contains("favorite") {
+        let prefix = path_str(&state.storage_root.join(&user));
+        let favs: Vec<std::path::PathBuf> = {
+            let conn = state.db.lock().unwrap();
+            let mut stmt = match conn.prepare("SELECT path FROM favorites WHERE path LIKE ?1 || '%'") {
+                Ok(s) => s,
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+            stmt.query_map([prefix], |r| r.get::<_, String>(0))
+                .ok()
+                .map(|rows| rows.filter_map(|r| r.ok()).map(std::path::PathBuf::from).collect())
+                .unwrap_or_default()
+        };
+        let entries: Vec<std::path::PathBuf> = favs.into_iter().filter(|p| p.exists()).collect();
+        return entries_multistatus(&state, &user, &entries);
+    }
+    StatusCode::METHOD_NOT_ALLOWED.into_response()
+}
+
 /// Проверка HTTP Basic; возвращает логин или None.
 
 pub(crate) fn path_of(uri: &Uri) -> String {
@@ -205,10 +240,13 @@ pub(crate) async fn dav_handler(
         return resp;
     }
 
-    if m == "REPORT" {
+    if m == "REPORT" || m == "SEARCH" {
         // oc:filter-files с правилом favorite — выборка избранных (экран "Избранное" Android).
+        // SEARCH (DASL basicsearch) — тот же список: клиент использует его для избранного.
         let b = String::from_utf8_lossy(&body);
-        if b.contains("filter-files") && b.contains("favorite") {
+        let is_favorites = b.contains("filter-files") && b.contains("favorite")
+            || m == "SEARCH" && b.contains("favorite");
+        if is_favorites {
             let prefix = path_str(&target);
             let favs: Vec<PathBuf> = {
                 let conn = state.db.lock().unwrap();

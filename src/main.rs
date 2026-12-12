@@ -37,7 +37,7 @@ use axum::Router;
 use tokio::sync::broadcast;
 
 use config::Config;
-use dav::{dav_handler, dav_root};
+use dav::{dav_favorites_root, dav_handler, dav_root};
 use dav::uploads::uploads_handler;
 use login::{login_flow_page, login_v2_poll, login_v2_start};
 use ocs::{capabilities, navigation_apps, notifications_empty, ocs_user, predefined_statuses,
@@ -189,8 +189,8 @@ async fn main() {
         // Алиас webdav: тот же хендлер, путь перезаписывается внутри на /dav/files/<user>/...
         // Корень DAV: у настоящего сервера требует авторизацию (401 + WWW-Authenticate).
         // Android-клиент пробует HEAD /remote.php/dav как проверку доступности DAV.
-        .route("/remote.php/dav", any(dav_root))
-        .route("/remote.php/dav/", any(dav_root))
+        .route("/remote.php/dav", any(dav_favorites_root))
+        .route("/remote.php/dav/", any(dav_favorites_root))
         .route("/remote.php/webdav", any(dav_handler))
         .route("/remote.php/webdav/", any(dav_handler))
         .route("/remote.php/webdav/{*rest}", any(dav_handler))

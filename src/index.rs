@@ -281,15 +281,35 @@ pub(crate) fn dir_stats(dir: &Path) -> (u64, u64, i64) {
 /// Размер папки: из индекса; при промахе — прямой обход (новая папка до события).
 
 pub(crate) fn folder_size(state: &AppState, dir: &Path) -> u64 {
-    let conn = state.db.lock().unwrap();
-    conn.query_row(
-        "SELECT size FROM dirs WHERE path = ?1",
-        [path_str(dir)],
-        |r| r.get::<_, i64>(0),
-    )
-    .map(|s| s.max(0) as u64)
-    .unwrap_or_else(|_| dir_size(dir))
+    dir_stats_cached(state, dir).0
 }
+
+/// Размер/число файлов/maxmtime папки: из кэша dirs, при промахе — обход ФС
+/// БЕЗ удержания блокировки БД (иначе зависают все PROPFIND и push).
+fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) {
+    let ps = path_str(dir);
+    let cached: Option<(i64, i64, i64)> = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row(
+            "SELECT size, nfiles, maxmtime FROM dirs WHERE path = ?1",
+            [&ps],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok()
+    };
+    if let Some((s, n, m)) = cached {
+        return (s.max(0) as u64, n.max(0) as u64, m);
+    }
+    let stats = dir_stats(dir);
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![ps, stats.0 as i64, stats.1 as i64, stats.2],
+    );
+    stats
+}
+
+/// Рекурсивный обход папки: (размер, число файлов, max mtime) — см. dir_stats ниже.
 
 /// Etag папки, отражающий всё её поддерево: меняется при любом изменении
 
