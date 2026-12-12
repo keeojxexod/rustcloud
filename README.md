@@ -1,3 +1,7 @@
+<div align="center">
+  <img src="assets/logo.svg" alt="Rustcloud logo" width="240">
+</div>
+
 # Rustcloud
 
 A blazing-fast, single-binary Nextcloud-compatible file server written in Rust. It serves your existing disk directories directly without proprietary storage layers or heavy databases.
