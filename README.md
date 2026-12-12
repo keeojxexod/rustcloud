@@ -74,10 +74,11 @@ You will be asked for the user name, password and the folder to share for that u
 For scripts there is a non-interactive variant: `RUSTCLOUD_ADDUSER="login:password[:folder]"`.
 Restart the server afterwards so it picks up the new user.
 
-You can also share a single folder without any setup:
+You can also specify the storage root explicitly (users and their folders
+still come from the database):
 
 ```
-./rustcloud --root "/path/to/your/files" --port 8080 --user "user" --password "secret"
+./rustcloud --root "/path/to/your/files"
 ```
 
 ### 3. Connect Your Clients
@@ -123,15 +124,17 @@ Log in with the credentials set during startup. You're good to go!
 Usage: rustcloud [OPTIONS]
 
 Options:
-  --root <PATH>        Path to the served folder (one-user "share a folder" mode)
+  --root <PATH>        Path to the storage root (users' folders live inside it)
   --port <PORT>        Listen port [default: 8080]
   --host <ADDRESS>     Listen address [default: 0.0.0.0]
-  --user <USER>        Username in --root mode [default: demo]
-  --password <PASS>    Password in --root mode [default: demo]
   --adduser            Add a user (name, password, shared folder) and exit;
                        non-interactive: RUSTCLOUD_ADDUSER="login:password[:folder]"
   -h, --help           Print help information
 ```
+
+Authentication always goes through the user database (`users` table in
+`index.db`, PBKDF2-hashed passwords): when a client connects, the server
+checks that the user exists and the password is correct.
 
 All application data lives in the per-user config directory — `%APPDATA%\rustcloud`
 on Windows, `~/.config/rustcloud` (XDG) on Linux:

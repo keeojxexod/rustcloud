@@ -142,8 +142,6 @@ async fn main() {
     let cli_root = arg("--root");
     let cli_host = arg("--host");
     let cli_port = arg("--port");
-    let cli_user = arg("--user");
-    let cli_pass = arg("--password");
     let add_user = args.iter().any(|a| a == "--adduser");
 
     // Режим --adduser: добавить пользователя в index.db и завершиться (без сервера).
@@ -193,33 +191,10 @@ async fn main() {
         return;
     }
 
-    let (host, port, users, user_roots, storage_root, uploads_root) = if cli_root.is_some() || cli_user.is_some() {
-        // Режим «поделиться папкой»: хранилище = указанная папка, один пользователь.
-        let root = cli_root.unwrap_or_else(|| ".".into());
-        let root = fs::canonicalize(&root).expect("--root: папка не найдена");
-        let users = HashMap::from([
-            (
-                cli_user.unwrap_or_else(|| "demo".into()),
-                cli_pass.unwrap_or_else(|| "demo".into()),
-            )
-        ]);
-        // Индивидуальная папка этого пользователя = сама раздаваемая папка.
-        let user_roots = users.keys().map(|u| (u.clone(), root.clone())).collect();
-        let uploads = data_dir.join(".nextcloud-fake-uploads");
-        (
-            cli_host.unwrap_or_else(|| "0.0.0.0".into()),
-            cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(8080),
-            users,
-            user_roots,
-            root,
-            uploads,
-        )
-    } else {
-        // config.json теперь живёт в каталоге данных приложения.
+    let (host, port, users, user_roots, storage_root, uploads_root) = {
+        // config.json живёт в каталоге данных приложения; --root переопределяет хранилище.
         let config_path = data_dir.join("config.json");
-        let config_exists = config_path.exists();
-
-        let (cfg_host, cfg_port, cfg_users, cfg_root) = if config_exists {
+        let (cfg_host, cfg_port, cfg_users, cfg_root) = if config_path.exists() {
             let raw = fs::read_to_string(&config_path).expect("не удалось прочитать config.json");
             let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
             // Относительный storage_root — относительно каталога данных.
@@ -234,13 +209,16 @@ async fn main() {
                 data_dir.join("data"),
             )
         };
+        let mut storage_root = match cli_root {
+            Some(root) => fs::canonicalize(&root).expect("--root: папка не найдена"),
+            None => cfg_root,
+        };
 
         // Пользователи живут в index.db в каталоге данных (пароли — PBKDF2-хеши).
         // Разовая миграция из config.json (открытые пароли), если таблица ещё пуста.
         let db_path = data_dir.join("index.db");
         users::migrate_config_users(&db_path, &cfg_users);
         let (mut users, mut user_roots) = users::load_users(&db_path);
-        let mut storage_root = cfg_root;
 
         // Первый запуск: ни одного пользователя — проводим через мастер.
         if users.is_empty() {

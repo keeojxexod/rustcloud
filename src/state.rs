@@ -5,8 +5,6 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
-use std::path::Path;
-
 /// Push-уведомление: полный рескан или точечный список id файлов/папок.
 /// (вариант All зарезервирован: полный рескан при восстановлении из бэкапа)
 #[allow(dead_code)]

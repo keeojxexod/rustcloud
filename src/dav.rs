@@ -72,7 +72,7 @@ pub(crate) fn path_of(uri: &Uri) -> String {
 
 /// Путь внутри хранилища: None при выходе за его пределы (path traversal).
 
-pub(crate) fn resolve_safe(state: &AppState, base: &Path, parts: &[&str]) -> Option<PathBuf> {
+pub(crate) fn resolve_safe(_state: &AppState, base: &Path, parts: &[&str]) -> Option<PathBuf> {
     let mut target = base.to_path_buf();
     for p in parts {
         if *p == ".." || p.contains('\\') || p.contains(':') {
