@@ -231,11 +231,84 @@ fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<Vec<u8>> {
 }
 
 pub(crate) async fn index() -> Response {
-    axum::Json(serde_json::json!({
-        "productname": "Nextcloud (fake)",
-        "note": "This is a minimal fake server for the desktop client."
-    }))
-    .into_response()
+    (
+        [("Content-Type", "text/html; charset=utf-8")],
+        r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rustcloud</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    background: linear-gradient(180deg, #17a3dd 0%, #0e79b8 100%);
+    min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 24px 16px;
+  }
+  .card {
+    width: 100%; max-width: 480px;
+    background: #d7e7f4; border-radius: 14px;
+    padding: 32px 28px; text-align: center;
+  }
+  .logo { width: 110px; height: 72px; margin: 0 auto 20px; display: block; }
+  h1 { font-size: 24px; color: #222; margin-bottom: 12px; }
+  p { color: #3a4750; font-size: 15px; line-height: 1.55; margin-bottom: 12px; }
+  a.btn {
+    display: inline-flex; align-items: center; gap: 10px;
+    margin-top: 10px; padding: 12px 22px;
+    background: #0e6199; color: #fff; border-radius: 8px;
+    font-weight: 600; font-size: 15px; text-decoration: none;
+  }
+  a.btn:hover { background: #0b5280; }
+  code { background: #eef5fb; border-radius: 6px; padding: 2px 6px; font-size: 13px; color: #0e6199; }
+  @media (max-width: 420px) {
+    .card { padding: 24px 18px; }
+    .logo { width: 90px; height: 58px; }
+    h1 { font-size: 20px; }
+  }
+</style>
+</head>
+<body>
+<div class="card">
+  <svg class="logo" viewBox="0 0 240 156" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="52" cy="104" r="30" stroke="#fff" stroke-width="20"/>
+    <circle cx="188" cy="104" r="30" stroke="#fff" stroke-width="20"/>
+    <circle cx="120" cy="78" r="42" fill="#0e79b8"/>
+    <circle cx="120" cy="78" r="42" stroke="#fff" stroke-width="20"/>
+    <g fill="#fff">
+      <circle cx="120" cy="78" r="26"/>
+      <path d="M120 46 l4 10 h-8 z M120 110 l4 -10 h-8 z M88 78 l10 4 v-8 z M152 78 l-10 4 v-8 z
+               M98 56 l10 6 l-6 6 z M142 100 l-10 -6 l6 -6 z M142 56 l-10 6 l6 6 z M98 100 l10 -6 l-6 -6 z"/>
+    </g>
+    <path d="M112 92 V64 h12 a8 8 0 0 1 0 16 h-12 m12 0 l8 12" stroke="#0e6199" stroke-width="5"
+          fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <h1>Rustcloud</h1>
+  <p>A lightweight, single-binary file server compatible with the official
+     <strong>Nextcloud</strong> desktop and mobile apps.</p>
+  <p>Your files stay in plain folders on disk — add, change or delete them directly,
+     and connected clients sync instantly. No database servers, no heavy setup:
+     run <code>rustcloud</code>, connect a client, done.</p>
+  <a class="btn" href="https://github.com/keeojxexod/rustcloud">
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38
+               0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13
+               -.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66
+               .07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15
+               -.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09
+               2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82
+               2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01
+               2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+    </svg>
+    GitHub
+  </a>
+</div>
+</body>
+</html>"##,
+    )
+        .into_response()
 }
 
 /// Логирование всех запросов: метод, путь, ключевые заголовки и статус ответа.
