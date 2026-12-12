@@ -279,7 +279,9 @@ pub(crate) async fn log_requests(
         request
     };
 
+    let t0 = std::time::Instant::now();
     let resp = next.run(request).await;
+    let ms = t0.elapsed().as_millis();
     let size = resp
         .headers()
         .get(axum::http::header::CONTENT_LENGTH)
@@ -287,7 +289,7 @@ pub(crate) async fn log_requests(
         .unwrap_or("?")
         .to_string();
     println!(
-        "{} {method} {} -> {} [size={size} ip={addr} user={user} depth={depth} destination={dest} accept={accept} ua={ua}]",
+        "{} {method} {} -> {} [{ms}ms size={size} ip={addr} user={user} depth={depth} destination={dest} accept={accept} ua={ua}]",
         chrono_like_now(),
         uri.path_and_query().map(|x| x.as_str()).unwrap_or(uri.path()),
         resp.status().as_u16()
