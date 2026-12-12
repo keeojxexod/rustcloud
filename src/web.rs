@@ -199,8 +199,13 @@ pub(crate) fn warm_preview(state: &crate::state::AppState, path: &std::path::Pat
 }
 
 fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<Vec<u8>> {
-    use image::ImageReader;
-    let img = ImageReader::open(path).ok()?.decode().ok()?;
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::open(path).ok()?.into_decoder().ok()?;
+    // EXIF-ориентация: фото с телефона хранятся с повернутыми пикселями,
+    // без этого эскизы «ложатся на бок».
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
     let thumb = img.thumbnail(bucket as u32, bucket as u32);
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgb8(thumb.into_rgb8())
