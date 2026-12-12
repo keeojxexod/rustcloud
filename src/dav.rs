@@ -46,7 +46,7 @@ pub(crate) async fn dav_favorites_root(
     };
     let m = method.as_str();
     if (m == "SEARCH" || m == "REPORT") && String::from_utf8_lossy(&body).contains("favorite") {
-        let prefix = path_str(&state.storage_root.join(&user));
+        let prefix = path_str(&state.user_root(&user));
         let favs: Vec<std::path::PathBuf> = {
             let conn = state.db.lock().unwrap();
             let mut stmt = match conn.prepare("SELECT path FROM favorites WHERE path LIKE ?1 || '%'") {
@@ -72,8 +72,8 @@ pub(crate) fn path_of(uri: &Uri) -> String {
 
 /// Путь внутри хранилища: None при выходе за его пределы (path traversal).
 
-pub(crate) fn resolve_safe(state: &AppState, parts: &[&str]) -> Option<PathBuf> {
-    let mut target = state.storage_root.clone();
+pub(crate) fn resolve_safe(state: &AppState, base: &Path, parts: &[&str]) -> Option<PathBuf> {
+    let mut target = base.to_path_buf();
     for p in parts {
         if *p == ".." || p.contains('\\') || p.contains(':') {
             return None;
@@ -82,7 +82,7 @@ pub(crate) fn resolve_safe(state: &AppState, parts: &[&str]) -> Option<PathBuf> 
     }
     // Проверка выхода за пределы хранилища: канонизируем ближайший существующий
     // предок и добавляем к нему несуществующий хвост.
-    let root_canon = state.storage_root.canonicalize().unwrap_or(state.storage_root.clone());
+    let root_canon = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
     let mut existing = target.clone();
     let mut tail: Vec<PathBuf> = Vec::new();
     while !existing.exists() {
@@ -121,9 +121,7 @@ pub(crate) fn dav_user_and_path(state: &AppState, uri: &Uri) -> Result<Option<(S
         return Ok(None);
     }
     let sub_parts: Vec<&str> = sub.split('/').filter(|s| !s.is_empty()).collect();
-    let mut parts = vec![user];
-    parts.extend(sub_parts);
-    match resolve_safe(state, &parts) {
+    match resolve_safe(state, &state.user_root(user), &sub_parts) {
         Some(p) => Ok(Some((user.to_string(), p))),
         None => Err(()),
     }
@@ -420,9 +418,7 @@ pub(crate) async fn dav_handler(
         };
         let (dest_user, dest_sub) = rel.split_once('/').unwrap_or((rel, ""));
         let dest_sub_parts: Vec<&str> = dest_sub.split('/').filter(|s| !s.is_empty()).collect();
-        let mut parts = vec![dest_user];
-        parts.extend(dest_sub_parts);
-        let dest = match resolve_safe(&state, &parts) {
+        let dest = match resolve_safe(&state, &state.user_root(dest_user), &dest_sub_parts) {
             Some(p) => p,
             None => return StatusCode::BAD_REQUEST.into_response(),
         };

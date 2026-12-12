@@ -204,7 +204,7 @@ pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderM
         .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("term=")).map(url_decode))
         .unwrap_or_default();
     let term_lc = term.to_lowercase();
-    let user_root = state.storage_root.join(&user);
+    let user_root = state.user_root(&user);
     let mut entries = Vec::new();
     if !term_lc.is_empty() {
         search_collect(&state, &user_root, &user_root, &term_lc, &mut entries, 30);

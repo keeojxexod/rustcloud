@@ -144,20 +144,73 @@ async fn main() {
     let cli_port = arg("--port");
     let cli_user = arg("--user");
     let cli_pass = arg("--password");
+    let add_user = args.iter().any(|a| a == "--adduser");
 
-    let (host, port, users, storage_root, uploads_root) = if cli_root.is_some() || cli_user.is_some() {
+    // Режим --adduser: добавить пользователя в index.db и завершиться (без сервера).
+    // Работает и при запущенном сервере — тот подхватит пользователя после рестарта.
+    if add_user {
+        let db_path = data_dir.join("index.db");
+        let (users, _) = if db_path.exists() {
+            users::load_users(&db_path)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+        // Неинтерактивный вариант для скриптов: RUSTCLOUD_ADDUSER="логин:пароль[:папка]".
+        let s = match std::env::var("RUSTCLOUD_ADDUSER") {
+            Ok(spec) => {
+                let mut it = spec.splitn(3, ':');
+                let username = it.next().unwrap_or_default().to_string();
+                let password = it.next().unwrap_or_default().to_string();
+                let folder = it
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .map(|f| {
+                        fs::create_dir_all(&f).expect("--adduser: не удалось создать папку");
+                        let c = f.canonicalize().unwrap_or(f);
+                        // Срезаем префикс \\?\, который Windows добавляет при canonicalize.
+                        let s = c.display().to_string();
+                        PathBuf::from(s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s))
+                    });
+                if username.is_empty() || password.is_empty() {
+                    eprintln!("--adduser: формат RUSTCLOUD_ADDUSER=\"логин:пароль[:папка]\"");
+                    std::process::exit(2);
+                }
+                setup::Setup { username, pass_hash: users::hash_password(&password), folder }
+            }
+            Err(_) => setup::prompt_new_user(&users.keys().cloned().collect::<Vec<_>>()),
+        };
+        users::save_user(&db_path, &s.username, &s.pass_hash, s.folder.as_deref());
+        if let Some(f) = &s.folder {
+            let _ = fs::create_dir_all(f);
+            println!("Папка пользователя: {}", f.display());
+        }
+        println!("Пользователь {} добавлен.", s.username);
+        if cfg!(windows) && !args.iter().any(|a| a == "--daemon") {
+            println!("Если сервер сейчас работает — перезапусти его, чтобы он увидел нового пользователя.");
+        }
+        return;
+    }
+
+    let (host, port, users, user_roots, storage_root, uploads_root) = if cli_root.is_some() || cli_user.is_some() {
         // Режим «поделиться папкой»: хранилище = указанная папка, один пользователь.
         let root = cli_root.unwrap_or_else(|| ".".into());
         let root = fs::canonicalize(&root).expect("--root: папка не найдена");
-        let users = HashMap::from([(
-            cli_user.unwrap_or_else(|| "demo".into()),
-            cli_pass.unwrap_or_else(|| "demo".into()),
-        )]);
+        let users = HashMap::from([
+            (
+                cli_user.unwrap_or_else(|| "demo".into()),
+                cli_pass.unwrap_or_else(|| "demo".into()),
+            )
+        ]);
+        // Индивидуальная папка этого пользователя = сама раздаваемая папка.
+        let user_roots = users.keys().map(|u| (u.clone(), root.clone())).collect();
         let uploads = data_dir.join(".nextcloud-fake-uploads");
         (
             cli_host.unwrap_or_else(|| "0.0.0.0".into()),
             cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(8080),
             users,
+            user_roots,
             root,
             uploads,
         )
@@ -186,15 +239,19 @@ async fn main() {
         // Разовая миграция из config.json (открытые пароли), если таблица ещё пуста.
         let db_path = data_dir.join("index.db");
         users::migrate_config_users(&db_path, &cfg_users);
-        let mut users = users::load_users(&db_path);
+        let (mut users, mut user_roots) = users::load_users(&db_path);
         let mut storage_root = cfg_root;
 
         // Первый запуск: ни одного пользователя — проводим через мастер.
         if users.is_empty() {
             let s = setup::run_wizard(&storage_root);
-            storage_root = s.folder;
-            users::save_user(&db_path, &s.username, &s.pass_hash);
-            users = users::load_users(&db_path);
+            if let Some(f) = s.folder {
+                storage_root = f;
+            }
+            users::save_user(&db_path, &s.username, &s.pass_hash, None);
+            let (u, r) = users::load_users(&db_path);
+            users = u;
+            user_roots = r;
             // Сохраняем настройки, чтобы последующие запуски обходились без мастера.
             let _ = fs::write(
                 &config_path,
@@ -221,6 +278,7 @@ async fn main() {
             cli_host.unwrap_or(cfg_host),
             cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(cfg_port),
             users,
+            user_roots,
             storage_root,
             uploads_root,
         )
@@ -229,6 +287,7 @@ async fn main() {
 
     let state = AppState {
         data_dir,
+        user_roots,
         storage_root,
         uploads_root,
         users,

@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 use crate::state::AppState;
 use crate::util::*;
 pub(crate) fn quota(state: &AppState, user: &str) -> (u64, u64) {
-    let user_root = state.storage_root.join(user);
+    let user_root = state.user_root(user);
     let used = folder_size(state, &user_root);
     let free = fs2::available_space(&state.storage_root).unwrap_or(0);
     (used, free)

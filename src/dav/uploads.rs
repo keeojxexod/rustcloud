@@ -48,9 +48,7 @@ pub(crate) fn resolve_destination_file(state: &AppState, dest: &str) -> Option<P
     let rel = rel.strip_prefix('/')?;
     let (user, sub) = rel.split_once('/').unwrap_or((rel, ""));
     let sub_parts: Vec<&str> = sub.split('/').filter(|s| !s.is_empty()).collect();
-    let mut parts = vec![user];
-    parts.extend(sub_parts);
-    resolve_safe(state, &parts)
+    resolve_safe(state, &state.user_root(user), &sub_parts)
 }
 
 pub(crate) async fn uploads_handler(

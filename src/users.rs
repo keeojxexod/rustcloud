@@ -1,7 +1,7 @@
 //! Пользователи: хранение в index.db (таблица users), пароли — PBKDF2-HMAC-SHA256.
 //! Формат хеша: pbkdf2$<iterations>$<salt_b64>$<hash_b64>.
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pbkdf2::pbkdf2_hmac;
 use sha2::Sha256;
@@ -88,32 +88,54 @@ pub(crate) fn verify_password(password: &str, stored: &str) -> bool {
 }
 
 /// Открыть/создать таблицу пользователей и загрузить их в память.
-pub(crate) fn load_users(db_path: &Path) -> HashMap<String, String> {
+/// Возвращает (хеши паролей, индивидуальные корни папок).
+pub(crate) fn load_users(db_path: &Path) -> (HashMap<String, String>, HashMap<String, PathBuf>) {
     let conn = rusqlite::Connection::open(db_path)
         .unwrap_or_else(|e| panic!("users: не удалось открыть {}: {e}", db_path.display()));
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
                            username  TEXT PRIMARY KEY,
-                           pass_hash TEXT NOT NULL);")
+                           pass_hash TEXT NOT NULL);
+                        ALTER TABLE users ADD COLUMN folder TEXT;")
+        .ok(); // ALTER падает, если колонка уже есть — это нормально
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
+                           username  TEXT PRIMARY KEY,
+                           pass_hash TEXT NOT NULL,
+                           folder    TEXT);")
         .expect("users: схема");
     let mut users = HashMap::new();
-    let Ok(mut stmt) = conn.prepare("SELECT username, pass_hash FROM users") else {
-        return users;
+    let mut roots = HashMap::new();
+    let Ok(mut stmt) = conn.prepare("SELECT username, pass_hash, folder FROM users") else {
+        return (users, roots);
     };
-    if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+    if let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    }) {
         for row in rows.flatten() {
+            if let Some(f) = row.2.filter(|s| !s.trim().is_empty()) {
+                roots.insert(row.0.clone(), PathBuf::from(f));
+            }
             users.insert(row.0, row.1);
         }
     }
-    users
+    (users, roots)
 }
 
-/// Сохранить одного пользователя (INSERT OR REPLACE).
-pub(crate) fn save_user(db_path: &Path, username: &str, pass_hash: &str) {
+/// Сохранить одного пользователя (INSERT OR REPLACE); folder — индивидуальная папка.
+pub(crate) fn save_user(db_path: &Path, username: &str, pass_hash: &str, folder: Option<&Path>) {
     let conn = rusqlite::Connection::open(db_path).expect("users: открыть БД");
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
+                           username  TEXT PRIMARY KEY,
+                           pass_hash TEXT NOT NULL,
+                           folder    TEXT);")
+        .expect("users: схема");
     conn.execute(
-        "INSERT OR REPLACE INTO users(username, pass_hash) VALUES (?1, ?2)",
-        rusqlite::params![username, pass_hash],
+        "INSERT OR REPLACE INTO users(username, pass_hash, folder) VALUES (?1, ?2, ?3)",
+        rusqlite::params![username, pass_hash, folder.map(|p| p.display().to_string())],
     )
     .expect("users: запись пользователя");
 }

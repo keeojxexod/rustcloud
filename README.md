@@ -119,6 +119,8 @@ Options:
   --host <ADDRESS>     Listen address [default: 0.0.0.0]
   --user <USER>        Username in --root mode [default: demo]
   --password <PASS>    Password in --root mode [default: demo]
+  --adduser            Add a user (name, password, shared folder) and exit;
+                       non-interactive: RUSTCLOUD_ADDUSER="login:password[:folder]"
   -h, --help           Print help information
 ```
 

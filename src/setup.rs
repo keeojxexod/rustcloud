@@ -6,11 +6,11 @@ use std::process::{Command, Stdio};
 pub(crate) struct Setup {
     pub(crate) username: String,
     pub(crate) pass_hash: String,
-    pub(crate) folder: PathBuf,
+    /// None — использовать стандартный корень storage_root/<логин>.
+    pub(crate) folder: Option<PathBuf>,
 }
 
-fn read_line(prompt: &str) -> String {
-    print!("{prompt}");
+pub(crate) fn read_line(prompt: &str) -> String {    print!("{prompt}");
     let _ = io::stdout().flush();
     let mut line = String::new();
     if io::stdin().lock().read_line(&mut line).unwrap_or(0) == 0 {
@@ -19,13 +19,61 @@ fn read_line(prompt: &str) -> String {
     line.trim().to_string()
 }
 
-fn read_password(prompt: &str) -> String {
-    loop {
+pub(crate) fn read_password(prompt: &str) -> String {    loop {
         let p = rpassword::prompt_password(prompt).unwrap_or_default();
         if !p.is_empty() {
             return p;
         }
         println!("Пароль не может быть пустым.");
+    }
+}
+
+/// Опрос данных нового пользователя (режим --adduser): имя, пароль, папка.
+/// `existing` — уже занятые имена, чтобы сразу предупредить о перезаписи.
+pub(crate) fn prompt_new_user(existing: &[String]) -> Setup {
+    println!();
+    println!("=== Новый пользователь Rustcloud ===");
+    let username = loop {
+        let u = read_line("Имя пользователя: ");
+        if u.is_empty() || u.contains('/') || u.contains('\\') {
+            println!("Имя не может быть пустым или содержать / \\");
+            continue;
+        }
+        if existing.iter().any(|e| e.eq_ignore_ascii_case(&u)) {
+            println!("Пользователь {u} уже существует — пароль и папка будут перезаписаны.");
+        }
+        break u;
+    };
+    let password = loop {
+        let p = read_password("Пароль: ");
+        let p2 = read_password("Повтор пароля: ");
+        if p == p2 {
+            break p;
+        }
+        println!("Пароли не совпадают, попробуйте ещё раз.");
+    };
+    let folder = loop {
+        let raw = read_line("Папка, которую будем раздавать (Enter — по умолчанию): ");
+        if raw.is_empty() {
+            break None;
+        }
+        let f = PathBuf::from(raw);
+        match std::fs::create_dir_all(&f) {
+            Ok(_) => {
+                let c = f.canonicalize().unwrap_or(f);
+                // Срезаем префикс \\?\, который Windows добавляет при canonicalize.
+                let s = c.display().to_string();
+                break Some(std::path::PathBuf::from(
+                    s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s),
+                ));
+            }
+            Err(e) => println!("Не удалось создать папку: {e}"),
+        }
+    };
+    Setup {
+        username,
+        pass_hash: crate::users::hash_password(&password),
+        folder,
     }
 }
 
@@ -50,20 +98,25 @@ pub(crate) fn run_wizard(default_root: &Path) -> Setup {
     };
     let folder = loop {
         let raw = read_line(&format!(
-            "Папка для синхронизации [{}]: ",
+            "Общая папка хранилища [{}]: ",
             default_root.display()
         ));
-        let f = if raw.is_empty() {
-            default_root.to_path_buf()
-        } else {
-            PathBuf::from(raw)
-        };
+        if raw.is_empty() {
+            break None;
+        }
+        let f = PathBuf::from(raw);
         match std::fs::create_dir_all(&f) {
-            Ok(_) => break f.canonicalize().unwrap_or(f),
+            Ok(_) => {
+                let f = f.canonicalize().unwrap_or(f);
+                break Some(f);
+            }
             Err(e) => println!("Не удалось создать папку: {e}"),
         }
     };
-    println!("Сканирую папку {} ...", folder.display());
+    println!(
+        "Сканирую папку {} ...",
+        folder.as_ref().unwrap_or(&default_root.to_path_buf()).display()
+    );
     Setup {
         username,
         pass_hash: crate::users::hash_password(&password),
