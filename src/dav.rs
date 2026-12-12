@@ -315,6 +315,7 @@ pub(crate) async fn dav_handler(
                 // Синхронно обновляем индекс: клиент сразу после PUT просит
                 // превью по fileId, и оно не должно 404-ить из-за задержки watcher'а.
                 update_file(&state, &target);
+                crate::web::warm_preview(&state, &target);
                 let md_existed = existed_before;
                 // X-OC-MTime: клиент просит сохранить время модификации.
                 let mut mtime_accepted = false;

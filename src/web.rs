@@ -163,6 +163,41 @@ fn image_response(bytes: Vec<u8>) -> Response {
 
 /// Уменьшенная копия картинки (JPEG). None — формат не поддержан.
 
+/// Прогрев превью после загрузки файла: генерирует эскиз 256px в фоне,
+/// чтобы первый запрос клиента получал его мгновенно.
+pub(crate) fn warm_preview(state: &crate::state::AppState, path: &std::path::Path) {
+    let is_image = path
+        .extension()
+        .map(|e| e.to_ascii_lowercase().to_string_lossy().into_owned())
+        .is_some_and(|e| matches!(e.as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp"));
+    if !is_image {
+        return;
+    }
+    let file_id = crate::util::file_id_of(state, path);
+    let mtime = fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache_dir = state
+        .storage_root
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join("previews");
+    let cache_path = cache_dir.join(format!("{file_id}-{mtime}-256.jpg"));
+    if cache_path.exists() {
+        return;
+    }
+    let src = path.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = fs::create_dir_all(&cache_dir);
+        if let Some(bytes) = generate_thumbnail(&src, 256) {
+            let _ = fs::write(&cache_path, &bytes);
+        }
+    });
+}
+
 fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<Vec<u8>> {
     use image::ImageReader;
     let img = ImageReader::open(path).ok()?.decode().ok()?;

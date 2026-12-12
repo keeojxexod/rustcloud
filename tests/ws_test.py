@@ -12,7 +12,7 @@ import time
 
 HOST, PORT = (sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1:8080").split(":")
 PORT = int(PORT)
-USER, PASSWORD = "demo", "demo"
+USER, PASSWORD = "demo", "@8F8hy234!!!"
 
 
 def ws_connect(path):

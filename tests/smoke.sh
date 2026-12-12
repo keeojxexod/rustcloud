@@ -3,7 +3,7 @@
 # Требуется запущенный сервер (cargo run) и curl. Пользователь demo/demo.
 set -u
 BASE="${1:-http://127.0.0.1:8080}"
-AUTH="demo:demo"
+AUTH="demo:@8F8hy234!!!"
 DAV="$BASE/remote.php/dav/files/demo"
 PASS=0; FAIL=0
 
