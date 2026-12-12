@@ -132,17 +132,21 @@ async fn main() {
     let _ = fs::create_dir_all(&data_dir);
     migrate_legacy_files(&data_dir);
 
-    // CLI: rustcloud [--root <папка>] [--port N] [--host IP]
-    //      [--user login --password pass]
-    // Без аргументов берётся config.json из каталога данных (как раньше).
+    // CLI: rustcloud [--port N] [--host IP] | --adduser | stop
+    // Без аргументов берётся config.json из каталога данных.
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
     };
-    let cli_root = arg("--root");
     let cli_host = arg("--host");
     let cli_port = arg("--port");
     let add_user = args.iter().any(|a| a == "--adduser");
+
+    // rustcloud stop — штатная остановка запущенного сервера (по pid-файлу).
+    if args.iter().any(|a| a == "stop" || a == "--stop") {
+        setup::stop_server(&data_dir);
+        return;
+    }
 
     // Режим --adduser: добавить пользователя в index.db и завершиться (без сервера).
     // Работает и при запущенном сервере — тот подхватит пользователя после рестарта.
@@ -209,10 +213,7 @@ async fn main() {
                 data_dir.join("data"),
             )
         };
-        let mut storage_root = match cli_root {
-            Some(root) => fs::canonicalize(&root).expect("--root: папка не найдена"),
-            None => cfg_root,
-        };
+        let mut storage_root = cfg_root;
 
         // Пользователи живут в index.db в каталоге данных (пароли — PBKDF2-хеши).
         // Разовая миграция из config.json (открытые пароли), если таблица ещё пуста.
@@ -264,7 +265,7 @@ async fn main() {
     fs::create_dir_all(&storage_root).expect("не удалось создать хранилище");
 
     let state = AppState {
-        data_dir,
+        data_dir: data_dir.clone(),
         user_roots,
         storage_root,
         uploads_root,
@@ -367,10 +368,33 @@ async fn main() {
         tokio::spawn(async move { storage_watcher(st).await });
     }
 
+    // PID-файл для `rustcloud stop`.
+    setup::write_pid_file(&data_dir);
+
+    // Штатная остановка: Ctrl+C (Windows/Linux) и SIGTERM (Linux, `rustcloud stop`).
+    async fn shutdown_signal() {
+        #[cfg(windows)]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        #[cfg(not(windows))]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+    }
+
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal())
     .await
     .unwrap();
+    setup::remove_pid_file(&state.data_dir);
+    println!("Сервер остановлен.");
 }

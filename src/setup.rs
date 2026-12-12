@@ -161,6 +161,65 @@ pub(crate) fn offer_quiet() -> bool {
 }
 
 /// Перезапуск себя в фоне: окно консоли не создаётся, stdout/stderr -> rustcloud.log.
+///
+/// PID-файл и остановка: как в docker/nginx — при старте сервер пишет свой PID
+/// в <data_dir>/rustcloud.pid, `rustcloud stop` читает его и посылает сигнал.
+pub(crate) fn write_pid_file(data_dir: &Path) {
+    let _ = std::fs::write(data_dir.join("rustcloud.pid"), std::process::id().to_string());
+}
+
+pub(crate) fn remove_pid_file(data_dir: &Path) {
+    let _ = std::fs::remove_file(data_dir.join("rustcloud.pid"));
+}
+
+/// `rustcloud stop`: корректно завершить запущенный сервер.
+pub(crate) fn stop_server(data_dir: &Path) {
+    let pid_file = data_dir.join("rustcloud.pid");
+    let parsed = std::fs::read_to_string(&pid_file).ok().map(|s| s.trim().to_string());
+    let pid = match parsed.and_then(|s| s.parse::<u32>().ok()) {
+        Some(p) => p,
+        None => {
+            println!("PID-файл не найден ({}). Сервер не запущен или запущен без него.", pid_file.display());
+            return;
+        }
+    };
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string()])
+            .status();
+        match status {
+            Ok(s) if s.success() => println!("Сигнал остановки отправлен (PID {pid})."),
+            _ => {
+                // Без /F консольное приложение может проигнорировать WM_CLOSE.
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .status();
+                println!("Процесс PID {pid} остановлен.");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // SIGTERM: сервер завершает работу штатно (graceful shutdown).
+        let r = unsafe { libc_kill(pid as i32, 15) };
+        if r == 0 {
+            println!("SIGTERM отправлен (PID {pid}).");
+        } else {
+            println!("Не удалось отправить сигнал процессу {pid} (нет прав или уже завершён).");
+        }
+    }
+    let _ = std::fs::remove_file(&pid_file);
+}
+
+#[cfg(not(windows))]
+unsafe fn libc_kill(pid: i32, sig: i32) -> i32 {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    kill(pid, sig)
+}
+
 #[cfg(windows)]
 pub(crate) fn relaunch_quiet(data_dir: &Path) -> bool {
     use std::os::windows::process::CommandExt;
