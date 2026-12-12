@@ -29,7 +29,10 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket) {
         }
     }
     let ok = creds.len() == 2
-        && state.users.get(&creds[0]).map(String::as_str) == Some(creds[1].as_str());
+        && state
+            .users
+            .get(&creds[0])
+            .is_some_and(|h| crate::users::verify_password(&creds[1], h));
     if !ok {
         eprintln!("ws: неверные креды для пользователя {:?}", creds[0]);
         let _ = socket.send(WsMessage::Text("err: Invalid credentials".into())).await;

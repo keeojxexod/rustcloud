@@ -71,7 +71,10 @@ pub(crate) async fn login_flow_page(
                 _ => {}
             }
         }
-        let ok = state.users.get(&user).map(String::as_str) == Some(password.as_str());
+        let ok = state
+            .users
+            .get(&user)
+            .is_some_and(|h| crate::users::verify_password(&password, h));
         if ok {
             state
                 .login_flow

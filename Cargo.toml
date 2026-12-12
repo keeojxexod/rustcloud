@@ -13,6 +13,10 @@ httpdate = "1"
 fs2 = "0.4"
 notify = "7"
 rusqlite = { version = "0.32", features = ["bundled"] }
+pbkdf2 = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+rpassword = "7"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 
 [profile.release]

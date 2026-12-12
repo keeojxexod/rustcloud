@@ -19,6 +19,7 @@ pub(crate) struct AppState {
     pub(crate) storage_root: PathBuf,
     /// Временные папки chunked upload (/remote.php/dav/uploads/...).
     pub(crate) uploads_root: PathBuf,
+    /// Пользователи: логин -> PBKDF2-хеш пароля (см. users.rs; источник — index.db).
     pub(crate) users: HashMap<String, String>,
     /// Login Flow v2: token -> Some((loginName, appPassword)) после подтверждения в браузере.
     pub(crate) login_flow: Arc<Mutex<HashMap<String, Option<(String, String)>>>>,

@@ -59,6 +59,13 @@ Or use a `config.json` next to the binary (also supports multiple users):
 ./rustcloud
 ```
 
+If no users are configured yet, a **first-run wizard** starts in the terminal: it asks for
+an administrator name, a password (stored as a PBKDF2-HMAC-SHA256 hash, never in plain
+text) and a sync folder, then prints the addresses clients can connect to. It can also
+relaunch the server in **quiet mode** — a background process with no console window
+(Windows), logging to `rustcloud.log`. Users live in the `users` table of `index.db`;
+plain-text users in `config.json` are migrated to hashed entries automatically.
+
 ### 3. Connect Your Clients
 
 Open your official Nextcloud Desktop App or Nextcloud Mobile App, set the server address to:
@@ -110,7 +117,7 @@ Options:
   -h, --help           Print help information
 ```
 
-Without `--root` the server reads `config.json` (found in the working directory or next to the binary).
+Without `--root` the server reads `config.json` (found in the working directory or next to the binary). On the first run (no users yet) the setup wizard runs instead, and the chosen settings are written back to `config.json`.
 
 ## 🛣️ Roadmap
 

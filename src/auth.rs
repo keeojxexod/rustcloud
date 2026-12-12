@@ -10,7 +10,7 @@ pub(crate) fn check_basic_auth(headers: &HeaderMap, state: &AppState) -> Option<
     let encoded = raw.strip_prefix("Basic ")?;
     let decoded = base64_decode(encoded)?;
     let (user, pass) = decoded.split_once(':')?;
-    if state.users.get(user).map(String::as_str) == Some(pass) {
+    if state.users.get(user).is_some_and(|h| crate::users::verify_password(pass, h)) {
         Some(user.to_string())
     } else {
         None

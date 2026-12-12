@@ -22,7 +22,9 @@ mod index;
 mod login;
 mod ocs;
 mod push;
+mod setup;
 mod state;
+mod users;
 mod util;
 mod watcher;
 mod web;
@@ -37,7 +39,7 @@ use axum::Router;
 use tokio::sync::broadcast;
 
 use config::Config;
-use dav::{dav_favorites_root, dav_handler, dav_root};
+use dav::{dav_favorites_root, dav_handler};
 use dav::uploads::uploads_handler;
 use login::{login_flow_page, login_v2_poll, login_v2_start};
 use ocs::{capabilities, navigation_apps, notifications_empty, ocs_user, predefined_statuses,
@@ -83,7 +85,8 @@ async fn main() {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|p| p.to_path_buf()));
-        // Ищем config.json: рядом с текущей директорией, затем рядом с бинарём (target/... → ../..)
+        // Ищем config.json: рядом с текущей директорией, затем рядом с бинарём (target/... → ../..).
+        // Теперь config.json необязателен: при первом запуске его создаст мастер.
         let config_path = ["config.json"]
             .iter()
             .map(PathBuf::from)
@@ -94,23 +97,73 @@ async fn main() {
                     .map(|a| a.join("config.json"))
                     .into_iter(),
             )
-            .find(|p| p.exists())
-            .expect("config.json не найден (запускай из папки проекта или используй --root)");
+            .find(|p| p.exists());
 
-        let raw = fs::read_to_string(&config_path).expect("не удалось прочитать config.json");
-        let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
+        let (cfg_host, cfg_port, cfg_users, cfg_root) = match &config_path {
+            Some(config_path) => {
+                let raw = fs::read_to_string(config_path).expect("не удалось прочитать config.json");
+                let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
+                let root = config_path
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join(&config.storage_root);
+                let root = root.canonicalize().unwrap_or(root);
+                (config.host, config.port, config.users, root)
+            }
+            None => (
+                "0.0.0.0".into(),
+                8080,
+                HashMap::new(),
+                PathBuf::from("data").canonicalize().unwrap_or_else(|_| PathBuf::from("data")),
+            ),
+        };
 
-        let storage_root = config_path
+        // Пользователи живут в index.db рядом с хранилищем (пароли — PBKDF2-хеши).
+        // Разовая миграция из config.json (открытые пароли), если таблица ещё пуста.
+        let db_path = cfg_root.parent().unwrap_or(Path::new(".")).join("index.db");
+        users::migrate_config_users(&db_path, &cfg_users);
+        let mut users = users::load_users(&db_path);
+        let mut storage_root = cfg_root;
+
+        // Первый запуск: ни одного пользователя — проводим через мастер.
+        if users.is_empty() {
+            let s = setup::run_wizard(&storage_root);
+            storage_root = s.folder;
+            let db_path = storage_root.parent().unwrap_or(Path::new(".")).join("index.db");
+            users::save_user(&db_path, &s.username, &s.pass_hash);
+            users = users::load_users(&db_path);
+            // Сохраняем настройки, чтобы последующие запуски обходились без мастера.
+            let cfg_out = config_path.unwrap_or_else(|| PathBuf::from("config.json"));
+            let _ = fs::write(
+                &cfg_out,
+                serde_json::json!({
+                    "host": cfg_host,
+                    "port": cfg_port,
+                    "storage_root": storage_root.display().to_string(),
+                    "users": {}
+                })
+                .to_string(),
+            );
+            setup::print_addresses(cfg_port);
+            if setup::offer_quiet() {
+                if setup::relaunch_quiet() {
+                    println!("Сервер запущен в тихом режиме, лог: rustcloud.log");
+                    return;
+                }
+                println!("Не удалось перезапуститься в фоне — продолжаю в этом окне.");
+            }
+        }
+
+        let uploads_root = storage_root
             .parent()
             .unwrap_or(Path::new("."))
-            .join(&config.storage_root);
-        let storage_root = storage_root.canonicalize().unwrap_or(storage_root);
+            .join("uploads");
         (
-            cli_host.unwrap_or(config.host),
-            cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(config.port),
-            config.users,
+            cli_host.unwrap_or(cfg_host),
+            cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(cfg_port),
+            users,
             storage_root,
-            config_path.parent().unwrap_or(Path::new(".")).join("uploads"),
+            uploads_root,
         )
     };
     fs::create_dir_all(&storage_root).expect("не удалось создать хранилище");
