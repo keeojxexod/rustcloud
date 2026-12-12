@@ -36,6 +36,30 @@ pub(crate) async fn heartbeat() -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// Альбомы (приложение Photos): пустая коллекция. 404 здесь клиент
+/// показывает как «ошибка загрузки альбомов/участников».
+pub(crate) async fn photos_albums() -> Response {
+    (
+        StatusCode::OK,
+        [
+            ("content-type", HeaderValue::from_static("application/xml; charset=utf-8")),
+            ("dav", HeaderValue::from_static("1, 3")),
+        ],
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+ <d:response>
+  <d:href>/remote.php/dav/photos/demo/albums/</d:href>
+  <d:propstat>
+   <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat>
+ </d:response>
+</d:multistatus>
+"#,
+    )
+        .into_response()
+}
+
 /// Минимальный валидный PNG (1x1, прозрачный) — как аватар-заглушка.
 
 /// Настоящий сервер без фото генерирует PNG с инициалами и отдаёт 200 image/png.

@@ -45,7 +45,7 @@ use ocs::{capabilities, navigation_apps, notifications_empty, ocs_user, predefin
 use push::ws_handler;
 use state::{AppState, PushPayload};
 use watcher::storage_watcher;
-use web::{app_icon_svg, avatar, heartbeat, index, log_requests, preview, status_php};
+use web::{app_icon_svg, avatar, heartbeat, index, log_requests, photos_albums, preview, status_php};
 use util::init_etag_salt;
 
 #[tokio::main]
@@ -135,6 +135,9 @@ async fn main() {
         .route("/index.php/login/v2/flow/{token}", any(login_flow_page))
         // Heartbeat клиента: пустой 204.
         .route("/index.php/204", get(heartbeat))
+        // Альбомы Photos: пустая коллекция вместо 404 (иначе «ошибка альбомов»).
+        .route("/remote.php/dav/photos/{*rest}", any(photos_albums))
+        .route("/remote.php/dav/photos", any(photos_albums))
         // Иконка приложения Files из navigation/apps — отдаём заглушку.
         .route("/apps/files/img/app.svg", get(app_icon_svg))
         // notify_push websocket
