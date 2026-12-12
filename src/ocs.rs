@@ -10,7 +10,7 @@ use crate::state::{AppState, VERSION_STRING};
 use crate::util::*;
 use crate::auth::*;
 use crate::index::*;
-pub(crate) fn ocs_response(data: serde_json::Value, headers: &HeaderMap) -> Response {
+pub(crate) fn ocs_response(data: serde_json::Value, headers: &HeaderMap, uri: &Uri) -> Response {
     let meta = serde_json::json!({
         "status": "ok", "statuscode": 200, "message": "",
         "totalitems": "", "itemsperpage": ""
@@ -18,14 +18,16 @@ pub(crate) fn ocs_response(data: serde_json::Value, headers: &HeaderMap) -> Resp
     let body = serde_json::json!({
         "ocs": { "meta": meta, "data": data }
     });
-    // Настоящий сервер по умолчанию отвечает XML; JSON — только если клиент
-    // просит его в Accept. Android не шлёт format=json и ждёт XML.
+    // Настоящий сервер по умолчанию отвечает XML; JSON — только при
+    // format=json в query или Accept: json. Android для shares/sharees шлёт
+    // запрос без format=json и разбирает XML.
     let accept = headers
         .get("accept")
         .and_then(|v| v.to_str().ok())
         .map(|a| a.to_lowercase())
         .unwrap_or_default();
-    let wants_json = !accept.contains("xml") || accept.contains("json");
+    let wants_json = accept.contains("json")
+        || uri.query().map(|q| q.contains("format=json")).unwrap_or(false);
     if wants_json {
         return axum::Json(body).into_response();
     }
@@ -71,7 +73,7 @@ pub(crate) fn json_to_xml(tag: &str, value: &serde_json::Value, indent: usize, o
     }
 }
 
-pub(crate) async fn capabilities(headers: HeaderMap) -> Response {
+pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
     ocs_response(serde_json::json!({
         "version": {"major": 32, "minor": 0, "micro": 0,
                     "string": VERSION_STRING, "edition": "", "extendedSupport": false},
@@ -117,10 +119,10 @@ pub(crate) async fn capabilities(headers: HeaderMap) -> Response {
                 "type": ["files"]
             }
         }
-    }), &headers)
+    }), &headers, &uri)
 }
 
-pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
@@ -143,25 +145,25 @@ pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap) 
         "groups": [],
         "language": "ru",
         "two_factor_auth_enabled": false
-    }), &headers)
+    }), &headers, &uri)
 }
 
 /// GET /ocs/v*.php/apps/notifications/api/v2/notifications — пустой список (заявлены в capabilities).
 
-pub(crate) async fn notifications_empty(headers: HeaderMap) -> Response {
-    ocs_response(serde_json::json!([]), &headers)
+pub(crate) async fn notifications_empty(headers: HeaderMap, uri: Uri) -> Response {
+    ocs_response(serde_json::json!([]), &headers, &uri)
 }
 
 /// Заглушка predefined_statuses для Android-клиента.
 
-pub(crate) async fn predefined_statuses(headers: HeaderMap) -> Response {
-    ocs_response(serde_json::json!([]), &headers)
+pub(crate) async fn predefined_statuses(headers: HeaderMap, uri: Uri) -> Response {
+    ocs_response(serde_json::json!([]), &headers, &uri)
 }
 
 /// Простая SVG-иконка для /apps/files/img/app.svg.
 
 /// GET /ocs/v2.php/core/navigation/apps — навигация «голого» сервера: только Files.
-pub(crate) async fn navigation_apps(headers: HeaderMap) -> Response {
+pub(crate) async fn navigation_apps(headers: HeaderMap, uri: Uri) -> Response {
     let base = base_url(&headers);
     ocs_response(serde_json::json!([
         {
@@ -171,12 +173,12 @@ pub(crate) async fn navigation_apps(headers: HeaderMap) -> Response {
             "icon": format!("{base}/apps/files/img/app.svg"),
             "order": 1
         }
-    ]), &headers)
+    ]), &headers, &uri)
 }
 
 /// GET /ocs/v2.php/search/providers — список провайдеров поиска (только Files).
 
-pub(crate) async fn search_providers(headers: HeaderMap) -> Response {
+pub(crate) async fn search_providers(headers: HeaderMap, uri: Uri) -> Response {
     ocs_response(serde_json::json!([
         {
             "id": "files",
@@ -188,7 +190,7 @@ pub(crate) async fn search_providers(headers: HeaderMap) -> Response {
             "triggersOptionalSearchParameters": [],
             "inAppSearch": false
         }
-    ]), &headers)
+    ]), &headers, &uri)
 }
 
 /// GET /ocs/v2.php/search/providers/files/search?term=... — поиск по именам файлов.
@@ -211,7 +213,7 @@ pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderM
         "entries": entries,
         "isPaginated": false,
         "cursor": null
-    }), &headers)
+    }), &headers, &uri)
 }
 
 pub(crate) fn search_collect(
@@ -262,16 +264,16 @@ pub(crate) fn search_collect(
 
 /// GET /ocs/v{1,2}.php/apps/files_sharing/api/v1/shares — список шарингов пользователя (пустой).
 
-pub(crate) async fn shares_empty(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn shares_empty(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(_) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
-    ocs_response(serde_json::json!([]), &headers)
+    ocs_response(serde_json::json!([]), &headers, &uri)
 }
 
 /// GET .../apps/files_sharing/api/v1/sharees — поиск получателей шаринга (пустой).
 
-pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
@@ -293,12 +295,13 @@ pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: Header
             "circles": [], "rooms": [], "lookup": []
         }),
         &headers,
+        &uri,
     )
 }
 
 /// GET /ocs/v2.php/apps/user_status/api/v1/user_status — текущий статус пользователя.
 
-pub(crate) async fn user_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn user_status(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
@@ -313,35 +316,36 @@ pub(crate) async fn user_status(State(state): State<AppState>, headers: HeaderMa
             "statusIsUserDefined": false
         }),
         &headers,
+        &uri,
     )
 }
 
 /// GET/POST /ocs/v2.php/apps/activity/api/v2/activity/filter — лента активности.
 /// У нас нет событий, отдаём пустой список (экран "Избранное" клиента).
 
-pub(crate) async fn activity_empty(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn activity_empty(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(_) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
-    ocs_response(serde_json::json!([]), &headers)
+    ocs_response(serde_json::json!([]), &headers, &uri)
 }
 
 /// DELETE /ocs/v2.php/core/apppassword — клиент отзывает пароль приложения при выходе.
 
-pub(crate) async fn apppassword_delete(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn apppassword_delete(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(_) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
-    ocs_response(serde_json::json!({}), &headers)
+    ocs_response(serde_json::json!({}), &headers, &uri)
 }
 
 /// POST /ocs/v2.php/apps/notifications/api/v2/push — регистрация push-токена.
 /// Мы не умеем слать push, но успешный 200 останавливает бесконечные ретраи
 /// клиента (которые он показывает как всплывающую ошибку).
 
-pub(crate) async fn push_register(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn push_register(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(_) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
-    ocs_response(serde_json::json!({}), &headers)
+    ocs_response(serde_json::json!({}), &headers, &uri)
 }
