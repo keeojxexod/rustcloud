@@ -1,0 +1,86 @@
+name: Release
+
+# Сборка релиза при пуше тега вида v1.2.3
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - name: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar
+          - name: linux-x64-musl
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            archive: tar
+            musl: true
+          - name: linux-arm64-musl
+            os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            archive: tar
+            cross: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl tools
+        if: matrix.musl
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Install cross
+        if: matrix.cross
+        uses: taiki-e/install-action@cross
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build (cross)
+        if: matrix.cross
+        run: cross build --release --target ${{ matrix.target }}
+
+      - name: Build (cargo)
+        if: "!matrix.cross"
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package (zip, Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/rustcloud.exe" dist/
+          Copy-Item README.md dist/
+          $tag = "${{ github.ref_name }}"
+          Compress-Archive -Path dist/* -DestinationPath "rustcloud-$tag-${{ matrix.name }}.zip"
+
+      - name: Package (tar, Linux)
+        if: matrix.archive == 'tar'
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/rustcloud" dist/
+          cp README.md dist/
+          tar -czf "rustcloud-${{ github.ref_name }}-${{ matrix.name }}.tar.gz" -C dist .
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            rustcloud-*.zip
+            rustcloud-*.tar.gz
+          generate_release_notes: true
