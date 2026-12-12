@@ -17,6 +17,7 @@ pbkdf2 = "0.12"
 sha2 = "0.10"
 rand = "0.8"
 rpassword = "7"
+dirs = "5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 
 [profile.release]

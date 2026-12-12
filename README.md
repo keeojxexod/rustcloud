@@ -66,6 +66,11 @@ relaunch the server in **quiet mode** — a background process with no console w
 (Windows), logging to `rustcloud.log`. Users live in the `users` table of `index.db`;
 plain-text users in `config.json` are migrated to hashed entries automatically.
 
+All application data lives in the per-user config directory — `%APPDATA%\rustcloud`
+on Windows, `~/.config/rustcloud` (XDG) on Linux: `config.json`, `index.db` (index,
+favorites, users), `previews/`, `uploads/`, `.etag-salt` and `rustcloud.log`.
+Settings next to the binary are detected and migrated there on first start.
+
 ### 3. Connect Your Clients
 
 Open your official Nextcloud Desktop App or Nextcloud Mobile App, set the server address to:

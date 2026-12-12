@@ -34,11 +34,7 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
 
 /// Открыть/создать индекс и синхронизировать его с диском.
 pub(crate) fn db_init(state: &AppState) {
-    let db_path = state
-        .storage_root
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("index.db");
+    let db_path = state.data_dir.join("index.db");
     let conn = rusqlite::Connection::open(&db_path)
         .unwrap_or_else(|e| panic!("index: не удалось открыть {}: {e}", db_path.display()));
     let _ = conn.pragma_update(None, "journal_mode", "WAL");

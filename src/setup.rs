@@ -109,14 +109,14 @@ pub(crate) fn offer_quiet() -> bool {
 
 /// Перезапуск себя в фоне: окно консоли не создаётся, stdout/stderr -> rustcloud.log.
 #[cfg(windows)]
-pub(crate) fn relaunch_quiet() -> bool {
+pub(crate) fn relaunch_quiet(data_dir: &Path) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(_) => return false,
     };
-    let log_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("rustcloud.log");
+    let log_path = data_dir.join("rustcloud.log");
     let log = match std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
         Ok(f) => f,
         Err(_) => return false,
@@ -135,7 +135,7 @@ pub(crate) fn relaunch_quiet() -> bool {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn relaunch_quiet() -> bool {
+pub(crate) fn relaunch_quiet(_data_dir: &Path) -> bool {
     // На не-Windows тихий режим не нужен: сервер и так запускают из терминала.
     false
 }

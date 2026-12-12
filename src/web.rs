@@ -145,12 +145,8 @@ pub(crate) async fn preview(
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    // Кэш эскизов: рядом с index.db, в папке previews/.
-    let cache_dir = state
-        .storage_root
-        .parent()
-        .unwrap_or(std::path::Path::new("."))
-        .join("previews");
+    // Кэш эскизов: в каталоге данных приложения, в папке previews/.
+    let cache_dir = state.data_dir.join("previews");
     let _ = fs::create_dir_all(&cache_dir);
     let cache_path = cache_dir.join(format!("{file_id}-{mtime}-{bucket}.jpg"));
     if let Ok(bytes) = fs::read(&cache_path) {
@@ -204,11 +200,7 @@ pub(crate) fn warm_preview(state: &crate::state::AppState, path: &std::path::Pat
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let cache_dir = state
-        .storage_root
-        .parent()
-        .unwrap_or(std::path::Path::new("."))
-        .join("previews");
+    let cache_dir = state.data_dir.join("previews");
     let cache_path = cache_dir.join(format!("{file_id}-{mtime}-256.jpg"));
     if cache_path.exists() {
         return;

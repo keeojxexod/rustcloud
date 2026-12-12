@@ -251,11 +251,7 @@ pub(crate) static ETAG_SALT: std::sync::OnceLock<u64> = std::sync::OnceLock::new
 /// запуске сервера и клиенты считают все файлы изменёнными (у Android это
 /// даёт массовые ложные конфликты).
 pub(crate) fn init_etag_salt(state: &crate::state::AppState) {
-    let salt_path = state
-        .storage_root
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join(".etag-salt");
+    let salt_path = state.data_dir.join(".etag-salt");
     let salt = std::fs::read_to_string(&salt_path)
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())

@@ -50,11 +50,91 @@ use watcher::storage_watcher;
 use web::{app_icon_svg, avatar, heartbeat, index, log_requests, photos_albums, preview, status_php};
 use util::init_etag_salt;
 
+/// Разовая миграция из старой схемы (файлы рядом с бинарём / в папке проекта)
+/// в каталог данных приложения. Выполняется только если там ещё нет config.json.
+fn migrate_legacy_files(data_dir: &Path) {
+    let new_config = data_dir.join("config.json");
+    let new_db = data_dir.join("index.db");
+    if new_config.exists() || new_db.exists() {
+        return;
+    }
+    // Старые места: текущая директория и рядом с бинарём (target/release → проект).
+    let legacy_dirs: Vec<PathBuf> = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().and_then(|d| d.ancestors().nth(3)).map(|a| a.to_path_buf()))
+        .into_iter()
+        .chain(std::env::current_dir().ok())
+        .collect();
+    for dir in legacy_dirs {
+        if !dir.join("config.json").exists() && !dir.join("index.db").exists() {
+            continue;
+        }
+        for name in [
+            "config.json",
+            "index.db",
+            "index.db-wal",
+            "index.db-shm",
+            ".etag-salt",
+        ] {
+            let _ = fs::copy(dir.join(name), data_dir.join(name));
+        }
+        for sub in ["previews", "uploads"] {
+            let _ = copy_dir_recursive(&dir.join(sub), &data_dir.join(sub));
+        }
+        // Относительный storage_root старого конфига указывал на папку проекта —
+        // переписываем на абсолютный путь, иначе хранилище окажется пустым.
+        let cfg_file = data_dir.join("config.json");
+        if let Ok(raw) = fs::read_to_string(&cfg_file) {
+            if let Ok(mut cfg) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let root = cfg
+                    .get("storage_root")
+                    .and_then(|v| v.as_str())
+                    .map(|s| PathBuf::from(s))
+                    .unwrap_or_else(|| PathBuf::from("data"));
+                if root.is_relative() {
+                    cfg["storage_root"] =
+                        serde_json::Value::String(dir.join(root).display().to_string());
+                    let _ = fs::write(&cfg_file, cfg.to_string());
+                }
+            }
+        }
+        println!("Настройки перенесены из {} в {}", dir.display(), data_dir.display());
+        return;
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst)?;
+    for e in fs::read_dir(src)?.filter_map(|e| e.ok()) {
+        let p = e.path();
+        let t = dst.join(e.file_name());
+        if p.is_dir() {
+            let _ = copy_dir_recursive(&p, &t);
+        } else {
+            let _ = fs::copy(&p, &t);
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
+    // Каталог данных приложения: %APPDATA%\rustcloud (Windows) или
+    // $XDG_CONFIG_HOME/rustcloud → ~/.config/rustcloud (Linux). Там лежат
+    // config.json, index.db, previews/, uploads/, .etag-salt и rustcloud.log.
+    let data_dir = dirs::config_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("rustcloud");
+    let _ = fs::create_dir_all(&data_dir);
+    migrate_legacy_files(&data_dir);
+
     // CLI: rustcloud [--root <папка>] [--port N] [--host IP]
     //      [--user login --password pass]
-    // Без аргументов берётся config.json рядом (как раньше).
+    // Без аргументов берётся config.json из каталога данных (как раньше).
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -73,7 +153,7 @@ async fn main() {
             cli_user.unwrap_or_else(|| "demo".into()),
             cli_pass.unwrap_or_else(|| "demo".into()),
         )]);
-        let uploads = root.parent().unwrap_or(Path::new(".")).join(".nextcloud-fake-uploads");
+        let uploads = data_dir.join(".nextcloud-fake-uploads");
         (
             cli_host.unwrap_or_else(|| "0.0.0.0".into()),
             cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(8080),
@@ -82,45 +162,29 @@ async fn main() {
             uploads,
         )
     } else {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()));
-        // Ищем config.json: рядом с текущей директорией, затем рядом с бинарём (target/... → ../..).
-        // Теперь config.json необязателен: при первом запуске его создаст мастер.
-        let config_path = ["config.json"]
-            .iter()
-            .map(PathBuf::from)
-            .chain(
-                exe_dir
-                    .as_ref()
-                    .and_then(|d| d.ancestors().nth(3))
-                    .map(|a| a.join("config.json"))
-                    .into_iter(),
-            )
-            .find(|p| p.exists());
+        // config.json теперь живёт в каталоге данных приложения.
+        let config_path = data_dir.join("config.json");
+        let config_exists = config_path.exists();
 
-        let (cfg_host, cfg_port, cfg_users, cfg_root) = match &config_path {
-            Some(config_path) => {
-                let raw = fs::read_to_string(config_path).expect("не удалось прочитать config.json");
-                let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
-                let root = config_path
-                    .parent()
-                    .unwrap_or(Path::new("."))
-                    .join(&config.storage_root);
-                let root = root.canonicalize().unwrap_or(root);
-                (config.host, config.port, config.users, root)
-            }
-            None => (
-                "0.0.0.0".into(),
+        let (cfg_host, cfg_port, cfg_users, cfg_root) = if config_exists {
+            let raw = fs::read_to_string(&config_path).expect("не удалось прочитать config.json");
+            let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
+            // Относительный storage_root — относительно каталога данных.
+            let root = data_dir.join(&config.storage_root);
+            let root = root.canonicalize().unwrap_or(root);
+            (config.host, config.port, config.users, root)
+        } else {
+            (
+                "0.0.0.0".to_string(),
                 8080,
                 HashMap::new(),
-                PathBuf::from("data").canonicalize().unwrap_or_else(|_| PathBuf::from("data")),
-            ),
+                data_dir.join("data"),
+            )
         };
 
-        // Пользователи живут в index.db рядом с хранилищем (пароли — PBKDF2-хеши).
+        // Пользователи живут в index.db в каталоге данных (пароли — PBKDF2-хеши).
         // Разовая миграция из config.json (открытые пароли), если таблица ещё пуста.
-        let db_path = cfg_root.parent().unwrap_or(Path::new(".")).join("index.db");
+        let db_path = data_dir.join("index.db");
         users::migrate_config_users(&db_path, &cfg_users);
         let mut users = users::load_users(&db_path);
         let mut storage_root = cfg_root;
@@ -129,13 +193,11 @@ async fn main() {
         if users.is_empty() {
             let s = setup::run_wizard(&storage_root);
             storage_root = s.folder;
-            let db_path = storage_root.parent().unwrap_or(Path::new(".")).join("index.db");
             users::save_user(&db_path, &s.username, &s.pass_hash);
             users = users::load_users(&db_path);
             // Сохраняем настройки, чтобы последующие запуски обходились без мастера.
-            let cfg_out = config_path.unwrap_or_else(|| PathBuf::from("config.json"));
             let _ = fs::write(
-                &cfg_out,
+                &config_path,
                 serde_json::json!({
                     "host": cfg_host,
                     "port": cfg_port,
@@ -146,18 +208,15 @@ async fn main() {
             );
             setup::print_addresses(cfg_port);
             if setup::offer_quiet() {
-                if setup::relaunch_quiet() {
-                    println!("Сервер запущен в тихом режиме, лог: rustcloud.log");
+                if setup::relaunch_quiet(&data_dir) {
+                    println!("Сервер запущен в тихом режиме, лог: {}", data_dir.join("rustcloud.log").display());
                     return;
                 }
                 println!("Не удалось перезапуститься в фоне — продолжаю в этом окне.");
             }
         }
 
-        let uploads_root = storage_root
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join("uploads");
+        let uploads_root = data_dir.join("uploads");
         (
             cli_host.unwrap_or(cfg_host),
             cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(cfg_port),
@@ -169,6 +228,7 @@ async fn main() {
     fs::create_dir_all(&storage_root).expect("не удалось создать хранилище");
 
     let state = AppState {
+        data_dir,
         storage_root,
         uploads_root,
         users,

@@ -16,6 +16,9 @@ pub(crate) enum PushPayload {
 #[derive(Clone)]
 
 pub(crate) struct AppState {
+    /// Каталог данных приложения (config.json, index.db, previews/, uploads/).
+    /// Windows: %APPDATA%\rustcloud, Linux: $XDG_CONFIG_HOME/rustcloud (~/.config/rustcloud).
+    pub(crate) data_dir: PathBuf,
     pub(crate) storage_root: PathBuf,
     /// Временные папки chunked upload (/remote.php/dav/uploads/...).
     pub(crate) uploads_root: PathBuf,
