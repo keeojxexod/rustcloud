@@ -67,7 +67,7 @@ pub(crate) async fn dav_favorites_root(
 /// Проверка HTTP Basic; возвращает логин или None.
 
 pub(crate) fn path_of(uri: &Uri) -> String {
-    url_decode(uri.path())
+    url_decode_path(uri.path())
 }
 
 /// Путь внутри хранилища: None при выходе за его пределы (path traversal).
@@ -509,11 +509,11 @@ pub(crate) fn parse_destination_path(dest: &str) -> String {
     if let Some(idx) = dest.find("://") {
         let after_scheme = &dest[idx + 3..];
         match after_scheme.find('/') {
-            Some(slash) => url_decode(&after_scheme[slash..]),
+            Some(slash) => url_decode_path(&after_scheme[slash..]),
             None => "/".to_string(),
         }
     } else {
-        url_decode(dest)
+        url_decode_path(dest)
     }
 }
 

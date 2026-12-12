@@ -99,6 +99,16 @@ pub(crate) fn base64_decode(s: &str) -> Option<String> {
 /// URL-decode без внешних крейтов (достаточно для путей).
 
 pub(crate) fn url_decode(s: &str) -> String {
+    url_decode_ex(s, true)
+}
+
+/// Декодер для путей URL: '+' остаётся '+' (в пути это литеральный плюс,
+/// а не пробел — иначе имена вроде "Threes+v3.1_(arm7+++arm64).apk" ломаются).
+pub(crate) fn url_decode_path(s: &str) -> String {
+    url_decode_ex(s, false)
+}
+
+fn url_decode_ex(s: &str, plus_as_space: bool) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -114,7 +124,7 @@ pub(crate) fn url_decode(s: &str) -> String {
                     i += 1;
                 }
             }
-            b'+' => {
+            b'+' if plus_as_space => {
                 out.push(b' ');
                 i += 1;
             }
