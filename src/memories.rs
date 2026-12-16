@@ -439,3 +439,57 @@ pub(crate) async fn folders_sub(State(state): State<AppState>, headers: HeaderMa
     }
     axum::Json(out).into_response()
 }
+
+/// Любой /api/<path> — клиенты с закэшированным baseUrl=<сервер> стучатся
+/// в корень; маршрутизируем в те же обработчики.
+pub(crate) async fn root_router(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(rest): AxumPath<String>,
+    method: axum::http::Method,
+    query: RawQuery,
+    body: axum::body::Bytes,
+) -> Response {
+    let rest = rest.trim_matches('/').to_string();
+    let get = method == axum::http::Method::GET;
+    if rest == "describe" && get {
+        return describe(State(state), headers).await;
+    }
+    if rest == "config" && get {
+        return config(State(state), headers).await;
+    }
+    if rest.starts_with("config/") {
+        let key = rest["config/".len()..].to_string();
+        return set_config(State(state), headers, AxumPath(key)).await;
+    }
+    if rest == "days" && get {
+        return days(State(state), headers, query).await;
+    }
+    if let Some(ids) = rest.strip_prefix("days/") {
+        if get {
+            return day(State(state), headers, AxumPath(ids.to_string())).await;
+        }
+    }
+    if let Some(id) = rest.strip_prefix("image/preview/") {
+        if get {
+            return preview(State(state), headers, AxumPath(id.to_string()), query).await;
+        }
+    }
+    if let Some(id) = rest.strip_prefix("image/info/") {
+        if get {
+            return info(State(state), headers, AxumPath(id.to_string())).await;
+        }
+    }
+    if let Some(id) = rest.strip_prefix("stream/") {
+        if get {
+            return stream(State(state), headers, AxumPath(id.to_string())).await;
+        }
+    }
+    if rest.starts_with("clusters") && get {
+        return clusters(State(state), headers).await;
+    }
+    if rest == "folders/sub" && get {
+        return folders_sub(State(state), headers, query).await;
+    }
+    StatusCode::NOT_FOUND.into_response()
+}

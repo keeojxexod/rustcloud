@@ -305,6 +305,8 @@ async fn main() {
         .route("/index.php/apps/notes/api/{*rest}", any(notes::router))
         .route("/index.php/apps/notes/api", any(notes::router))
 
+        // Корневые /api/* алиасы Memories (клиенты с кэшем baseUrl=<сервер>).
+        .route("/api/{*rest}", any(memories::root_router))
         // Memories API (Android-клиенты Memories): describe без авторизации.
         .route("/index.php/apps/memories/api/describe", get(memories::describe))
         .route("/apps/memories/api/describe", get(memories::describe))
