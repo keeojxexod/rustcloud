@@ -154,7 +154,30 @@ pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap, 
         "enabled": true,
         "groups": [],
         "language": "ru",
-        "two_factor_auth_enabled": false
+        "two_factor_auth_enabled": false,
+        // Полный набор UserDetails (provisioning_api): клиенты вроде Yaga/Neon
+        // парсят ответ строгой моделью и падают без обязательных полей.
+        "additionalMail": [],
+        "address": "",
+        "backend": "Database",
+        "backendCapabilities": {"setDisplayName": false, "setPassword": false},
+        "biography": "",
+        "displayName": user,
+        "fediverse": "",
+        "headline": "",
+        "lastLogin": 0,
+        "locale": "ru",
+        "manager": "",
+        "notifyEmail": null,
+        "organisation": "",
+        "phone": "",
+        "profileEnabled": "1",
+        "pronouns": null,
+        "role": "",
+        "storageLocation": null,
+        "subadmin": [],
+        "twitter": "",
+        "website": ""
     }), &headers, &uri)
 }
 
