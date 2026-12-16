@@ -7,6 +7,17 @@ use crate::state::AppState;
 use crate::util::*;
 pub(crate) fn check_basic_auth(headers: &HeaderMap, state: &AppState) -> Option<String> {
     let raw = headers.get("Authorization")?.to_str().ok()?;
+    // Yaga/Neon и некоторые клиенты шлют "Bearer <appPassword>" вместо Basic.
+    // У нас app-пароль совпадает с паролем пользователя, принимаем оба формата.
+    if let Some(token) = raw.strip_prefix("Bearer ") {
+        let token = token.trim();
+        for (user, hash) in state.users.iter() {
+            if crate::users::verify_password(token, hash) {
+                return Some(user.clone());
+            }
+        }
+        return None;
+    }
     let encoded = raw.strip_prefix("Basic ")?;
     let decoded = base64_decode(encoded)?;
     let (user, pass) = decoded.split_once(':')?;

@@ -126,6 +126,14 @@ pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
 
 pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
+        // Отладка 401 от Yaga: логируем схему заголовка (без секрета).
+        match headers.get("Authorization").and_then(|v| v.to_str().ok()) {
+            Some(a) => {
+                let scheme = a.split(' ').next().unwrap_or("");
+                println!("ocs/user 401: auth-scheme={scheme} len={}", a.len());
+            }
+            None => println!("ocs/user 401: no Authorization header"),
+        }
         return unauthorized();
     };
     // Реальная квота: занято файлами пользователя / свободно на диске.
