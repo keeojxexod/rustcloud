@@ -328,6 +328,8 @@ async fn main() {
         .route("/remote.php/dav/avatars/{*rest}", get(avatar))
         .route("/index.php/avatar/{*rest}", get(avatar))
         .route("/index.php/core/preview", get(preview))
+        // Yaga/Neon и другие клиенты запрашивают превью как preview.png.
+        .route("/index.php/core/preview.png", get(preview))
         .route("/ocs/v1.php/cloud/capabilities", get(capabilities))
         .route("/ocs/v2.php/cloud/capabilities", get(capabilities))
         .route("/ocs/v1.php/cloud/user", get(ocs_user))
