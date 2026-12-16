@@ -1,6 +1,7 @@
 //! Прочие HTTP-эндпоинты: status.php, heartbeat, аватар, статика, логирование.
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use std::path::PathBuf;
 use axum::response::{IntoResponse, Response};
 
 use std::fs;
@@ -98,8 +99,24 @@ pub(crate) async fn preview(
         q.split('&')
             .find_map(|kv| kv.strip_prefix(&prefix)?.parse().ok())
     };
-    let file_id = get_param("fileId").unwrap_or(0);
+    let mut file_id = get_param("fileId").unwrap_or(0);
+    // Вариант с путём: file=files/<user>/<path> (Yaga/Neon, превью по имени).
+    let mut file_path: Option<PathBuf> = None;
     if file_id == 0 {
+        if let Some(fparam) = q.split('&').find_map(|kv| kv.strip_prefix("file=")) {
+            let decoded = url_decode(fparam);
+            let rel = decoded
+                .strip_prefix("files/")
+                .unwrap_or(&decoded)
+                .trim_start_matches('/');
+            let rel = rel.splitn(2, '/').nth(1).unwrap_or(rel); // отрезаем <user>
+            if !rel.is_empty() {
+                file_path = Some(PathBuf::from(rel));
+            }
+        }
+    }
+    let _user_ctx = "";
+    if file_id == 0 && file_path.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
     // Размер эскиза округляем к стандартной сетке — меньше вариантов в кэше.
@@ -112,26 +129,40 @@ pub(crate) async fn preview(
         1024
     };
 
-    // Обратный lookup fileId -> путь: наш file_id — хеш полного пути.
-    let paths: Vec<String> = {
-        let conn = state.db.lock().unwrap();
-        let mut stmt = match conn.prepare("SELECT path FROM files") {
-            Ok(s) => s,
-            Err(_) => return StatusCode::NOT_FOUND.into_response(),
-        };
-        stmt.query_map([], |r| r.get::<_, String>(0))
-            .ok()
-            .map(|rows| rows.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default()
-    };
-    let path = match paths
-        .into_iter()
-        .find(|p| crate::util::file_id_of(&state, std::path::Path::new(p)) == file_id)
-    {
-        Some(p) => std::path::PathBuf::from(p),
-        None => {
-            eprintln!("preview: fileId {file_id} не найден в индексе");
+    let path = if let Some(rel) = file_path {
+        // Поиск по имени внутри корня авторизованного пользователя.
+        let user = _user_ctx_user(&state, &headers);
+        let root = state.user_root(&user);
+        let cand = root.join(&rel);
+        if cand.exists() {
+            file_id = crate::util::file_id_of(&state, &cand);
+            cand
+        } else {
+            eprintln!("preview: file={} не найден", rel.display());
             return StatusCode::NOT_FOUND.into_response();
+        }
+    } else {
+        // Обратный lookup fileId -> путь: наш file_id — хеш полного пути.
+        let paths: Vec<String> = {
+            let conn = state.db.lock().unwrap();
+            let mut stmt = match conn.prepare("SELECT path FROM files") {
+                Ok(s) => s,
+                Err(_) => return StatusCode::NOT_FOUND.into_response(),
+            };
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .ok()
+                .map(|rows| rows.filter_map(|r| r.ok()).collect())
+                .unwrap_or_default()
+        };
+        match paths
+            .into_iter()
+            .find(|p| crate::util::file_id_of(&state, std::path::Path::new(p)) == file_id)
+        {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                eprintln!("preview: fileId {file_id} не найден в индексе");
+                return StatusCode::NOT_FOUND.into_response();
+            }
         }
     };
     let md = match fs::metadata(&path) {
@@ -434,3 +465,9 @@ pub(crate) async fn log_requests(
 }
 
 // ------------------------------------------------- chunked upload (/dav/uploads)
+
+/// Логин из Authorization-заголовка (для preview по file= пути).
+fn _user_ctx_user(state: &crate::state::AppState, headers: &HeaderMap) -> String {
+    use crate::auth::check_basic_auth;
+    check_basic_auth(headers, state).unwrap_or_default()
+}

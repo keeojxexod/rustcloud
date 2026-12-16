@@ -114,7 +114,7 @@ pub(crate) async fn describe(State(state): State<AppState>, headers: HeaderMap) 
         .or_else(|| bearer_user(&state, &headers));
     let body = serde_json::json!({
         "version": "7.4.1",
-        "baseUrl": format!("{base}/"),
+        "baseUrl": format!("{base}/index.php/apps/memories/"),
         "loginFlowUrl": format!("{base}/index.php/login/v2"),
         "appsPath": "/apps/memories",
         "uid": uid,
@@ -149,7 +149,7 @@ pub(crate) async fn config(State(state): State<AppState>, headers: HeaderMap) ->
     let base = crate::util::base_url(&headers);
     let body = serde_json::json!({
         "version": "7.4.1",
-        "base_url": format!("{base}/"),
+        "base_url": format!("{base}/index.php/apps/memories/"),
         "vod_disable": true,
         "video_default_quality": "original",
         "map_tile_servers": [],

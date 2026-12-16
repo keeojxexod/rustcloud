@@ -204,7 +204,13 @@ pub(crate) async fn dav_handler(
     // Алиас /remote.php/webdav/<path> == /remote.php/dav/files/<user>/<path>.
     let path = path_of(&uri);
     let uri = if let Some(rest) = path.strip_prefix("/remote.php/webdav") {
-        let new_path = format!("/remote.php/dav/files/{user}{rest}");
+        // /remote.php/webdav/... — корень пользователя. Но клиенты вроде Yaga
+        // строят полный dav-путь (/webdav/files/<user>/dir) — не задваиваем.
+        let new_path = if rest.starts_with("/files/") {
+            format!("/remote.php/dav{rest}")
+        } else {
+            format!("/remote.php/dav/files/{user}{rest}")
+        };
         Uri::builder().path_and_query(new_path).build().unwrap_or(uri)
     } else {
         uri
