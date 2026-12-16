@@ -20,6 +20,7 @@ mod config;
 mod dav;
 mod index;
 mod login;
+mod notes;
 mod ocs;
 mod push;
 mod setup;
@@ -299,6 +300,9 @@ async fn main() {
 
     let app = Router::new()
         .route("/status.php", get(status_php))
+        // Notes API: заметки как .md-файлы в папке пользователя.
+        .route("/index.php/apps/notes/api/{*rest}", any(notes::router))
+        .route("/index.php/apps/notes/api", any(notes::router))
         // Login Flow v2
         .route("/index.php/login/v2", post(login_v2_start))
         .route("/index.php/login/v2/poll", any(login_v2_poll))
