@@ -40,7 +40,10 @@ pub(crate) fn file_id_of(state: &crate::state::AppState, path: &Path) -> u64 {
     let norm = rel.to_string_lossy().replace('\\', "/");
     let mut h = DefaultHasher::new();
     norm.hash(&mut h);
-    h.finish() % 10_000_000_000
+    let fallback = h.finish() % 10_000_000_000;
+    // Стабильность: путь помнит свой fileid в таблице fileids, поэтому
+    // переименования не меняют идентификатор (клиенты не считают файл удалённым).
+    crate::index::fileid_get_or_create(state, path, fallback)
 }
 
 pub(crate) fn http_date(path: &Path) -> String {

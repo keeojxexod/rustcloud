@@ -52,7 +52,10 @@ pub(crate) fn db_init(state: &AppState) {
              maxmtime  INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS favorites(
              path TEXT PRIMARY KEY,
-             fav  INTEGER NOT NULL);",
+             fav  INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS fileids(
+             path TEXT PRIMARY KEY,
+             fid  INTEGER NOT NULL);",
     )
     .expect("index: схема");
     // Полный обход — только при старте (stat на каждый файл); по всем корням пользователей.
@@ -204,7 +207,7 @@ pub(crate) fn upsert_file(conn: &rusqlite::Connection, root: &Path, path: &str, 
 pub(crate) fn db_remove_prefix(state: &AppState, path: &Path) {
     let prefix = path_str(path);
     let pattern = format!(
-        "{}%",
+        "{}\\\\%",
         prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
     );
     let conn = state.db.lock().unwrap();
@@ -217,6 +220,8 @@ pub(crate) fn db_remove_prefix(state: &AppState, path: &Path) {
         .unwrap_or((0, 0));
     let _ = conn.execute("DELETE FROM files WHERE path LIKE ?1 ESCAPE '\\'", [&pattern]);
     let _ = conn.execute("DELETE FROM dirs WHERE path = ?1", [prefix]);
+    // Маппинг fileid удаляемых файлов больше не нужен.
+    let _ = conn.execute("DELETE FROM fileids WHERE path LIKE ?1 ESCAPE '\\'", [&pattern]);
     adjust_dirs(&conn, &state.root_of(path), path, -removed, -nremoved, 0);
 }
 
@@ -287,7 +292,7 @@ pub(crate) fn folder_size(state: &AppState, dir: &Path) -> u64 {
 
 /// Размер/число файлов/maxmtime папки: из кэша dirs, при промахе — обход ФС
 /// БЕЗ удержания блокировки БД (иначе зависают все PROPFIND и push).
-fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) {
+pub(crate) fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) {
     let ps = path_str(dir);
     let cached: Option<(i64, i64, i64)> = {
         let conn = state.db.lock().unwrap();
@@ -401,5 +406,48 @@ pub(crate) fn favorite_move(state: &AppState, from: &Path, to: &Path) {
     let _ = conn.execute(
         "UPDATE OR REPLACE favorites SET path = ?2 WHERE path = ?1",
         [path_str(from), path_str(to)],
+    );
+}
+
+/// Стабильный fileid: берём из таблицы fileids, при отсутствии — вычисляем
+/// хеш и запоминаем (переживает переименования через fileid_move).
+pub(crate) fn fileid_get_or_create(state: &AppState, path: &Path, fallback: u64) -> u64 {
+    let ps = path_str(path);
+    {
+        let conn = state.db.lock().unwrap();
+        if let Ok(fid) = conn.query_row(
+            "SELECT fid FROM fileids WHERE path = ?1",
+            [&ps],
+            |r| r.get::<_, i64>(0),
+        ) {
+            return fid as u64;
+        }
+    }
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO fileids(path, fid) VALUES (?1, ?2)",
+        rusqlite::params![ps, fallback as i64],
+    );
+    fallback
+}
+
+/// При MOVE файл сохраняет свой fileid (как у настоящего Nextcloud).
+/// Для папки переносится маппинг всего поддерева.
+pub(crate) fn fileid_move(state: &AppState, from: &Path, to: &Path) {
+    let fs = path_str(from);
+    let ts = path_str(to);
+    let pattern = format!(
+        "{}\\\\%",
+        fs.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+    );
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "UPDATE OR REPLACE fileids SET path = ?2 WHERE path = ?1",
+        rusqlite::params![fs, ts],
+    );
+    let _ = conn.execute(
+        "UPDATE OR REPLACE fileids SET path = ?2 || substr(path, length(?1) + 1)
+         WHERE path LIKE ?3 ESCAPE '\\'",
+        rusqlite::params![fs, ts, pattern],
     );
 }

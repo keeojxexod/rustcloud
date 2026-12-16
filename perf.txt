@@ -1,0 +1,24 @@
+=== by type ===
+PROPFIND-d1     n= 248 total= 190326ms avg=  767ms max=25048ms
+PROPFIND-d0     n= 219 total=  89663ms avg=  409ms max=5569ms
+PUT             n=  73 total=  44185ms avg=  605ms max=18199ms
+GET             n= 163 total=  33578ms avg=  206ms max=6460ms
+MKCOL           n=  27 total=  18160ms avg=  672ms max=4892ms
+MOVE            n=  33 total=  16865ms avg=  511ms max=1698ms
+HEAD            n=  22 total=   7272ms avg=  330ms max=538ms
+DELETE          n=  15 total=   4845ms avg=  323ms max=375ms
+POST            n=   6 total=   3131ms avg=  521ms max=914ms
+COPY            n=   1 total=    302ms avg=  302ms max=302ms
+
+=== requests > 3s ===
+ 25048ms PROPFIND 207 /remote.php/dav/files/demo/Download
+ 24854ms PROPFIND 207 /remote.php/dav/files/demo/
+ 18199ms PUT 201 /remote.php/dav/files/demo/Download/samata.exe
+ 15812ms PROPFIND 207 /remote.php/dav/files/demo/samata/deltas
+ 12397ms PROPFIND 207 /remote.php/dav/files/demo/
+ 11594ms PROPFIND 207 /remote.php/dav/files/demo/
+  6460ms GET 200 /ocs/v2.php/search/providers/files/search?term=smokefile-xyz&format=json
+  5569ms PROPFIND 207 /remote.php/dav/files/demo/
+  4892ms MKCOL 201 /remote.php/dav/files/demo/%D0%97%D0%B0%D0%BA%D1%83%D0%BF%D0%BA%D0%B8/014
+  4306ms PROPFIND 207 /remote.php/dav/files/demo/
+  4212ms PROPFIND 207 /remote.php/dav/files/demo/

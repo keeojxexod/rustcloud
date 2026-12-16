@@ -399,7 +399,18 @@ pub(crate) async fn dav_handler(
         // Родитель должен существовать (RFC 4918), Python-версия создаёт рекурсивно —
         // сохраняем поведение эталона.
         match fs::create_dir_all(&target) {
-            Ok(_) => StatusCode::CREATED.into_response(),
+            Ok(_) => {
+                // Регистрируем папку в кэше dirs: без этого первый листинг
+                // делает полный рекурсивный обход поддерева (O(n) stat'ов).
+                {
+                    let conn = state.db.lock().unwrap();
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, 0, 0, 0)",
+                        [crate::index::path_str(&target)],
+                    );
+                }
+                StatusCode::CREATED.into_response()
+            }
             Err(_) => StatusCode::CONFLICT.into_response(),
         }
     } else if m == "MOVE" || m == "COPY" {
@@ -437,6 +448,7 @@ pub(crate) async fn dav_handler(
             match fs::rename(&target, &dest) {
                 Ok(_) => {
                     favorite_move(&state, &target, &dest);
+                    fileid_move(&state, &target, &dest);
                     StatusCode::CREATED.into_response()
                 }
                 // rename через диски/симлинки может падать — fallback copy+delete.
@@ -444,6 +456,7 @@ pub(crate) async fn dav_handler(
                     Ok(_) => {
                         let _ = remove_recursive(&target);
                         favorite_move(&state, &target, &dest);
+                        fileid_move(&state, &target, &dest);
                         StatusCode::CREATED.into_response()
                     }
                     Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -533,11 +546,17 @@ mod tests {
 /// Multistatus для списка путей (PROPFIND и REPORT filter-files).
 pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathBuf]) -> Response {
     let mut responses = String::new();
+    // Квота считается один раз на весь ответ, а не на каждую папку.
+    let mut quota_once: Option<(u64, u64)> = None;
     for entry in entries.iter() {
         let href = dav_href(state, user, entry);
         let is_dir = entry.is_dir();
+        // Статистика папки (размер/файлы/mtime из кэша dirs) — один запрос
+        // вместо трёх (quota + folder_etag + folder_size), как было раньше.
+        let dir_stats_val = if is_dir { Some(dir_stats_cached(state, entry)) } else { None };
         let props = if is_dir {
-            let (used, free) = quota(state, user);
+            let (used, free) = quota_once.get_or_insert_with(|| quota(state, user));
+            let (dir_size_cached, dir_nfiles, dir_maxmtime) = dir_stats_val.unwrap();
             format!(
                 "<d:getlastmodified>{}</d:getlastmodified>\
                  <d:resourcetype><d:collection/></d:resourcetype>\
@@ -546,7 +565,7 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
                  <d:getetag>{}</d:getetag>\
                  <oc:permissions>GWDNCKR</oc:permissions>",
                 http_date(entry),
-                folder_etag(state, entry)
+                etag_from_stats(dir_size_cached, dir_nfiles, dir_maxmtime)
             )
         } else {
             let size = fs::metadata(entry).map(|m| m.len()).unwrap_or(0);
@@ -570,7 +589,7 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
         let fid = file_id_of(state, entry);
         // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
         // сервера: Android-клиент показывает oc:size для папок.
-        let size = if is_dir { folder_size(state, entry) } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
+        let size = if is_dir { dir_stats_val.unwrap().0 } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
         // Превью заявляем только для картинок — их умеет отдавать /index.php/core/preview.
         let has_preview = !is_dir
             && matches!(
