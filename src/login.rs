@@ -234,14 +234,24 @@ function togglePw() {{
 /// POST /index.php/login/v2/poll — клиент ждёт подтверждения.
 
 pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    // тело: token=...
-    let mut token = String::new();
-    for pair in String::from_utf8_lossy(&body).split('&') {
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        if k == "token" {
-            token = url_decode(v);
+    // Клиенты шлют token по-разному: стандартный NC-клиент — form
+    // (token=...), Yaga/Neon — JSON ({"token":"..."}). Разбираем оба.
+    let raw = String::from_utf8_lossy(&body);
+    let token = if raw.trim_start().starts_with('{') {
+        serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| v.get("token")?.as_str().map(String::from))
+            .unwrap_or_default()
+    } else {
+        let mut token = String::new();
+        for pair in raw.split('&') {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            if k == "token" {
+                token = url_decode(v);
+            }
         }
-    }
+        token
+    };
     let flows = state.login_flow.lock().unwrap();
     match flows.get(&token) {
         Some(Some((login, password))) => {
