@@ -214,7 +214,7 @@ pub(crate) fn warm_preview(state: &crate::state::AppState, path: &std::path::Pat
     });
 }
 
-fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<Vec<u8>> {
+pub(crate) fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<Vec<u8>> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::open(path).ok()?.into_decoder().ok()?;
     // EXIF-ориентация: фото с телефона хранятся с повернутыми пикселями,

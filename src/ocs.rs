@@ -199,13 +199,34 @@ pub(crate) async fn predefined_statuses(headers: HeaderMap, uri: Uri) -> Respons
 /// GET /ocs/v2.php/core/navigation/apps — навигация «голого» сервера: только Files.
 pub(crate) async fn navigation_apps(headers: HeaderMap, uri: Uri) -> Response {
     let base = base_url(&headers);
+    // Формат NavigationEntry (core.openapi): поля type/active/classes/unread
+    // обязательны — без них клиенты Neon/Yaga не могут распарсить список.
     ocs_response(serde_json::json!([
         {
             "id": "files",
             "name": "Files",
             "href": format!("{base}/apps/files/"),
             "icon": format!("{base}/apps/files/img/app.svg"),
-            "order": 1
+            "order": 1,
+            "type": "link",
+            "app": "files",
+            "default": true,
+            "active": true,
+            "classes": "",
+            "unread": 0
+        },
+        {
+            "id": "photos",
+            "name": "Photos",
+            "href": format!("{base}/apps/photos/"),
+            "icon": format!("{base}/apps/photos/img/app.svg"),
+            "order": 2,
+            "type": "link",
+            "app": "photos",
+            "default": false,
+            "active": true,
+            "classes": "",
+            "unread": 0
         }
     ]), &headers, &uri)
 }

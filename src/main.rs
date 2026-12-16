@@ -20,6 +20,7 @@ mod config;
 mod dav;
 mod index;
 mod login;
+mod memories;
 mod notes;
 mod ocs;
 mod push;
@@ -35,7 +36,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, delete, get, post, put};
 use axum::Router;
 use tokio::sync::broadcast;
 
@@ -303,6 +304,28 @@ async fn main() {
         // Notes API: заметки как .md-файлы в папке пользователя.
         .route("/index.php/apps/notes/api/{*rest}", any(notes::router))
         .route("/index.php/apps/notes/api", any(notes::router))
+
+        // Memories API (Android-клиенты Memories): describe без авторизации.
+        .route("/index.php/apps/memories/api/describe", get(memories::describe))
+        .route("/apps/memories/api/describe", get(memories::describe))
+        .route("/index.php/apps/memories/api/config", get(memories::config))
+        .route("/apps/memories/api/config", get(memories::config))
+        .route("/index.php/apps/memories/api/config/{key}", put(memories::set_config))
+        .route("/apps/memories/api/config/{key}", put(memories::set_config))
+        .route("/index.php/apps/memories/api/days", get(memories::days))
+        .route("/apps/memories/api/days", get(memories::days))
+        .route("/index.php/apps/memories/api/days/{ids}", get(memories::day))
+        .route("/apps/memories/api/days/{ids}", get(memories::day))
+        .route("/index.php/apps/memories/api/image/preview/{id}", get(memories::preview))
+        .route("/apps/memories/api/image/preview/{id}", get(memories::preview))
+        .route("/index.php/apps/memories/api/image/info/{id}", get(memories::info))
+        .route("/apps/memories/api/image/info/{id}", get(memories::info))
+        .route("/index.php/apps/memories/api/stream/{id}", get(memories::stream))
+        .route("/apps/memories/api/stream/{id}", get(memories::stream))
+        .route("/index.php/apps/memories/api/clusters/{*rest}", get(memories::clusters))
+        .route("/apps/memories/api/clusters/{*rest}", get(memories::clusters))
+        .route("/index.php/apps/memories/api/folders/sub", get(memories::folders_sub))
+        .route("/apps/memories/api/folders/sub", get(memories::folders_sub))
         // Login Flow v2
         .route("/index.php/login/v2", post(login_v2_start))
         .route("/index.php/login/v2/poll", any(login_v2_poll))
