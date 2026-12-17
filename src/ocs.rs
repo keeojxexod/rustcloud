@@ -119,7 +119,15 @@ pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
             },
             "notifications": {"ocs-endpoints": ["list", "get", "delete"]},
             "notify_push": {
-                "endpoints": {"websocket": format!("ws://{}/ws", headers.get("Host").and_then(|v| v.to_str().ok()).unwrap_or("127.0.0.1:8080"))},
+                // Схема по X-Forwarded-Proto (за reverse-proxy) или по схеме запроса;
+                // иначе клиенты https получат ws:// и упрутся в 301-редирект прокси.
+                "endpoints": {"websocket": format!(
+                    "{}://{}/ws",
+                    if headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|v| v == "https").unwrap_or(false)
+                        || uri.scheme_str().is_some_and(|s| s == "https")
+                    { "wss" } else { "ws" },
+                    headers.get("Host").and_then(|v| v.to_str().ok()).unwrap_or("127.0.0.1:8080")
+                )},
                 "type": ["files"]
             }
         }
