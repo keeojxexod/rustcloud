@@ -11,3 +11,4 @@ uploads/
 .etag-salt
 previews/
 config.json
+stderr.out*
