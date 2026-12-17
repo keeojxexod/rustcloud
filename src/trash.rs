@@ -14,7 +14,8 @@ use crate::index::path_str;
 use crate::state::AppState;
 use crate::util::*;
 
-pub(crate) const TRASH_DIR: &str = ".rc-trashbin";
+pub(crate) const TRASH_DIR: &str = ".rustcloud/trashbin";
+pub(crate) const OLD_TRASH_DIR: &str = ".rc-trashbin";
 
 pub(crate) fn trash_root(state: &AppState, user: &str) -> PathBuf {
     state.user_root(user).join(TRASH_DIR)
@@ -341,6 +342,26 @@ fn trash_row(state: &AppState, tpath: &Path) -> Option<(String, String, i64)> {
 /// (выполняется один раз на старте сервера).
 pub(crate) fn migrate_old_trash(state: &AppState) {
     for root in state.all_roots() {
+        // Промежуточная миграция .rc-trashbin -> .rustcloud/trashbin.
+        let new = root.join(TRASH_DIR);
+        let mid = root.join(OLD_TRASH_DIR);
+        if mid.exists() && !new.exists() {
+            let _ = fs::create_dir_all(new.parent().unwrap_or(&new));
+            match fs::rename(&mid, &new) {
+                Ok(()) => {
+                // Пути в БД ссылаются на старый каталог — переписываем.
+                let old_s = path_str(&mid);
+                let new_s = path_str(&new);
+                let conn = state.db.lock().unwrap();
+                let _ = conn.execute(
+                    "UPDATE trashbin SET tpath = REPLACE(tpath, ?1, ?2) WHERE instr(tpath, ?1) > 0",
+                    rusqlite::params![old_s, new_s],
+                );
+                let _ = fs::remove_dir(&mid);
+            }
+                Err(e) => eprintln!("trash: миграция {} не удалась: {e}", mid.display()),
+            }
+        }
         let old = root.join(".trashbin");
         if !old.exists() {
             continue;

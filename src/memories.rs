@@ -253,7 +253,10 @@ pub(crate) async fn preview(
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let cache_dir = state.data_dir.join("previews");
+    let Some(cache_root) = state.system_dir_of(&path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let cache_dir = cache_root.join("previews");
     let _ = fs::create_dir_all(&cache_dir);
     let cache_path = cache_dir.join(format!("{fid}-{mtime}-{bucket}.jpg"));
     if let Ok(bytes) = fs::read(&cache_path) {

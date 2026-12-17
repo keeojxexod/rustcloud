@@ -18,9 +18,27 @@ use crate::index::path_str;
 use crate::state::AppState;
 use crate::util::*;
 
-pub(crate) const VERSIONS_DIR: &str = ".rc-versions";
+pub(crate) const VERSIONS_DIR: &str = ".rustcloud/versions";
+pub(crate) const OLD_VERSIONS_DIR: &str = ".rc-versions";
 /// Максимум версий на файл (старые вытесняются).
 const MAX_VERSIONS: usize = 20;
+
+/// Разовая миграция старого каталога версий .rc-versions -> .rustcloud/versions.
+pub(crate) fn migrate_old_versions(state: &AppState) {
+    for root in state.all_roots() {
+        let old = root.join(OLD_VERSIONS_DIR);
+        if !old.exists() {
+            continue;
+        }
+        let new = root.join(VERSIONS_DIR);
+        if !new.exists() {
+            let _ = fs::create_dir_all(new.parent().unwrap_or(&new));
+            if fs::rename(&old, &new).is_ok() {
+                let _ = fs::remove_dir(&old);
+            }
+        }
+    }
+}
 
 fn versions_root(state: &AppState, user: &str) -> PathBuf {
     state.user_root(user).join(VERSIONS_DIR)

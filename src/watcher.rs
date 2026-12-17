@@ -1,4 +1,5 @@
 //! Наблюдатель файловой системы (notify) -> события индекса и push.
+use std::fs;
 use std::sync::Arc;
 
 
@@ -12,8 +13,13 @@ use crate::index::*;
 pub(crate) async fn storage_watcher(state: AppState) {
     use notify::Watcher;
     db_init(&state);
-    // Разовая миграция старой корзины .trashbin -> .rc-trashbin.
+    // Разовые миграции старых каталогов: .trashbin -> .rc-trashbin ->
+    // .rustcloud/trashbin; .rc-versions -> .rustcloud/versions.
     crate::trash::migrate_old_trash(&state);
+    crate::versions::migrate_old_versions(&state);
+    // Старый глобальный кэш превью больше не используется (переехал
+    // в <user>/.rustcloud/previews) — это чистый кэш, удаляем.
+    let _ = fs::remove_dir_all(state.data_dir.join("previews"));
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = match notify::recommended_watcher(move |res| {
         let _ = tx.send(res);

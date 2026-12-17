@@ -35,8 +35,28 @@ pub(crate) struct AppState {
     pub(crate) db: Arc<Mutex<rusqlite::Connection>>,
 }
 
+pub(crate) const SYSTEM_DIR: &str = ".rustcloud";
+
 impl AppState {
     /// Корень файлов пользователя: его индивидуальная папка.
+    /// Системная папка пользователя (.rustcloud): версии, корзина, превью.
+    /// Находится внутри корня пользователя и скрыта из всех листингов
+    /// (любое имя с ведущей точкой исключается из DAV и индекса).
+    pub(crate) fn system_dir(&self, user: &str) -> PathBuf {
+        self.user_root(user).join(SYSTEM_DIR)
+    }
+
+    /// Системная папка по пути файла (для кэша превью): берём корень
+    /// пользователя, в котором лежит файл, и добавляем .rustcloud.
+    pub(crate) fn system_dir_of(&self, path: &Path) -> Option<PathBuf> {
+        let root = self.root_of(path);
+        let rel = path.strip_prefix(&root).ok()?;
+        if rel.as_os_str().is_empty() {
+            return None;
+        }
+        Some(root.join(SYSTEM_DIR))
+    }
+
     pub(crate) fn user_root(&self, user: &str) -> PathBuf {
         self.user_roots
             .get(user)
