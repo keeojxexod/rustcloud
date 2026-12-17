@@ -127,7 +127,7 @@ pub(crate) fn load_users(db_path: &Path) -> (HashMap<String, String>, HashMap<St
 
 /// Сохранить одного пользователя (INSERT OR REPLACE); folder — индивидуальная папка.
 pub(crate) fn save_user(db_path: &Path, username: &str, pass_hash: &str, folder: Option<&Path>) {
-    let conn = rusqlite::Connection::open(db_path).expect("users: открыть БД");
+    let conn = crate::index::open_with_defaults(rusqlite::Connection::open(db_path).expect("users: открыть БД"));
     conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
                            username  TEXT PRIMARY KEY,
                            pass_hash TEXT NOT NULL,
@@ -145,7 +145,7 @@ pub(crate) fn migrate_config_users(db_path: &Path, config_users: &HashMap<String
     if config_users.is_empty() {
         return;
     }
-    let conn = rusqlite::Connection::open(db_path).expect("users: открыть БД");
+    let conn = crate::index::open_with_defaults(rusqlite::Connection::open(db_path).expect("users: открыть БД"));
     conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
                            username  TEXT PRIMARY KEY,
                            pass_hash TEXT NOT NULL);")

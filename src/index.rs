@@ -35,9 +35,8 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
 /// Открыть/создать индекс и синхронизировать его с диском.
 pub(crate) fn db_init(state: &AppState) {
     let db_path = state.data_dir.join("index.db");
-    let conn = rusqlite::Connection::open(&db_path)
-        .unwrap_or_else(|e| panic!("index: не удалось открыть {}: {e}", db_path.display()));
-    let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    let conn = open_with_defaults(rusqlite::Connection::open(&db_path)
+        .unwrap_or_else(|e| panic!("index: не удалось открыть {}: {e}", db_path.display())));
     // Память под педж-кэш ограничена, не растёт с числом файлов.
     let _ = conn.pragma_update(None, "cache_size", -8192); // 8 МБ
     conn.execute_batch(
@@ -104,6 +103,15 @@ pub(crate) fn db_init(state: &AppState) {
     }
     let _ = conn.execute("COMMIT", []);
     *state.db.lock().unwrap() = conn;
+}
+
+/// Общие прагмы для свежеоткрытого соединения (WAL + busy_timeout).
+pub(crate) fn open_with_defaults(conn: rusqlite::Connection) -> rusqlite::Connection {
+    let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    // Ждём блокировку вместо мгновенного SQLITE_BUSY (параллельные записи
+    // из watcher/activity/threads по отдельным соединениям).
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    conn
 }
 
 pub(crate) fn path_str(p: &Path) -> String {

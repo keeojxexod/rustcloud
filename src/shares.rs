@@ -39,6 +39,15 @@ pub(crate) fn db_init(state: &AppState) {
          CREATE INDEX IF NOT EXISTS shares_init ON shares(uid_initiator, id DESC);",
     )
     .expect("shares: схема");
+    // Мягкая миграция: колонки настроек (могут уже существовать).
+    for stmt in [
+        "ALTER TABLE shares ADD COLUMN note TEXT",
+        "ALTER TABLE shares ADD COLUMN label TEXT",
+        "ALTER TABLE shares ADD COLUMN hide_download INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE shares ADD COLUMN password TEXT",
+    ] {
+        let _ = conn.execute(stmt, []);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +61,10 @@ pub(crate) struct Share {
     pub permissions: i64,
     pub token: Option<String>,
     pub stime: i64,
+    pub note: Option<String>,
+    pub label: Option<String>,
+    pub hide_download: i64,
+    pub password: Option<String>,
 }
 
 fn row_to_share(r: &rusqlite::Row) -> rusqlite::Result<Share> {
@@ -65,10 +78,14 @@ fn row_to_share(r: &rusqlite::Row) -> rusqlite::Result<Share> {
         permissions: r.get(6)?,
         token: r.get(7)?,
         stime: r.get(8)?,
+        note: r.get(9)?,
+        label: r.get(10)?,
+        hide_download: r.get(11).unwrap_or(0),
+        password: r.get(12)?,
     })
 }
 
-const SHARE_COLS: &str = "id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime";
+const SHARE_COLS: &str = "id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, label, hide_download, password";
 
 pub(crate) fn share_by_id(state: &AppState, id: i64) -> Option<Share> {
     let conn = state.db.lock().unwrap();
@@ -173,7 +190,11 @@ fn share_json(state: &AppState, s: &Share, host: &str) -> serde_json::Value {
         "share_with_displayname": null,
         "share_with_link": "",
         "mail_send": 0,
-        "hide_download": 0,
+        "hide_download": s.hide_download != 0,
+        "note": s.note.clone().unwrap_or_default(),
+        "label": s.label.clone(),
+        "password": s.password.as_ref().map(|_| "***").unwrap_or_default(),
+        "send_password_by_talk": false,
         "url": url,
     })
 }
@@ -269,7 +290,7 @@ pub(crate) async fn shares_create(
             .with_status(StatusCode::NOT_FOUND);
         }
         let conn = state.db.lock().unwrap();
-        let _ = conn.execute(
+        let res = conn.execute(
             "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime)
              VALUES (0, ?1, ?2, ?3, ?4, ?5, NULL, ?6)",
             rusqlite::params![
@@ -281,9 +302,19 @@ pub(crate) async fn shares_create(
                 now_secs()
             ],
         );
+        if res.is_err() {
+            return ocs_json(
+                serde_json::json!({"message": "failed to create share"}),
+                &headers,
+                &uri,
+            )
+            .with_status(StatusCode::INTERNAL_SERVER_ERROR);
+        }
         let id = conn.last_insert_rowid();
         drop(conn);
-        let s = share_by_id(&state, id).unwrap();
+        let Some(s) = share_by_id(&state, id) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
         crate::activity::log(&state, &user, "share_created", &name, Path::new(rel), 0);
         return ocs_json(share_json(&state, &s, &host), &headers, &uri);
     }
@@ -300,14 +331,24 @@ pub(crate) async fn shares_create(
     // Публичная ссылка.
     let token = format!("{:012x}", rand_token());
     let conn = state.db.lock().unwrap();
-    let _ = conn.execute(
+    let res = conn.execute(
         "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime)
          VALUES (3, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![user, item_type, rel, format!("/{name}"), permissions, token, now_secs()],
     );
+    if res.is_err() {
+        return ocs_json(
+            serde_json::json!({"message": "failed to create share"}),
+            &headers,
+            &uri,
+        )
+        .with_status(StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let id = conn.last_insert_rowid();
     drop(conn);
-    let s = share_by_id(&state, id).unwrap();
+    let Some(s) = share_by_id(&state, id) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     crate::activity::log(&state, &user, "link_created", &name, Path::new(rel), 0);
     ocs_json(share_json(&state, &s, &host), &headers, &uri)
 }
@@ -330,6 +371,78 @@ pub(crate) async fn shares_get(
     let Some(s) = share_by_id(&state, id).filter(|s| s.uid_initiator == user) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let host = host_of(&uri);
+    ocs_json(share_json(&state, &s, &host), &headers, &uri)
+}
+
+/// PUT /shares/{id} — изменение настроек шары (права, пароль, срок, заметка).
+/// Клиенты шлют и form-encoded, и JSON; принимаем оба варианта.
+pub(crate) async fn shares_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
+        return crate::auth::unauthorized();
+    };
+    let Ok(id) = id.parse::<i64>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(s) = share_by_id(&state, id).filter(|s| s.uid_initiator == user) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    // Параметры: сначала пробуем JSON, потом form.
+    let mut params: Vec<(String, String)> = vec![];
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
+        if let Some(obj) = v.as_object() {
+            for (k, val) in obj {
+                let sv = match val {
+                    serde_json::Value::String(x) => x.clone(),
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::Bool(b) => b.to_string(),
+                    _ => continue,
+                };
+                params.push((k.clone(), sv));
+            }
+        }
+    }
+    if params.is_empty() {
+        params = parse_form(&body, uri.query());
+    }
+
+    let sets: &[(&str, &str)] = &[
+        ("permissions", "permissions"),
+        ("expireDate", "expiration"),
+        ("note", "note"),
+        ("label", "label"),
+        ("hideDownload", "hide_download"),
+        ("password", "password"),
+    ];
+    let conn = state.db.lock().unwrap();
+    for (param, col) in sets {
+        if let Some((_, v)) = params.iter().find(|(k, _)| k == param) {
+            let val: String = if *param == "password" {
+                // Пароль публичной ссылки: пустое значение снимает его.
+                if v.is_empty() {
+                    String::new()
+                } else {
+                    crate::users::hash_password(v)
+                }
+            } else {
+                v.clone()
+            };
+            let _ = conn.execute(
+                &format!("UPDATE shares SET {col} = ?1 WHERE id = ?2"),
+                rusqlite::params![val, id],
+            );
+        }
+    }
+    // Отдельно: смена прав пересчитывает can_edit/can_delete на отдаче.
+    drop(conn);
+    let s = share_by_id(&state, id).unwrap_or(s);
     let host = host_of(&uri);
     ocs_json(share_json(&state, &s, &host), &headers, &uri)
 }
@@ -477,8 +590,10 @@ fn fmt_size(n: u64) -> String {
 /// Навигация: /s/{token}?path=<rel>. Скачивание: /s/{token}/download?path=<rel>.
 pub(crate) async fn public_page(
     State(state): State<AppState>,
+    headers: HeaderMap,
     AxumPath(rest): AxumPath<String>,
     uri: Uri,
+    body: Bytes,
 ) -> Response {
     let mut parts = rest.splitn(2, '/');
     let token = parts.next().unwrap_or_default().to_string();
@@ -486,6 +601,46 @@ pub(crate) async fn public_page(
     let Some(share) = share_by_token(&state, &token) else {
         return not_found_page("This share does not exist or is no longer available.");
     };
+
+    // Защита паролем: cookie хранит хэш пароля; без совпадения — форма ввода.
+    if let Some(pw) = share.password.as_deref().filter(|p| !p.is_empty()) {
+        let cookie_name = format!("rc_share_pw_{}", token);
+        let got = headers
+            .get_all(axum::http::header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .map(|c| c.trim())
+            .find_map(|c| c.strip_prefix(&format!("{}=", cookie_name)))
+            .unwrap_or_default()
+            .to_string();
+        if got != pw {
+            if action == "auth" {
+                let sent = String::from_utf8_lossy(&body);
+                let sent = sent
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("password="))
+                    .map(url_decode)
+                    .unwrap_or_default();
+                if crate::users::verify_password(&sent, pw) {
+                    return (
+                        StatusCode::SEE_OTHER,
+                        [(
+                            "Set-Cookie",
+                            format!(
+                                "{}={}; Path=/s/{}; HttpOnly; SameSite=Lax",
+                                cookie_name, pw, token
+                            ),
+                        )],
+                        [("Location", format!("/s/{}", token))],
+                    )
+                        .into_response();
+                }
+                return password_page(&token, true);
+            }
+            return password_page(&token, false);
+        }
+    }
 
     let q = uri.query().unwrap_or_default();
     let rel = q
@@ -636,8 +791,37 @@ pub(crate) async fn public_page(
         .into_response()
 }
 
-fn not_found_page(msg: &str) -> Response {
+/// Форма ввода пароля для защищённой ссылки.
+fn password_page(token: &str, wrong: bool) -> Response {
     (
+        StatusCode::OK,
+        [("Content-Type", "text/html; charset=utf-8")],
+        format!(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protected share — Rustcloud</title><style>body{{font-family:sans-serif;
+background:#f3f6f9;display:flex;align-items:center;justify-content:center;min-height:100vh}}
+.card{{background:#fff;border-radius:14px;padding:36px;text-align:center;
+box-shadow:0 2px 10px rgba(0,0,0,.06)}}input{{padding:10px 12px;border:1px solid #ccd4dc;
+border-radius:8px;font-size:15px;margin:12px 0;width:220px}}
+button{{padding:10px 22px;border:0;border-radius:8px;background:#00679e;color:#fff;
+font-size:15px;cursor:pointer}}p.err{{color:#c0392b;font-size:14px}}</style></head>
+<body><div class="card"><h1>&#128274; This share is protected</h1>
+<p>Enter the password to view this share.</p>
+{wrong}<form method="post" action="/s/{token}/auth">
+<input type="password" name="password" placeholder="Password" autofocus><br>
+<button type="submit">Continue</button></form></div></body></html>"#,
+            wrong = if wrong {
+                r#"<p class="err">Wrong password, please try again.</p>"#
+            } else {
+                ""
+            },
+        ),
+    )
+        .into_response()
+}
+
+fn not_found_page(msg: &str) -> Response {    (
         StatusCode::NOT_FOUND,
         [("Content-Type", "text/html; charset=utf-8")],
         format!(
@@ -828,6 +1012,17 @@ pub(crate) async fn public_webdav(
     let Some(share) = share_by_token(&state, &token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    // Защита паролем: формат Basic auth — "token:password".
+    if let Some(pw) = share.password.as_deref().filter(|p| !p.is_empty()) {
+        let pass = auth.splitn(2, ':').nth(1).unwrap_or_default();
+        if !crate::users::verify_password(pass, pw) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [("WWW-Authenticate", "Basic realm=\"public.php/webdav\"")],
+            )
+                .into_response();
+        }
+    }
     let path = uri.path().trim_start_matches("/public.php/webdav");
     let path = path.trim_start_matches('/');
     let decoded = url_decode(path);
