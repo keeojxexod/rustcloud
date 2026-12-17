@@ -321,3 +321,25 @@ pub(crate) fn xml_escape(s: &str) -> String {
 }
 
 // ---------------------------------------------------------------- PROPFIND
+
+/// remoteId в формате Nextcloud: {fileId:0>8}oc{instance}. Клиенты (Android,
+/// iOS) вычисляют fileId, отрезая часть до первого "oc" — без разделителя
+/// они получают fileId = -1 и помечают загрузку как упавшую.
+pub(crate) fn nc_remote_id(fid: u64) -> String {
+    format!("{fid:08}ocrustcloud")
+}
+
+#[cfg(test)]
+mod remote_id_tests {
+    use super::nc_remote_id;
+
+    #[test]
+    fn nc_remote_id_format_matches_nextcloud() {
+        assert_eq!(nc_remote_id(42), "00000042ocrustcloud");
+        // fileId вычисляется клиентом как часть до первого "oc"
+        let id = nc_remote_id(1234567);
+        let pos = id.find("oc").unwrap();
+        assert_eq!(&id[..pos], "01234567");
+        assert_eq!(id[..pos].parse::<u64>().unwrap(), 1234567);
+    }
+}

@@ -410,7 +410,12 @@ pub(crate) async fn dav_handler(
                 let etag = etag_of(&target);
                 h.insert("ETag", etag.parse().unwrap());
                 h.insert("OC-ETag", etag.parse().unwrap());
-                h.insert("OC-FileID", file_id_of(&state, &target).to_string().parse().unwrap());
+                h.insert(
+                    "OC-FileID",
+                    crate::util::nc_remote_id(file_id_of(&state, &target))
+                        .parse()
+                        .unwrap(),
+                );
                 if mtime_accepted {
                     h.insert("X-OC-MTime", HeaderValue::from_static("accepted"));
                 }
@@ -695,10 +700,11 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
                 Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp")
             );
         let mut props = format!(
-            "{props}<oc:id>{fid:08x}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
+            "{props}<oc:id>{}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
              <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>{}</nc:has-preview>\
              <nc:sharees/><oc:owner-id>{user}</oc:owner-id>\
              <oc:owner-display-name>{user}</oc:owner-display-name>",
+            crate::util::nc_remote_id(fid),
             if has_preview { "true" } else { "false" }
         );
         // data-fingerprint: только на корнях синхронизации (первый entry — сам target).
