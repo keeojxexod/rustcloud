@@ -629,6 +629,11 @@ mod tests {
 
 /// Multistatus для списка путей (PROPFIND и REPORT filter-files).
 pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathBuf]) -> Response {
+    let t_start = std::time::Instant::now();
+    let mut slow_quota = 0u128;
+    let mut slow_stats = 0u128;
+    let mut slow_fav = 0u128;
+    let mut slow_fid = 0u128;
     let mut responses = String::new();
     // Квота считается один раз на весь ответ, а не на каждую папку.
     let mut quota_once: Option<(u64, u64)> = None;
@@ -637,9 +642,13 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
         let is_dir = entry.is_dir();
         // Статистика папки (размер/файлы/mtime из кэша dirs) — один запрос
         // вместо трёх (quota + folder_etag + folder_size), как было раньше.
+        let t0 = std::time::Instant::now();
         let dir_stats_val = if is_dir { Some(dir_stats_cached(state, entry)) } else { None };
+        slow_stats += t0.elapsed().as_millis();
         let props = if is_dir {
+            let tq = std::time::Instant::now();
             let (used, free) = quota_once.get_or_insert_with(|| quota(state, user));
+            slow_quota += tq.elapsed().as_millis();
             let (dir_size_cached, dir_nfiles, dir_maxmtime) = dir_stats_val.unwrap();
             format!(
                 "<d:getlastmodified>{}</d:getlastmodified>\
@@ -668,9 +677,11 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
         };
         let props = format!(
             "{props}<oc:favorite>{}</oc:favorite>",
-            if favorite_get(state, entry) { 1 } else { 0 }
+            { let tf = std::time::Instant::now(); let f = favorite_get(state, entry); slow_fav += tf.elapsed().as_millis(); if f { 1 } else { 0 } }
         );
+        let t1 = std::time::Instant::now();
         let fid = file_id_of(state, entry);
+        slow_fid += t1.elapsed().as_millis();
         // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
         // сервера: Android-клиент показывает oc:size для папок.
         let size = if is_dir { dir_stats_val.unwrap().0 } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
@@ -706,6 +717,13 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
     );
     let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
     resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+    let ms = t_start.elapsed().as_millis();
+    if ms > 300 {
+        eprintln!(
+            "propfind: медленно: {}мс (n={}): stats={}мс quota={}мс fav={}мс fid={}мс",
+            ms, entries.len(), slow_stats, slow_quota, slow_fav, slow_fid
+        );
+    }
     resp
 }
 
