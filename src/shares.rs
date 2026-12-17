@@ -65,6 +65,7 @@ pub(crate) struct Share {
     pub label: Option<String>,
     pub hide_download: i64,
     pub password: Option<String>,
+    pub expiration: Option<String>,
 }
 
 fn row_to_share(r: &rusqlite::Row) -> rusqlite::Result<Share> {
@@ -82,10 +83,43 @@ fn row_to_share(r: &rusqlite::Row) -> rusqlite::Result<Share> {
         label: r.get(10)?,
         hide_download: r.get(11).unwrap_or(0),
         password: r.get(12)?,
+        expiration: r.get(13).ok().flatten(),
     })
 }
 
-const SHARE_COLS: &str = "id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, label, hide_download, password";
+const SHARE_COLS: &str = "id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, label, hide_download, password, expiration";
+
+/// Истекла ли шара (формат expireDate — ISO-дата "YYYY-MM-DD[...]", включительно).
+fn share_expired(s: &Share) -> bool {
+    let Some(exp) = s.expiration.as_deref().filter(|e| e.len() >= 10) else {
+        return false;
+    };
+    let today = {
+        let d = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // UTC-дата в ISO без внешних библиотек.
+        let days = (d / 86400) as i64;
+        let (y, m, dd) = civil_from_days(days);
+        format!("{y:04}-{m:02}-{dd:02}")
+    };
+    &exp[..10] < today.as_str()
+}
+
+/// Дни -> (год, месяц, день), алгоритм Говарда Хиннанта.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
 
 pub(crate) fn share_by_id(state: &AppState, id: i64) -> Option<Share> {
     let conn = state.db.lock().unwrap();
@@ -174,7 +208,7 @@ fn share_json(state: &AppState, s: &Share, host: &str) -> serde_json::Value {
         "can_delete": s.permissions & 8 != 0,
         "stime": s.stime,
         "parent": null,
-        "expiration": null,
+        "expiration": s.expiration,
         "token": s.token,
         "uid_file_owner": s.uid_initiator,
         "note": "",
@@ -431,6 +465,13 @@ pub(crate) async fn shares_update(
                 } else {
                     crate::users::hash_password(v)
                 }
+            } else if *param == "hideDownload" {
+                // Колонка INTEGER: "true"/"false" -> 1/0.
+                if v == "true" || v == "1" {
+                    "1".into()
+                } else {
+                    "0".into()
+                }
             } else {
                 v.clone()
             };
@@ -601,6 +642,9 @@ pub(crate) async fn public_page(
     let Some(share) = share_by_token(&state, &token) else {
         return not_found_page("This share does not exist or is no longer available.");
     };
+    if share_expired(&share) {
+        return not_found_page("This link has expired.");
+    }
 
     // Защита паролем: cookie хранит хэш пароля; без совпадения — форма ввода.
     if let Some(pw) = share.password.as_deref().filter(|p| !p.is_empty()) {
@@ -1024,6 +1068,9 @@ pub(crate) async fn public_webdav(
         }
     }
     let path = uri.path().trim_start_matches("/public.php/webdav");
+    if share_expired(&share) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let path = path.trim_start_matches('/');
     let decoded = url_decode(path);
     // Шара на отдельный файл: любой путь внутри — это сам файл.
