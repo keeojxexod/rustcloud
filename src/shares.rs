@@ -45,6 +45,7 @@ pub(crate) fn db_init(state: &AppState) {
         "ALTER TABLE shares ADD COLUMN label TEXT",
         "ALTER TABLE shares ADD COLUMN hide_download INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE shares ADD COLUMN password TEXT",
+        "ALTER TABLE shares ADD COLUMN share_with TEXT",
     ] {
         let _ = conn.execute(stmt, []);
     }
@@ -66,6 +67,7 @@ pub(crate) struct Share {
     pub hide_download: i64,
     pub password: Option<String>,
     pub expiration: Option<String>,
+    pub share_with: Option<String>,
 }
 
 fn row_to_share(r: &rusqlite::Row) -> rusqlite::Result<Share> {
@@ -84,10 +86,11 @@ fn row_to_share(r: &rusqlite::Row) -> rusqlite::Result<Share> {
         hide_download: r.get(11).unwrap_or(0),
         password: r.get(12)?,
         expiration: r.get(13).ok().flatten(),
+        share_with: r.get(14).ok().flatten(),
     })
 }
 
-const SHARE_COLS: &str = "id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, label, hide_download, password, expiration";
+const SHARE_COLS: &str = "id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, label, hide_download, password, expiration, share_with";
 
 /// Истекла ли шара (формат expireDate — ISO-дата "YYYY-MM-DD[...]", включительно).
 fn share_expired(s: &Share) -> bool {
@@ -220,8 +223,8 @@ fn share_json(state: &AppState, s: &Share, host: &str) -> serde_json::Value {
         "file_source": s.id,
         "file_parent": 0,
         "file_target": s.file_target,
-        "share_with": null,
-        "share_with_displayname": null,
+        "share_with": s.share_with,
+        "share_with_displayname": s.share_with.clone(),
         "share_with_link": "",
         "mail_send": 0,
         "hide_download": s.hide_download != 0,
@@ -325,15 +328,16 @@ pub(crate) async fn shares_create(
         }
         let conn = state.db.lock().unwrap();
         let res = conn.execute(
-            "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime)
-             VALUES (0, ?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+            "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, share_with)
+             VALUES (0, ?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7)",
             rusqlite::params![
                 user,
                 item_type,
                 rel,
                 format!("/{name}"),
                 permissions,
-                now_secs()
+                now_secs(),
+                share_with
             ],
         );
         if res.is_err() {

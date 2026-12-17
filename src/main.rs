@@ -49,7 +49,7 @@ use dav::{dav_favorites_root, dav_handler};
 use dav::uploads::uploads_handler;
 use login::{login_flow_page, login_v2_poll, login_v2_start};
 use ocs::{capabilities, navigation_apps, notifications_empty, ocs_user, predefined_statuses,
-          search_files, search_providers, sharees_empty, shares_empty, user_status, activity_empty, apppassword_delete, push_register};
+          search_files, search_providers, sharees_empty, shares_empty, user_status, apppassword_delete, push_register};
 use push::ws_handler;
 use state::{AppState, PushPayload};
 use watcher::storage_watcher;
@@ -392,7 +392,6 @@ async fn main() {
             get(predefined_statuses),
         )
         .route("/ocs/v2.php/apps/user_status/api/v1/user_status", get(user_status))
-        .route("/ocs/v2.php/apps/activity/api/v2/activity/filter", any(activity_empty))
         .route(
             "/ocs/v2.php/apps/notifications/api/v2/push",
             post(push_register).delete(push_register),

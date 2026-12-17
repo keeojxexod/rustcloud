@@ -214,6 +214,33 @@ curl -s -o /dev/null -u $AUTH -X DELETE $REG/v-renamed.txt
 
 curl -s -o /dev/null -u $AUTH -X DELETE $REG
 
+# --- многопользовательский сценарий (требуется второй пользователь bob; см. README:
+#     RUSTCLOUD_ADDUSER="bob:bobpass" rustcloud --adduser + рестарт сервера) ---
+BOB="bob:bobpass"
+if [ "$(code -u $BOB -X PROPFIND -H 'Depth: 0' "$BASE/remote.php/dav/files/bob/")" = "207" ]; then
+  BOBDAV="$BASE/remote.php/dav/files/bob"
+  check "multi: bob auth" 207 "$(code -u $BOB -X PROPFIND -H 'Depth: 0' $BOBDAV/)"
+  check "multi: bob cannot list demo" 404 "$(code -u $BOB -X PROPFIND -H 'Depth: 0' $DAV/)"
+  check "multi: bob cannot write to demo" 404 "$(printf x | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - $DAV/smoke/bob-intrusion.txt)"
+  check "multi: demo cannot list bob" 404 "$(code -u $AUTH -X PROPFIND -H 'Depth: 0' $BOBDAV/)"
+
+  # изоляция активности: события demo не видны bob и наоборот
+  curl -s -o /dev/null -u $AUTH -T - $DAV/smoke/multi-evt.txt <<< "demo event"
+  sleep 1
+  check "multi: bob activity no demo events" 0 "$(curl -s -u $BOB "$BASE/ocs/v2.php/apps/activity/api/v2/activity/all?format=json" | grep -c multi-evt.txt)"
+  check "multi: demo activity has own event" yes "$(curl -s -u $AUTH "$BASE/ocs/v2.php/apps/activity/api/v2/activity/all?format=json" | grep -q multi-evt.txt && echo yes || echo no)"
+
+  # user-share (shareType 0): создание и видимость в списке инициатора
+  SHARE=$(MSYS_NO_PATHCONV=1 curl -s -u $AUTH -X POST -H 'OCS-APIRequest: true' \
+    -d 'path=/smoke/multi-evt.txt&shareType=0&shareWith=bob&permissions=19' \
+    "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json")
+  check "multi: user share created" yes "$(echo "$SHARE" | grep -q '"share_with":"bob"' && echo yes || echo no)"
+  check "multi: share in initiator list" yes "$(curl -s -u $AUTH "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json" | grep -q 'multi-evt.txt' && echo yes || echo no)"
+
+  curl -s -o /dev/null -u $AUTH -X DELETE $DAV/smoke/multi-evt.txt
+else
+  echo "skip multi-user tests (нет пользователя bob; создайте: RUSTCLOUD_ADDUSER=\"bob:bobpass\" rustcloud --adduser, затем рестарт)"
+fi
 
 # --- уборка
 curl -s -o /dev/null -u $AUTH -X DELETE $DAV/smoke/

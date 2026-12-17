@@ -231,11 +231,17 @@ pub(crate) async fn dav_handler(
     } else {
         uri
     };
-    let (user, target) = match dav_user_and_path(&state, &uri) {
+    let (path_user, target) = match dav_user_and_path(&state, &uri) {
         Ok(Some(ut)) => ut,
         Ok(None) => return StatusCode::BAD_REQUEST.into_response(),
         Err(()) => return StatusCode::BAD_REQUEST.into_response(),
     };
+    // Изоляция пользователей: путь /files/<user>/... разрешён только самому
+    // user. Чужой корень — 404, как у настоящего Nextcloud (не раскрываем).
+    if path_user != user {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let user = path_user;
 
     let m = method.as_str();
 
@@ -507,7 +513,7 @@ pub(crate) async fn dav_handler(
                             target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                             dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                         &dest, file_id_of(&state, &dest));
-                    StatusCode::CREATED.into_response()
+                    move_created_response(&state, &dest_user, &dest)
                 }
                 // rename через диски/симлинки может падать — fallback copy+delete.
                 Err(_) => match fs_extra_copy(&target, &dest) {
@@ -523,7 +529,7 @@ pub(crate) async fn dav_handler(
                                 target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                                 dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                             &dest, file_id_of(&state, &dest));
-                        StatusCode::CREATED.into_response()
+                        move_created_response(&state, &dest_user, &dest)
                     }
                     Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
                 },
@@ -605,6 +611,25 @@ pub(crate) fn parse_oc_favorite(body: &str) -> Option<bool> {
     let val = body[open_end..lower[open_end..].find("</")? + open_end].trim();
     let n = val.split('.').next()?.parse::<i64>().ok()?;
     Some(n != 0)
+}
+
+/// 201 на MOVE (в т.ч. на финализацию чанковой загрузки) с заголовками
+/// ETag/OC-ETag/OC-FileId — как у настоящего Nextcloud: клиент по ним
+/// заполняет метаданные файла у себя. Голый 201 клиенты считают неполным.
+fn move_created_response(state: &AppState, user: &str, dest: &Path) -> Response {
+    let _ = user;
+    let mut resp = StatusCode::CREATED.into_response();
+    let h = resp.headers_mut();
+    let etag = etag_of(dest);
+    h.insert("ETag", etag.parse().unwrap());
+    h.insert("OC-ETag", etag.parse().unwrap());
+    h.insert(
+        "OC-FileID",
+        crate::util::nc_remote_id(file_id_of(state, dest))
+            .parse()
+            .unwrap(),
+    );
+    resp
 }
 
 pub(crate) fn parse_destination_path(dest: &str) -> String {
