@@ -118,7 +118,7 @@ fn href_escape(s: &str) -> String {
 }
 
 fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: &str, deleted_at: i64) -> String {
-    let href = format!("/remote.php/dav/trashbin/trashbin/{user}/{}", tpath.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let href = format!("/remote.php/dav/trashbin/{user}/trash/{}", tpath.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let is_dir = tpath.is_dir();
     let (rtype, size) = if is_dir {
         ("<d:resourcetype><d:collection/></d:resourcetype>".to_string(), crate::index::folder_size(state, tpath))
@@ -178,10 +178,15 @@ pub(crate) async fn handler(
         .filter(|s| !s.is_empty())
         .map(url_decode)
         .collect();
-    // /trashbin/trashbin/<user>[/<entry>] — как у настоящего сервера.
-    // Допускаем и /trashbin/<user>[/<entry>].
+    // /trashbin/<user>/trash[/<entry>] — как у настоящего сервера (клиенты
+    // (Nextcloud Android) листят /trashbin/<user>/trash/).
+    // Допускаем и /trashbin/trashbin/<user>[/<entry>] (старые клиенты).
     let segs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
     let (entry, owner) = match segs.as_slice() {
+        ["trashbin", u, "trash"] => (None, *u),
+        ["trashbin", u, "trash", e] => (Some(*e), *u),
+        [u, "trash"] => (None, *u),
+        [u, "trash", e] => (Some(*e), *u),
         ["trashbin", u, e] => (Some(*e), *u),
         ["trashbin", u] => (None, *u),
         [u, e] => (Some(*e), *u),
@@ -200,7 +205,7 @@ pub(crate) async fn handler(
         ("PROPFIND", None) => {
             let _ = fs::create_dir_all(&troot);
             let mut responses = format!(
-                "<d:response><d:href>/remote.php/dav/trashbin/trashbin/{user}/</d:href>\
+                "<d:response><d:href>/remote.php/dav/trashbin/{user}/trash/</d:href>\
                  <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
                  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
             );
