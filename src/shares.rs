@@ -1045,6 +1045,7 @@ pub(crate) async fn public_webdav(
     method: axum::http::Method,
     headers: HeaderMap,
     uri: Uri,
+    body: Bytes,
 ) -> Response {
     let auth = headers
         .get("Authorization")
@@ -1133,6 +1134,100 @@ pub(crate) async fn public_webdav(
             }
             body.push_str("</d:multistatus>");
             (StatusCode::MULTI_STATUS, [("Content-Type", "application/xml; charset=utf-8")], body).into_response()
+        }
+        "OPTIONS" => (
+            StatusCode::OK,
+            [("DAV", "1, 3, extended-mkcol, 2"),
+             ("Allow", "OPTIONS, GET, HEAD, DELETE, PROPFIND, PUT, MKCOL"),
+             ("MS-Author-Via", "DAV")],
+        )
+            .into_response(),
+        "PUT" => {
+            // Права: перезапись существующего — update(2), создание — create(4).
+            let existed = full.is_file();
+            if full.is_dir() {
+                return StatusCode::CONFLICT.into_response();
+            }
+            if existed && share.permissions & 2 == 0 {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            if !existed && share.permissions & 4 == 0 {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            if let Some(parent) = full.parent() {
+                if parent.exists() && !parent.is_dir() {
+                    return StatusCode::CONFLICT.into_response();
+                }
+            }
+            if existed {
+                crate::versions::save(&state, &share.uid_initiator, &full);
+            }
+            let _ = fs::create_dir_all(full.parent().unwrap_or(Path::new(".")));
+            match fs::write(&full, &body) {
+                Ok(_) => {
+                    crate::index::update_file(&state, &full);
+                    crate::web::warm_preview(&state, &full);
+                    crate::activity::log(
+                        &state, &share.uid_initiator,
+                        if existed { "file_changed" } else { "file_created" },
+                        if existed { "You changed file" } else { "You created file" },
+                        &full, crate::util::file_id_of(&state, &full),
+                    );
+                    let code = if existed { StatusCode::NO_CONTENT } else { StatusCode::CREATED };
+                    let etag = crate::util::etag_of(&full);
+                    (
+                        code,
+                        [("ETag", etag.clone()), ("OC-ETag", etag)],
+                        Bytes::new(),
+                    )
+                        .into_response()
+                }
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+        "MKCOL" => {
+            if share.permissions & 4 == 0 {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            if full.exists() {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
+            match fs::create_dir_all(&full) {
+                Ok(_) => {
+                    {
+                        let conn = state.db.lock().unwrap();
+                        let _ = conn.execute(
+                            "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, 0, 0, 0)",
+                            [crate::index::path_str(&full)],
+                        );
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0);
+                        crate::index::adjust_dirs(&conn, &state.root_of(&full), &full, 0, 0, now);
+                    }
+                    StatusCode::CREATED.into_response()
+                }
+                Err(_) => StatusCode::CONFLICT.into_response(),
+            }
+        }
+        "DELETE" => {
+            if share.permissions & 8 == 0 {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            if !full.exists() {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            crate::versions::save(&state, &share.uid_initiator, &full);
+            let fid = crate::util::file_id_of(&state, &full);
+            crate::activity::log(&state, &share.uid_initiator, "file_deleted", "You deleted file", &full, fid);
+            match crate::trash::move_to_trash(&state, &share.uid_initiator, &full) {
+                Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                Err(_) => match crate::util::remove_recursive(&full) {
+                    Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                },
+            }
         }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
