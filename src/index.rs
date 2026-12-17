@@ -72,13 +72,66 @@ pub(crate) fn db_init(state: &AppState) {
          CREATE INDEX IF NOT EXISTS activity_user ON activity(user, id DESC);",
     )
     .expect("index: схема");
-    // Полный обход — только при старте (stat на каждый файл); по всем корням пользователей.
+    // Полный обход — только при старте. Дерево сканируем в несколько потоков
+    // (по верхнеуровневым веткам каждого корня), агрегаты считаем одним
+    // обходом снизу вверх. Пока идёт перестройка, клиенты ждут на мьютексе БД.
+    let t0 = std::time::Instant::now();
     let mut files: Vec<(String, u64, i64)> = Vec::new();
-    let mut roots: Vec<PathBuf> = Vec::new();
-    for root in state.all_roots() {
-        roots.push(root.clone());
-        collect_paths(&root, &mut files);
+    let mut dirs: Vec<(String, u64, i64, i64)> = Vec::new();
+    {
+        // Верхнеуровневые записи каждого корня: каждую папку сканируем
+        // в своём потоке, файлы верхнего уровня — в главном потоке.
+        let mut branches: Vec<PathBuf> = Vec::new();
+        for root in state.all_roots() {
+            if let Ok(rd) = fs::read_dir(&root) {
+                for e in rd.filter_map(|e| e.ok()) {
+                    let p = e.path();
+                    if p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
+                        continue;
+                    }
+                    if p.is_dir() {
+                        branches.push(p);
+                    } else if let Ok(md) = e.metadata() {
+                        let m = md
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0);
+                        files.push((path_str(&p), md.len(), m));
+                    }
+                }
+            }
+        }
+        let results: Vec<(Vec<(String, u64, i64)>, Vec<(String, u64, i64, i64)>)> =
+            std::thread::scope(|s| {
+                let handles: Vec<_> = branches
+                    .into_iter()
+                    .map(|b| {
+                        s.spawn(move || {
+                            let mut f = Vec::new();
+                            let mut d = Vec::new();
+                            let totals = scan_subtree(&b, &mut f, &mut d);
+                            // Строка и для самой ветки (верхнеуровневой папки).
+                            d.push((path_str(&b), totals.0, totals.1 as i64, totals.2));
+                            (f, d)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            });
+        for (mut f, mut d) in results {
+            files.append(&mut f);
+            dirs.append(&mut d);
+        }
     }
+    eprintln!(
+        "index: обход дерева {} файлов / {} папок за {}мс ({} потоков)",
+        files.len(),
+        dirs.len(),
+        t0.elapsed().as_millis(),
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    );
     let _ = conn.execute("DELETE FROM files", []);
     let _ = conn.execute("DELETE FROM dirs", []);
     let _ = conn.execute("BEGIN", []);
@@ -94,14 +147,40 @@ pub(crate) fn db_init(state: &AppState) {
         let mut stmt = conn
             .prepare("INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, ?2, ?3, ?4)")
             .expect("index: prepare dirs");
-        for root in &roots {
-            for dir in all_dirs(root) {
-                let (size, nfiles, maxmtime) = dir_stats(&dir);
-                let _ = stmt.execute(rusqlite::params![path_str(&dir), size as i64, nfiles as i64, maxmtime]);
+        for (p, size, nfiles, maxmtime) in &dirs {
+            let _ = stmt.execute(rusqlite::params![p, size, nfiles, maxmtime]);
+        }
+        // Корень каждого хранилища: агрегат = все файлы поддерева (files уже
+        // содержит всё), плюс mtime самих папок и корня.
+        for root in state.all_roots() {
+            let rp = path_str(&root);
+            let mut rsize = 0u64;
+            let mut rn = 0u64;
+            let mut rm = 0i64;
+            for (p, size, mtime) in &files {
+                if p.starts_with(&rp) {
+                    rsize += size;
+                    rn += 1;
+                    rm = rm.max(*mtime);
+                }
             }
+            for (p, _s, _n, m) in &dirs {
+                if p.starts_with(&rp) {
+                    rm = rm.max(*m);
+                }
+            }
+            let root_mtime = fs::metadata(&root)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            rm = rm.max(root_mtime);
+            let _ = stmt.execute(rusqlite::params![rp, rsize as i64, rn as i64, rm]);
         }
     }
     let _ = conn.execute("COMMIT", []);
+    eprintln!("index: перестройка завершена за {}мс", t0.elapsed().as_millis());
     *state.db.lock().unwrap() = conn;
 }
 
@@ -120,29 +199,52 @@ pub(crate) fn path_str(p: &Path) -> String {
 
 /// Локальное время для строк лога: "2026-12-11 09:41:23".
 
-pub(crate) fn collect_paths(dir: &Path, out: &mut Vec<(String, u64, i64)>) {
+/// Рекурсивное поддерево, посчитанное одним обходом снизу вверх:
+/// (список файлов, агрегаты каждой папки). O(n) вместо O(n·d) при
+/// повторных dir_stats для каждой папки.
+fn scan_subtree(
+    dir: &Path,
+    files: &mut Vec<(String, u64, i64)>,
+    dirs: &mut Vec<(String, u64, i64, i64)>,
+) -> (u64, u64, i64) {
+    let mut size = 0u64;
+    let mut nfiles = 0u64;
+    // База — mtime самой папки (иначе etag всех пустых папок одинаков).
+    let mut maxmtime = fs::metadata(dir)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();
-            // Системные скрытые папки (.rc-*) в индекс не попадают.
+            // Системные скрытые папки (.rc-*, .rustcloud) в индекс не попадают.
             if p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
                 continue;
             }
-            if let Ok(md) = e.metadata() {
-                if md.is_dir() {
-                    collect_paths(&p, out);
-                } else {
-                    let mtime = md
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(0);
-                    out.push((path_str(&p), md.len(), mtime));
-                }
+            let Ok(md) = e.metadata() else { continue };
+            let m = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            maxmtime = maxmtime.max(m);
+            if md.is_dir() {
+                let (s, n, m2) = scan_subtree(&p, files, dirs);
+                size += s;
+                nfiles += n;
+                maxmtime = maxmtime.max(m2);
+                dirs.push((path_str(&p), s, n as i64, m2));
+            } else {
+                size += md.len();
+                nfiles += 1;
+                files.push((path_str(&p), md.len(), m));
             }
         }
     }
+    (size, nfiles, maxmtime)
 }
 
 /// Все папки, включая корень.
@@ -180,7 +282,8 @@ pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
                         rusqlite::params![path_str(path), size as i64, nfiles as i64, maxmtime],
                     );
                     let mut files: Vec<(String, u64, i64)> = Vec::new();
-                    collect_paths(path, &mut files);
+                    let mut subdirs: Vec<(String, u64, i64, i64)> = Vec::new();
+                    scan_subtree(path, &mut files, &mut subdirs);
                     for (p, size, mtime) in files {
                         upsert_file(&conn, &state.root_of(Path::new(&p)), &p, size, mtime);
                     }
