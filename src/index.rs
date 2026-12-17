@@ -291,7 +291,14 @@ pub(crate) fn adjust_dirs(
 pub(crate) fn dir_stats(dir: &Path) -> (u64, u64, i64) {
     let mut size = 0u64;
     let mut nfiles = 0u64;
-    let mut maxmtime = 0i64;
+    // Базой берём mtime самой папки: иначе etag всех пустых папок
+    // одинаковый (maxmtime=0) и не меняется никогда.
+    let mut maxmtime = fs::metadata(dir)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();

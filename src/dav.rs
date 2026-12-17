@@ -437,18 +437,20 @@ pub(crate) async fn dav_handler(
                 // делает полный рекурсивный обход поддерева (O(n) stat'ов).
                 {
                     let conn = state.db.lock().unwrap();
+                    // maxmtime — текущее время, иначе etag новой папки совпадает
+                    // с etag'ами всех прочих пустых папок (maxmtime=0).
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
                     let _ = conn.execute(
-                        "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, 0, 0, 0)",
-                        [crate::index::path_str(&target)],
+                        "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, 0, 0, ?2)",
+                        rusqlite::params![crate::index::path_str(&target), now],
                     );
                     // Важно: продлеваем etag-цепочку предков (maxmtime), иначе
                     // клиенты с depth-0-опросом не увидят новую папку и выкинут
                     // её из списка («создал папку — пропала»).
                     // dirs.maxmtime хранится в миллисекундах (см. dir_stats).
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(0);
                     crate::index::adjust_dirs(&conn, &state.root_of(&target), &target, 0, 0, now);
                 }
                 StatusCode::CREATED.into_response()
