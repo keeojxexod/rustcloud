@@ -301,6 +301,8 @@ async fn main() {
         db: Arc::new(Mutex::new(
             rusqlite::Connection::open_in_memory().expect("index: временная БД"),
         )),
+        // Пул читателей наполняется в db_init (после готовности схемы на диске).
+        db_read: Arc::new(Mutex::new(Vec::new())),
     };
     let _ = fs::create_dir_all(&state.uploads_root);
 

@@ -182,6 +182,45 @@ pub(crate) fn db_init(state: &AppState) {
     let _ = conn.execute("COMMIT", []);
     eprintln!("index: перестройка завершена за {}мс", t0.elapsed().as_millis());
     *state.db.lock().unwrap() = conn;
+    // Пул читателей: читающие запросы (PROPFIND/favorite/fileid) идут через
+    // отдельные соединения и в WAL-режиме не ждут мьютекс писателя.
+    let readers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    let mut pool = state.db_read.lock().unwrap();
+    pool.clear();
+    for _ in 0..readers {
+        if let Ok(c) = rusqlite::Connection::open(&db_path) {
+            pool.push(open_with_defaults(c));
+        }
+    }
+}
+
+/// Выполнить читающий запрос через пул read-only соединений (WAL):
+/// читатели не блокируют друг друга и не ждут мьютекс писателя.
+/// Если пул пуст (до db_init или все заняты) — открывается временное
+/// соединение, которое после запроса закрывается.
+pub(crate) fn read_conn<T>(state: &AppState, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+    let popped = state.db_read.lock().unwrap().pop();
+    match popped {
+        Some(conn) => {
+            let r = f(&conn);
+            state.db_read.lock().unwrap().push(conn);
+            r
+        }
+        None => {
+            let db_path = state.data_dir.join("index.db");
+            match rusqlite::Connection::open(&db_path) {
+                Ok(c) => {
+                    let c = open_with_defaults(c);
+                    f(&c)
+                }
+                // Файла БД ещё нет (ранний старт) — общий соединением под мьютексом.
+                Err(_) => {
+                    let conn = state.db.lock().unwrap();
+                    f(&conn)
+                }
+            }
+        }
+    }
 }
 
 /// Общие прагмы для свежеоткрытого соединения (WAL + busy_timeout).
@@ -436,15 +475,14 @@ pub(crate) fn folder_size(state: &AppState, dir: &Path) -> u64 {
 /// БЕЗ удержания блокировки БД (иначе зависают все PROPFIND и push).
 pub(crate) fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) {
     let ps = path_str(dir);
-    let cached: Option<(i64, i64, i64)> = {
-        let conn = state.db.lock().unwrap();
+    let cached: Option<(i64, i64, i64)> = read_conn(state, |conn| {
         conn.query_row(
             "SELECT size, nfiles, maxmtime FROM dirs WHERE path = ?1",
             [&ps],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .ok()
-    };
+    });
     if let Some((s, n, m)) = cached {
         return (s.max(0) as u64, n.max(0) as u64, m);
     }
@@ -517,14 +555,15 @@ pub(crate) fn collect_snapshot(dir: &Path, out: &mut std::collections::BTreeMap<
 /// Избранное файла/папки (oc:favorite): читаем из БД.
 
 pub(crate) fn favorite_get(state: &AppState, path: &Path) -> bool {
-    let conn = state.db.lock().unwrap();
-    conn.query_row(
-        "SELECT fav FROM favorites WHERE path = ?1",
-        [path_str(path)],
-        |r| r.get::<_, i64>(0),
-    )
-    .map(|v| v != 0)
-    .unwrap_or(false)
+    read_conn(state, |conn| {
+        conn.query_row(
+            "SELECT fav FROM favorites WHERE path = ?1",
+            [path_str(path)],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .unwrap_or(false)
+    })
 }
 
 /// Установить/снять избранное.
@@ -555,15 +594,16 @@ pub(crate) fn favorite_move(state: &AppState, from: &Path, to: &Path) {
 /// хеш и запоминаем (переживает переименования через fileid_move).
 pub(crate) fn fileid_get_or_create(state: &AppState, path: &Path, fallback: u64) -> u64 {
     let ps = path_str(path);
-    {
-        let conn = state.db.lock().unwrap();
-        if let Ok(fid) = conn.query_row(
+    let known = read_conn(state, |conn| {
+        conn.query_row(
             "SELECT fid FROM fileids WHERE path = ?1",
             [&ps],
             |r| r.get::<_, i64>(0),
-        ) {
-            return fid as u64;
-        }
+        )
+        .ok()
+    });
+    if let Some(fid) = known {
+        return fid as u64;
     }
     let conn = state.db.lock().unwrap();
     let _ = conn.execute(
@@ -612,4 +652,152 @@ pub(crate) fn dirs_move(state: &AppState, from: &Path, to: &Path) {
          WHERE path LIKE ?3 ESCAPE '\\'",
         rusqlite::params![fs_, ts_, pattern],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{AppState, PushPayload};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// Тестовое состояние: временный каталог с файловым index.db и пулом читателей.
+    fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud-test-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.join("demo");
+        fs::create_dir_all(&root).unwrap();
+        let mut user_roots = HashMap::new();
+        user_roots.insert("test".to_string(), root);
+        let state = AppState {
+            data_dir: dir.clone(),
+            uploads_root: dir.join("uploads"),
+            users: HashMap::new(),
+            user_roots,
+            login_flow: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            push_tx: tokio::sync::broadcast::channel::<Arc<PushPayload>>(16).0,
+            db: Arc::new(std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
+            db_read: Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        (state, dir)
+    }
+
+    #[test]
+    fn read_conn_sees_committed_writes() {
+        let (state, dir) = test_state("rw");
+        db_init(&state);
+        let p = state.user_root("test").join("a.txt");
+        fs::write(&p, "x").unwrap();
+        assert!(!favorite_get(&state, &p));
+        favorite_set(&state, &p, true);
+        assert!(favorite_get(&state, &p), "читатель должен видеть коммит писателя");
+        favorite_set(&state, &p, false);
+        assert!(!favorite_get(&state, &p));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fileid_stable_across_read_conn() {
+        let (state, dir) = test_state("fid");
+        db_init(&state);
+        let p = state.user_root("test").join("b.txt");
+        fs::write(&p, "y").unwrap();
+        let id1 = fileid_get_or_create(&state, &p, 12345);
+        let id2 = file_id_of(&state, &p);
+        assert_eq!(id1, 12345);
+        assert_eq!(id2, 12345, "повторное чтение (через пул) — тот же id");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readers_do_not_block_on_writer() {
+        // Писатель долго держит мьютекс общей БД; читатель через пул обязан
+        // уложиться в разумное время (это и лечит тормоза PROPFIND).
+        let (state, dir) = test_state("noblk");
+        db_init(&state);
+        let p = state.user_root("test").join("c.txt");
+        fs::write(&p, "z").unwrap();
+        let wstate = state.db.clone();
+        let writer = std::thread::spawn(move || {
+            let _guard = wstate.lock().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let t0 = Instant::now();
+        let fav = favorite_get(&state, &p);
+        assert!(t0.elapsed() < Duration::from_millis(200), "читатель ждал мьютекс писателя: {:?}", t0.elapsed());
+        assert!(!fav);
+        writer.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_readers_and_writer() {
+        // Многопользовательский сценарий: несколько читателей + писатель
+        // одновременно; без зависаний и с согласованным результатом.
+        let (state, dir) = test_state("conc");
+        db_init(&state);
+        let root = state.user_root("test");
+        for i in 0..20 {
+            let p = root.join(format!("f{i}.txt"));
+            fs::write(&p, "data").unwrap();
+            fileid_get_or_create(&state, &p, i as u64 + 1);
+        }
+        let mut results: Vec<std::sync::mpsc::Receiver<()>> = Vec::new();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for i in 0..20 {
+                        let p = root.join(format!("f{i}.txt"));
+                        assert_eq!(file_id_of(&state, &p), i as u64 + 1);
+                        let _ = favorite_get(&state, &p);
+                        let _ = dir_stats_cached(&state, &root);
+                    }
+                });
+            }
+            // Писатель параллельно ставит избранное.
+            s.spawn(|| {
+                for i in 0..20 {
+                    let p = root.join(format!("f{i}.txt"));
+                    favorite_set(&state, &p, i % 2 == 0);
+                }
+            });
+        });
+        // После завершения писателя читатель видит все значения.
+        for i in 0..20 {
+            let p = root.join(format!("f{i}.txt"));
+            assert_eq!(favorite_get(&state, &p), i % 2 == 0);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pool_refills_and_is_bounded() {
+        let (state, dir) = test_state("pool");
+        db_init(&state);
+        let pool_len = state.db_read.lock().unwrap().len();
+        assert!(pool_len >= 1, "db_init должен наполнить пул читателей");
+        // Параллельные читатели: пул опустошается, открываются временные
+        // соединения, пул восстанавливается.
+        std::thread::scope(|s| {
+            for _ in 0..(pool_len * 3) {
+                s.spawn(|| {
+                    let r = read_conn(&state, |c| {
+                        c.query_row("SELECT COUNT(*) FROM dirs", [], |r| r.get::<_, i64>(0))
+                    });
+                    assert!(r.unwrap_or(-1) >= 0);
+                });
+            }
+        });
+        assert_eq!(state.db_read.lock().unwrap().len(), pool_len);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

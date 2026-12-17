@@ -33,6 +33,9 @@ pub(crate) struct AppState {
     /// Индекс хранилища в SQLite (файлы + рекурсивные размеры папок).
     /// Память ограничена педж-кэшем, не зависит от числа файлов.
     pub(crate) db: Arc<Mutex<rusqlite::Connection>>,
+    /// Пул read-only соединений к тому же index.db (WAL): читатели (PROPFIND,
+    /// favorite, fileid) не ждут мьютекс писателя. См. index::read_conn.
+    pub(crate) db_read: Arc<Mutex<Vec<rusqlite::Connection>>>,
 }
 
 pub(crate) const SYSTEM_DIR: &str = ".rustcloud";
