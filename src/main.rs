@@ -32,6 +32,7 @@ mod users;
 mod util;
 mod versions;
 mod watcher;
+mod shares;
 mod web;
 
 use std::collections::HashMap;
@@ -52,6 +53,7 @@ use ocs::{capabilities, navigation_apps, notifications_empty, ocs_user, predefin
 use push::ws_handler;
 use state::{AppState, PushPayload};
 use watcher::storage_watcher;
+use shares::{shares_create, shares_delete, shares_list};
 use web::{app_icon_svg, avatar, heartbeat, index, log_requests, photos_albums, preview, status_php};
 use util::init_etag_salt;
 
@@ -394,10 +396,37 @@ async fn main() {
             post(push_register).delete(push_register),
         )
         .route("/ocs/v2.php/core/apppassword", delete(apppassword_delete))
-        .route("/ocs/v1.php/apps/files_sharing/api/v1/shares", any(shares_empty))
-        .route("/ocs/v2.php/apps/files_sharing/api/v1/shares", any(shares_empty))
-        .route("/ocs/v1.php/apps/files_sharing/api/v1/sharees", any(sharees_empty))
-        .route("/ocs/v2.php/apps/files_sharing/api/v1/sharees", any(sharees_empty))
+        .route(
+            "/ocs/v1.php/apps/files_sharing/api/v1/shares",
+            get(shares_list).post(shares_create),
+        )
+        .route(
+            "/ocs/v2.php/apps/files_sharing/api/v1/shares",
+            get(shares_list).post(shares_create),
+        )
+        .route(
+            "/ocs/v1.php/apps/files_sharing/api/v1/shares/{id}",
+            delete(shares::shares_delete),
+        )
+        .route(
+            "/ocs/v2.php/apps/files_sharing/api/v1/shares/{id}",
+            delete(shares::shares_delete),
+        )
+        .route(
+            "/ocs/v1.php/apps/files_sharing/api/v1/sharees",
+            get(shares::sharees),
+        )
+        .route(
+            "/ocs/v2.php/apps/files_sharing/api/v1/sharees",
+            get(shares::sharees),
+        )
+        // Публичные ссылки: страница + скачивание + WebDAV-прокси по токену.
+        .route("/s/{*rest}", any(shares::public_page))
+        .route("/s/", any(shares::public_page))
+        .route("/index.php/s/{*rest}", any(shares::public_page))
+        .route("/public.php/webdav", any(shares::public_webdav))
+        .route("/public.php/webdav/", any(shares::public_webdav))
+        .route("/public.php/webdav/{*rest}", any(shares::public_webdav))
         .route("/", get(index))
         .route("/index.php", get(index))
         // Важно: маршрут должен матчить и "/demo", и "/demo/" — никакого редиректа на слэш.

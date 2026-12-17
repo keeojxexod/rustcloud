@@ -1,0 +1,876 @@
+//! Расшаривание: OCS Share API + публичные ссылки /s/{token}.
+//!
+//! Модель данных: таблица shares в index.db.
+//!   share_type: 0 — пользователю, 3 — публичная ссылка.
+//!   item_source — путь внутри корня владельца (как в БД files/dirs).
+//!   permissions: 1=read 2=update 4=create 8=delete 16=reshare.
+//!
+//! Публичная ссылка: страница /s/{token} (веб-интерфейс: навигация по папке,
+//! скачивание файлов, папки — zip-архивом) + WebDAV-прокси public.php/webdav
+//! с токеном в качестве логина (для rclone и подобных).
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+
+use crate::state::AppState;
+use crate::util::*;
+
+// ---------------------------------------------------------------- схема БД
+
+pub(crate) fn db_init(state: &AppState) {
+    let conn = state.db.lock().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS shares(
+             id           INTEGER PRIMARY KEY AUTOINCREMENT,
+             share_type   INTEGER NOT NULL,
+             uid_initiator TEXT NOT NULL,
+             item_type    TEXT NOT NULL,
+             item_source  TEXT NOT NULL,
+             file_target  TEXT NOT NULL,
+             permissions  INTEGER NOT NULL,
+             token        TEXT,
+             expiration   TEXT,
+             stime        INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS shares_token ON shares(token);
+         CREATE INDEX IF NOT EXISTS shares_init ON shares(uid_initiator, id DESC);",
+    )
+    .expect("shares: схема");
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Share {
+    pub id: i64,
+    pub share_type: i64,
+    pub uid_initiator: String,
+    pub item_type: String,
+    pub item_source: String,
+    pub file_target: String,
+    pub permissions: i64,
+    pub token: Option<String>,
+    pub stime: i64,
+}
+
+fn row_to_share(r: &rusqlite::Row) -> rusqlite::Result<Share> {
+    Ok(Share {
+        id: r.get(0)?,
+        share_type: r.get(1)?,
+        uid_initiator: r.get(2)?,
+        item_type: r.get(3)?,
+        item_source: r.get(4)?,
+        file_target: r.get(5)?,
+        permissions: r.get(6)?,
+        token: r.get(7)?,
+        stime: r.get(8)?,
+    })
+}
+
+const SHARE_COLS: &str = "id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime";
+
+pub(crate) fn share_by_id(state: &AppState, id: i64) -> Option<Share> {
+    let conn = state.db.lock().unwrap();
+    conn.query_row(
+        &format!("SELECT {SHARE_COLS} FROM shares WHERE id = ?1"),
+        [id],
+        row_to_share,
+    )
+    .ok()
+}
+
+pub(crate) fn share_by_token(state: &AppState, token: &str) -> Option<Share> {
+    let conn = state.db.lock().unwrap();
+    conn.query_row(
+        &format!("SELECT {SHARE_COLS} FROM shares WHERE token = ?1"),
+        [token],
+        row_to_share,
+    )
+    .ok()
+}
+
+pub(crate) fn shares_of(state: &AppState, user: &str) -> Vec<Share> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = match conn.prepare(&format!(
+        "SELECT {SHARE_COLS} FROM shares WHERE uid_initiator = ?1 ORDER BY id DESC"
+    )) {
+        Ok(s) => s,
+        Err(_) => return vec![],
+    };
+    stmt.query_map([user], row_to_share)
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+}
+
+/// Шары, расшаренные данному пользователю (share_type = 0, shareWith = user).
+pub(crate) fn shares_for_user(state: &AppState, user: &str) -> Vec<Share> {
+    // Пока межпользовательские шары хранятся с получателем в file_target
+    // после приёма; полноценное принятие — следующий этап.
+    let _ = (state, user);
+    vec![]
+}
+
+/// Физический путь элемента шара (или его подпути) в корне владельца.
+pub(crate) fn share_fs_path(state: &AppState, share: &Share, rel: Option<&str>) -> Option<PathBuf> {
+    let root = state.user_root(&share.uid_initiator);
+    let base = root.join(&share.item_source);
+    match rel {
+        None | Some("") => Some(base),
+        Some(r) => {
+            // Запрещаем выход за пределы шара.
+            let rel_path = Path::new(r);
+            if rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return None;
+            }
+            let p = base.join(rel_path);
+            if p.starts_with(&base) {
+                Some(p)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- OCS API
+
+fn ocs_json(data: serde_json::Value, headers: &HeaderMap, uri: &Uri) -> Response {
+    crate::ocs::ocs_response(data, headers, uri)
+}
+
+fn share_json(state: &AppState, s: &Share, host: &str) -> serde_json::Value {
+    let url = match s.share_type {
+        3 => format!("http://{host}/s/{}", s.token.clone().unwrap_or_default()),
+        _ => String::new(),
+    };
+    serde_json::json!({
+        "id": s.id.to_string(),
+        "share_type": s.share_type,
+        "uid_owner": s.uid_initiator,
+        "displayname_owner": s.uid_initiator,
+        "permissions": s.permissions,
+        "can_edit": s.permissions & 2 != 0,
+        "can_delete": s.permissions & 8 != 0,
+        "stime": s.stime,
+        "parent": null,
+        "expiration": null,
+        "token": s.token,
+        "uid_file_owner": s.uid_initiator,
+        "note": "",
+        "label": null,
+        "displayname_file_owner": s.uid_initiator,
+        "path": format!("/{}", s.item_source.replace('\\', "/")),
+        "item_type": s.item_type,
+        "item_source": s.id,
+        "file_source": s.id,
+        "file_parent": 0,
+        "file_target": s.file_target,
+        "share_with": null,
+        "share_with_displayname": null,
+        "share_with_link": "",
+        "mail_send": 0,
+        "hide_download": 0,
+        "url": url,
+    })
+}
+
+/// GET /shares — список шар пользователя.
+pub(crate) async fn shares_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
+        return crate::auth::unauthorized();
+    };
+    let host = host_of(&uri);
+    let q = uri.query().unwrap_or_default();
+    let path_filter = q
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("path="))
+        .map(url_decode);
+    let list: Vec<serde_json::Value> = shares_of(&state, &user)
+        .iter()
+        .filter(|s| match &path_filter {
+            Some(f) => format!("/{}", s.item_source.replace('\\', "/")).ends_with(f.as_str()),
+            None => true,
+        })
+        .map(|s| share_json(&state, s, &host))
+        .collect();
+    ocs_json(serde_json::json!(list), &headers, &uri)
+}
+
+/// POST /shares — создать шар.
+pub(crate) async fn shares_create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
+        return crate::auth::unauthorized();
+    };
+    let host = host_of(&uri);
+    let params = parse_form(&body, uri.query());
+    let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+
+    let Some(path) = get("path") else {
+        return ocs_json(
+            serde_json::json!({"message": "please specify a file or folder"}),
+            &headers,
+            &uri,
+        )
+        .with_status(StatusCode::BAD_REQUEST);
+    };
+    let share_type: i64 = get("shareType").and_then(|v| v.parse().ok()).unwrap_or(-1);
+    let permissions: i64 = get("permissions").and_then(|v| v.parse().ok()).unwrap_or(1);
+
+    let root = state.user_root(&user);
+    let rel = path.trim_start_matches('/');
+    let target = root.join(rel);
+    let md = match fs::metadata(&target) {
+        Ok(m) => m,
+        Err(_) => {
+            return ocs_json(
+                serde_json::json!({"message": "wrong path, file/folder does not exist"}),
+                &headers,
+                &uri,
+            )
+            .with_status(StatusCode::NOT_FOUND)
+        }
+    };
+    let item_type = if md.is_dir() { "folder" } else { "file" };
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    // Межпользовательские шары (shareType 0) пока только сохраняются;
+    // приём получателем — следующий этап.
+    if share_type == 0 {
+        let Some(share_with) = get("shareWith") else {
+            return ocs_json(
+                serde_json::json!({"message": "please specify a valid user"}),
+                &headers,
+                &uri,
+            )
+            .with_status(StatusCode::BAD_REQUEST);
+        };
+        if !state.users.contains_key(&share_with) {
+            return ocs_json(
+                serde_json::json!({"message": "user does not exist"}),
+                &headers,
+                &uri,
+            )
+            .with_status(StatusCode::NOT_FOUND);
+        }
+        let conn = state.db.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime)
+             VALUES (0, ?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+            rusqlite::params![
+                user,
+                item_type,
+                rel,
+                format!("/{name}"),
+                permissions,
+                now_secs()
+            ],
+        );
+        let id = conn.last_insert_rowid();
+        drop(conn);
+        let s = share_by_id(&state, id).unwrap();
+        crate::activity::log(&state, &user, "share_created", &name, Path::new(rel), 0);
+        return ocs_json(share_json(&state, &s, &host), &headers, &uri);
+    }
+
+    if share_type != 3 {
+        return ocs_json(
+            serde_json::json!({"message": "unknown share type"}),
+            &headers,
+            &uri,
+        )
+        .with_status(StatusCode::BAD_REQUEST);
+    }
+
+    // Публичная ссылка.
+    let token = format!("{:012x}", rand_token());
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime)
+         VALUES (3, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![user, item_type, rel, format!("/{name}"), permissions, token, now_secs()],
+    );
+    let id = conn.last_insert_rowid();
+    drop(conn);
+    let s = share_by_id(&state, id).unwrap();
+    crate::activity::log(&state, &user, "link_created", &name, Path::new(rel), 0);
+    ocs_json(share_json(&state, &s, &host), &headers, &uri)
+}
+
+/// DELETE /shares/{id} — удалить шар.
+pub(crate) async fn shares_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
+        return crate::auth::unauthorized();
+    };
+    let Ok(id) = id.parse::<i64>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match share_by_id(&state, id) {
+        Some(s) if s.uid_initiator == user => {
+            let conn = state.db.lock().unwrap();
+            let _ = conn.execute("DELETE FROM shares WHERE id = ?1", [id]);
+            drop(conn);
+            crate::activity::log(
+                &state,
+                &user,
+                "share_removed",
+                s.file_target.trim_start_matches('/'),
+                Path::new(&s.item_source),
+                0,
+            );
+            ocs_json(serde_json::json!({}), &headers, &uri)
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// GET /sharees — поиск получателей: все пользователи, подходящие под строку.
+pub(crate) async fn sharees(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let Some(me) = crate::auth::check_basic_auth(&headers, &state) else {
+        return crate::auth::unauthorized();
+    };
+    let q = uri.query().unwrap_or_default();
+    let search = q
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("search="))
+        .map(url_decode)
+        .unwrap_or_default()
+        .to_lowercase();
+    let users: Vec<serde_json::Value> = state
+        .users
+        .keys()
+        .filter(|u| u.as_str() != me && (search.is_empty() || u.to_lowercase().contains(&search)))
+        .map(|u| {
+            serde_json::json!({
+                "label": u, "subline": "", "icon": "icon-user",
+                "value": {"shareType": 0, "shareWith": u},
+                "shareWithDisplayNameUnique": u
+            })
+        })
+        .collect();
+    ocs_json(
+        serde_json::json!({
+            "exact": {"users": [], "groups": [], "remotes": [], "remote_groups": [],
+                      "emails": [], "circles": [], "rooms": []},
+            "users": users,
+            "groups": [], "remotes": [], "remote_groups": [], "emails": [],
+            "circles": [], "rooms": [], "lookup": []
+        }),
+        &headers,
+        &uri,
+    )
+}
+
+fn host_of(uri: &Uri) -> String {
+    uri.host()
+        .map(|h| match uri.port_u16() {
+            Some(p) => format!("{h}:{p}"),
+            None => h.to_string(),
+        })
+        .unwrap_or_else(|| "127.0.0.1:8080".into())
+}
+
+fn parse_form(body: &Bytes, query: Option<&str>) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let text = String::from_utf8_lossy(body);
+    for pair in text.split('&').chain(query.unwrap_or_default().split('&')) {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        out.push((url_decode(k), url_decode(v)));
+    }
+    out
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn rand_token() -> u64 {
+    // Достаточно уникально для ссылок: время + суб-миллисекунды.
+    let t = now_secs() as u64;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    t.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(ms)
+}
+
+trait WithStatus {
+    fn with_status(self, code: StatusCode) -> Response;
+}
+impl WithStatus for Response {
+    fn with_status(mut self, code: StatusCode) -> Response {
+        *self.status_mut() = code;
+        self
+    }
+}
+
+// ---------------------------------------------------------------- публичная страница
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn fmt_size(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.1} GB", n as f64 / (1 << 30) as f64)
+    } else if n >= 1 << 20 {
+        format!("{:.1} MB", n as f64 / (1 << 20) as f64)
+    } else if n >= 1 << 10 {
+        format!("{:.1} KB", n as f64 / (1 << 10) as f64)
+    } else {
+        format!("{n} B")
+    }
+}
+
+/// GET /s/{token} и /s/{token}/{*rest} — страница публичной шары.
+/// Навигация: /s/{token}?path=<rel>. Скачивание: /s/{token}/download?path=<rel>.
+pub(crate) async fn public_page(
+    State(state): State<AppState>,
+    AxumPath(rest): AxumPath<String>,
+    uri: Uri,
+) -> Response {
+    let mut parts = rest.splitn(2, '/');
+    let token = parts.next().unwrap_or_default().to_string();
+    let action = parts.next().unwrap_or_default().to_string();
+    let Some(share) = share_by_token(&state, &token) else {
+        return not_found_page("This share does not exist or is no longer available.");
+    };
+
+    let q = uri.query().unwrap_or_default();
+    let rel = q
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("path="))
+        .map(url_decode)
+        .unwrap_or_default();
+
+    match action.as_str() {
+        "download" => return public_download(&state, &share, &rel),
+        _ => {}
+    }
+
+    let Some(full) = share_fs_path(&state, &share, Some(&rel)) else {
+        return not_found_page("Invalid path.");
+    };
+    if !full.exists() {
+        return not_found_page("The shared file or folder no longer exists.");
+    }
+    // Файл по прямой ссылке (token указывает на файл) — сразу отдаём.
+    if share.item_type == "file" || full.is_file() {
+        return public_download(&state, &share, &rel);
+    }
+
+    // Список папки.
+    let mut items: Vec<(String, bool, u64)> = vec![];
+    if let Ok(rd) = fs::read_dir(&full) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let (is_dir, size) = match e.metadata() {
+                Ok(m) => (m.is_dir(), if m.is_dir() { 0 } else { m.len() }),
+                Err(_) => (false, 0),
+            };
+            items.push((name, is_dir, size));
+        }
+    }
+    items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+
+    let base = format!("/s/{token}");
+    // Хлебные крошки.
+    let mut crumbs = format!("<a class=\"crumb\" href=\"{base}/\">Home</a>");
+    let mut acc = String::new();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        acc.push('/');
+        acc.push_str(part);
+        crumbs.push_str(&format!(
+            " <span class=\"sep\">/</span> <a class=\"crumb\" href=\"{base}/?path={}\">{}</a>",
+            url_encode(&acc.trim_start_matches('/')),
+            esc(part)
+        ));
+    }
+
+    let mut rows = String::new();
+    for (name, is_dir, size) in &items {
+        let href = if *is_dir {
+            format!(
+                "{base}/?path={}",
+                url_encode(&if rel.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{rel}/{name}")
+                })
+            )
+        } else {
+            format!(
+                "{base}/download?path={}",
+                url_encode(&if rel.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{rel}/{name}")
+                })
+            )
+        };
+        let (icon, size_txt) = if *is_dir {
+            ("&#128193;", String::new())
+        } else {
+            ("&#128196;", format!("<td class=\"size\">{}</td>", fmt_size(*size)))
+        };
+        rows.push_str(&format!(
+            "<tr><td class=\"icon\">{icon}</td><td><a href=\"{href}\">{}</a></td>{size_txt}</tr>",
+            esc(name)
+        ));
+    }
+    if rows.is_empty() {
+        rows = "<tr><td colspan=\"3\" class=\"empty\">This folder is empty</td></tr>".into();
+    }
+
+    let zip_href = format!(
+        "{base}/download?path={}&zip=1",
+        url_encode(&rel)
+    );
+    let title = share
+        .file_target
+        .trim_start_matches('/')
+        .to_string();
+
+    (
+        [("Content-Type", "text/html; charset=utf-8")],
+        format!(
+            r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} — Rustcloud Share</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+         background: #f3f6f9; min-height: 100vh; color: #222; }}
+  .wrap {{ max-width: 860px; margin: 0 auto; padding: 32px 16px; }}
+  .card {{ background: #fff; border-radius: 14px; padding: 28px; box-shadow: 0 2px 10px rgba(0,0,0,.06); }}
+  h1 {{ font-size: 20px; margin-bottom: 6px; word-break: break-all; }}
+  .crumbs {{ margin: 10px 0 18px; font-size: 14px; }}
+  .crumb {{ color: #0e6199; text-decoration: none; }}
+  .crumb:hover {{ text-decoration: underline; }}
+  .sep {{ color: #9ab; }}
+  table {{ width: 100%; border-collapse: collapse; }}
+  td {{ padding: 10px 8px; border-bottom: 1px solid #eef2f6; font-size: 15px; }}
+  td.icon {{ width: 28px; }}
+  td.size {{ text-align: right; color: #789; white-space: nowrap; width: 80px; }}
+  a {{ color: #0e6199; text-decoration: none; word-break: break-all; }}
+  a:hover {{ text-decoration: underline; }}
+  .empty {{ text-align: center; color: #9ab; padding: 32px 0; }}
+  .btnrow {{ margin-top: 18px; }}
+  .btn {{ display: inline-block; padding: 10px 18px; background: #0e6199; color: #fff;
+          border-radius: 8px; font-weight: 600; text-decoration: none; font-size: 14px; }}
+  .btn:hover {{ background: #0b5280; }}
+  .foot {{ text-align: center; color: #9ab; font-size: 12px; margin-top: 18px; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>&#128279; {title}</h1>
+    <div class="crumbs">{crumbs}</div>
+    <table>{rows}</table>
+    <div class="btnrow"><a class="btn" href="{zip_href}">&#11015;&#65039; Download all as ZIP</a></div>
+    <div class="foot">Shared via Rustcloud</div>
+  </div>
+</div>
+</body>
+</html>"#
+        ),
+    )
+        .into_response()
+}
+
+fn not_found_page(msg: &str) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [("Content-Type", "text/html; charset=utf-8")],
+        format!(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Rustcloud</title><style>body{{font-family:sans-serif;background:#f3f6f9;
+display:flex;align-items:center;justify-content:center;min-height:100vh}}
+.card{{background:#fff;border-radius:14px;padding:36px;text-align:center;
+box-shadow:0 2px 10px rgba(0,0,0,.06)}}h1{{font-size:20px;margin-bottom:8px}}
+p{{color:#789}}</style></head><body><div class="card"><h1>&#128273; Link unavailable</h1>
+<p>{msg}</p></div></body></html>"#
+        ),
+    )
+        .into_response()
+}
+
+/// Скачивание: файл — как есть; папка — zip (store, без сжатия).
+fn public_download(state: &AppState, share: &Share, rel: &str) -> Response {
+    let Some(full) = share_fs_path(state, share, Some(rel)) else {
+        return not_found_page("Invalid path.");
+    };
+    if !full.exists() {
+        return not_found_page("File not found.");
+    }
+    if full.is_file() {
+        let name = full
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match fs::read(&full) {
+            Ok(bytes) => {
+                let mut resp = (StatusCode::OK, bytes).into_response();
+                resp.headers_mut().insert(
+                    "Content-Type",
+                    "application/octet-stream".parse().unwrap(),
+                );
+                resp.headers_mut().insert(
+                    "Content-Disposition",
+                    format!("attachment; filename*=UTF-8''{}", url_encode(&name))
+                        .parse()
+                        .unwrap(),
+                );
+                resp
+            }
+            Err(_) => not_found_page("File not readable."),
+        }
+    } else {
+        match zip_dir(&full) {
+            Ok(bytes) => {
+                let name = format!(
+                    "{}.zip",
+                    full.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "download".into())
+                );
+                {
+                    let mut resp = (StatusCode::OK, bytes).into_response();
+                    resp.headers_mut()
+                        .insert("Content-Type", "application/zip".parse().unwrap());
+                    resp.headers_mut().insert(
+                        "Content-Disposition",
+                        format!("attachment; filename*=UTF-8''{}", url_encode(&name))
+                            .parse()
+                            .unwrap(),
+                    );
+                    resp
+                }
+            }
+            Err(_) => not_found_page("Failed to build archive."),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- zip (store)
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (i, e) in table.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+        *e = c;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+fn zip_dir(root: &Path) -> std::io::Result<Vec<u8>> {
+    let mut out: Vec<u8> = vec![];
+    let mut central: Vec<u8> = vec![];
+    let mut count = 0u16;
+
+    fn walk(
+        dir: &Path,
+        prefix: &str,
+        out: &mut Vec<u8>,
+        central: &mut Vec<u8>,
+        count: &mut u16,
+    ) -> std::io::Result<()> {
+        for e in fs::read_dir(dir)?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let p = e.path();
+            let zname = format!("{prefix}{}", name);
+            let md = e.metadata()?;
+            if md.is_dir() {
+                walk(&p, &format!("{zname}/"), out, central, count)?;
+                continue;
+            }
+            let data = fs::read(&p)?;
+            let crc = crc32(&data);
+            let n = zname.as_bytes();
+            let offset = out.len() as u32;
+            // local file header
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes()); // version
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // store
+            out.extend_from_slice(&0u16.to_le_bytes()); // time
+            out.extend_from_slice(&0u16.to_le_bytes()); // date
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(n.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(n);
+            out.extend_from_slice(&data);
+            // central directory entry
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(n.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(n);
+            *count += 1;
+        }
+        Ok(())
+    }
+
+    walk(root, "", &mut out, &mut central, &mut count)?;
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- public WebDAV
+
+/// PROPFIND/GET public.php/webdav — Basic auth с токеном вместо логина.
+pub(crate) async fn public_webdav(
+    State(state): State<AppState>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let auth = headers
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+        .and_then(|v| base64_decode(v))
+        .unwrap_or_default();
+    let token = auth.split(':').next().unwrap_or_default().to_string();
+    let Some(share) = share_by_token(&state, &token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let path = uri.path().trim_start_matches("/public.php/webdav");
+    let path = path.trim_start_matches('/');
+    let decoded = url_decode(path);
+    // Шара на отдельный файл: любой путь внутри — это сам файл.
+    let rel = if share.item_type == "file" {
+        String::new()
+    } else {
+        if decoded.is_empty() || decoded == share.file_target.trim_start_matches('/') {
+            String::new()
+        } else {
+            decoded
+                .strip_prefix(&format!("{}/", share.file_target.trim_start_matches('/')))
+                .unwrap_or(&decoded)
+                .to_string()
+        }
+    };
+    let Some(full) = share_fs_path(&state, &share, Some(&rel)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match method.as_str() {
+        "GET" | "HEAD" => {
+            if !full.is_file() {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            match fs::read(&full) {
+                Ok(bytes) => (
+                    [("Content-Type", "application/octet-stream")],
+                    bytes,
+                )
+                    .into_response(),
+                Err(_) => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        "PROPFIND" => {
+            let mut body = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                 <d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/public.php/webdav/{}</d:href>\
+                 <d:propstat><d:prop><d:resourcetype>{}</d:resourcetype></d:prop>\
+                 <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                rel,
+                if full.is_dir() { "<d:collection/>" } else { "" }
+            );
+            if full.is_dir() {
+                if let Ok(rd) = fs::read_dir(&full) {
+                    for e in rd.flatten() {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if name.starts_with('.') {
+                            continue;
+                        }
+                        let is_dir = e.metadata().map(|m| m.is_dir()).unwrap_or(false);
+                        body.push_str(&format!(
+                            "<d:response><d:href>/public.php/webdav/{}/{}</d:href>\
+                             <d:propstat><d:prop><d:resourcetype>{}</d:resourcetype></d:prop>\
+                             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                            rel,
+                            name,
+                            if is_dir { "<d:collection/>" } else { "" }
+                        ));
+                    }
+                }
+            }
+            body.push_str("</d:multistatus>");
+            (StatusCode::MULTI_STATUS, [("Content-Type", "application/xml; charset=utf-8")], body).into_response()
+        }
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}

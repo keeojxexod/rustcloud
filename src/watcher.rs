@@ -13,6 +13,7 @@ use crate::index::*;
 pub(crate) async fn storage_watcher(state: AppState) {
     use notify::Watcher;
     db_init(&state);
+    crate::shares::db_init(&state);
     // Разовые миграции старых каталогов: .trashbin -> .rc-trashbin ->
     // .rustcloud/trashbin; .rc-versions -> .rustcloud/versions.
     crate::trash::migrate_old_trash(&state);
