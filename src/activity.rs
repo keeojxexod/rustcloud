@@ -1,0 +1,164 @@
+//! Лента активности (аналог apps/activity): события над файлами пишутся в
+//! таблицу activity и отдаются через OCS Activity API v2
+//! (/ocs/v2.php/apps/activity/api/v2/activity/{filter}).
+use std::path::Path;
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, HeaderValue, Uri};
+use axum::response::Response;
+
+use crate::index::path_str;
+use crate::ocs::ocs_response;
+use crate::state::AppState;
+
+/// Записать событие. object_path — путь в ФС; object_id — fileid.
+pub(crate) fn log(
+    state: &AppState,
+    user: &str,
+    r#type: &str,
+    subject: &str,
+    object_path: &Path,
+    object_id: u64,
+) {
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "INSERT INTO activity(user, type, subject, object_name, object_path, object_id, ts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            user,
+            r#type,
+            subject,
+            object_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path_str(object_path),
+            object_id as i64,
+            chrono_now_secs(),
+        ],
+    );
+    // Не даём ленте расти бесконечно: оставляем последние 5000 событий на пользователя.
+    let _ = conn.execute(
+        "DELETE FROM activity WHERE user = ?1 AND id NOT IN
+         (SELECT id FROM activity WHERE user = ?1 ORDER BY id DESC LIMIT 5000)",
+        [user],
+    );
+}
+
+fn chrono_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// RFC3339 UTC из unix-секунд: "2026-12-17T06:00:00+00:00".
+fn rfc3339(secs: i64) -> String {
+    // Простой конвертер (дни с эпохи -> дата, алгоритм Говарда Хиннанта).
+    let days = secs.div_euclid(86400);
+    let sod = secs.rem_euclid(86400);
+    let (h, m, s) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mth = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mth <= 2 { y + 1 } else { y };
+    format!("{y:04}-{mth:02}-{d:02}T{h:02}:{m:02}:{s:02}+00:00")
+}
+
+/// GET /activity/api/v2/activity/{filter}?since=&limit=&object_id=&object_type=
+/// Возвращает JSON-массив событий, в заголовке X-Activity-Last-Given — id
+/// самого старого отданного события (клиент передаёт его как next since).
+pub(crate) async fn handler(
+    State(state): State<AppState>,
+    AxumPath(rest): AxumPath<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
+        return crate::auth::unauthorized();
+    };
+    // filter: all/by/self/files/... — события у нас только файловые, не различаем.
+    let _filter = rest.split('/').next().unwrap_or("all");
+    let since: i64 = q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let limit: i64 = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
+    let object_filter = q.get("object_id").and_then(|v| v.parse::<i64>().ok());
+
+    let conn = state.db.lock().unwrap();
+    let mut sql = String::from(
+        "SELECT id, type, subject, object_name, object_path, object_id, ts
+         FROM activity WHERE user = ?1",
+    );
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(user.clone())];
+    if since > 0 {
+        // since = id последнего отданного ранее события; отдаём более старые.
+        sql.push_str(" AND id < ?2");
+        params.push(Box::new(since));
+    }
+    if let Some(oid) = object_filter {
+        sql.push_str(&format!(" AND object_id = ?{}", params.len() + 1));
+        params.push(Box::new(oid));
+    }
+    sql.push_str(&format!(
+        " ORDER BY id DESC LIMIT ?{}",
+        params.len() + 1
+    ));
+    params.push(Box::new(limit));
+
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(s) => s,
+        Err(_) => return ocs_response(serde_json::json!([]), &headers, &uri),
+    };
+    let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+    let rows: Vec<(i64, String, String, String, String, i64, i64)> = stmt
+        .query_map(refs.as_slice(), |r| {
+            Ok((
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
+            ))
+        })
+        .ok()
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>().ok())
+        .unwrap_or_default();
+
+    let last_given = rows.last().map(|r| r.0).unwrap_or(0);
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(id, r#type, subject, name, path, oid, ts)| {
+            // object_path — внутренний ФС-путь; клиенту отдаём относительный "/...".
+            let rel = path
+                .split_once("\\data\\")
+                .map(|(_, s)| s)
+                .map(|s| s.split_once('\\').map(|(_, rest)| rest).unwrap_or(s))
+                .unwrap_or(path.as_str());
+            serde_json::json!({
+                "activity_id": id,
+                "type": r#type,
+                "user": user,
+                "subject": subject,
+                "subject_rich": [subject, []],
+                "message": "",
+                "object_name": name,
+                "object_type": "files",
+                "objects": [{"id": oid, "type": "file", "name": name, "path": format!("/{rel}")}],
+                "link": "",
+                "icon": format!("/apps/files/img/{}", match r#type.as_str() {
+                    "file_created" => "add-color.svg",
+                    "file_deleted" => "delete-color.svg",
+                    _ => "change.svg",
+                }),
+                "datetime": rfc3339(*ts),
+            })
+        })
+        .collect();
+
+    let mut resp = ocs_response(serde_json::json!(items), &headers, &uri);
+    resp.headers_mut()
+        .insert("X-Activity-Last-Given", last_given.to_string().parse().unwrap());
+    resp
+}

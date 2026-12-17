@@ -363,6 +363,10 @@ pub(crate) async fn dav_handler(
         // If-Match: проверка конфликта ДО записи — клиент шлёт etag существующего
         // файла (propagateupload.cpp:823). Несовпадение -> 412.
         let existed_before = target.exists();
+        if existed_before {
+            // Перезапись: сохраняем прежнее содержимое как версию.
+            crate::versions::save(&state, &user, &target);
+        }
         if let Some(v) = headers.get("If-Match").and_then(|v| v.to_str().ok()) {
             match fs::metadata(&target) {
                 Ok(_) if etag_of(&target) == v => {}
@@ -399,6 +403,13 @@ pub(crate) async fn dav_handler(
                 if mtime_accepted {
                     h.insert("X-OC-MTime", HeaderValue::from_static("accepted"));
                 }
+                // Активность: создание/изменение файла.
+                crate::activity::log(
+                    &state, &user,
+                    if md_existed { "file_changed" } else { "file_created" },
+                    if md_existed { "You changed file" } else { "You created file" },
+                    &target, file_id_of(&state, &target),
+                );
                 resp
             }
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -451,6 +462,7 @@ pub(crate) async fn dav_handler(
         if m == "MOVE" {
             // При Overwrite: T (по умолчанию) существующая цель затирается.
             if dest.exists() {
+                crate::versions::save(&state, &dest_user, &dest);
                 let _ = remove_recursive(&dest);
             }
             if let Some(parent) = dest.parent() {
@@ -460,6 +472,12 @@ pub(crate) async fn dav_handler(
                 Ok(_) => {
                     favorite_move(&state, &target, &dest);
                     fileid_move(&state, &target, &dest);
+                    crate::versions::move_versions(&state, &dest_user, &target, &dest);
+                    crate::activity::log(&state, &dest_user, "file_renamed",
+                        &format!("You renamed {} to {}",
+                            target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                            dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                        &dest, file_id_of(&state, &dest));
                     StatusCode::CREATED.into_response()
                 }
                 // rename через диски/симлинки может падать — fallback copy+delete.
@@ -468,6 +486,12 @@ pub(crate) async fn dav_handler(
                         let _ = remove_recursive(&target);
                         favorite_move(&state, &target, &dest);
                         fileid_move(&state, &target, &dest);
+                        crate::versions::move_versions(&state, &dest_user, &target, &dest);
+                        crate::activity::log(&state, &dest_user, "file_renamed",
+                            &format!("You renamed {} to {}",
+                                target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                                dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                            &dest, file_id_of(&state, &dest));
                         StatusCode::CREATED.into_response()
                     }
                     Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -475,7 +499,10 @@ pub(crate) async fn dav_handler(
             }
         } else {
             match fs_extra_copy(&target, &dest) {
-                Ok(_) => StatusCode::CREATED.into_response(),
+                Ok(_) => {
+                    crate::activity::log(&state, &dest_user, "file_created", "You copied file", &dest, file_id_of(&state, &dest));
+                    StatusCode::CREATED.into_response()
+                }
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             }
         }
@@ -492,6 +519,10 @@ pub(crate) async fn dav_handler(
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             }
         } else {
+            // Удаляемый файл тоже сохраняем как версию (как в NC) и пишем событие.
+            crate::versions::save(&state, &user, &target);
+            let fid = file_id_of(&state, &target);
+            crate::activity::log(&state, &user, "file_deleted", "You deleted file", &target, fid);
             match crate::trash::move_to_trash(&state, &user, &target) {
                 Ok(_) => StatusCode::NO_CONTENT.into_response(),
                 Err(_) => match remove_recursive(&target) {

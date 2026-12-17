@@ -254,6 +254,10 @@ pub(crate) async fn handler(
             if !tpath.exists() {
                 return StatusCode::NOT_FOUND.into_response();
             }
+            // При окончательном стирании сносим и версии файла (по original-location).
+            if let Some((orig, _, _)) = trash_row(&state, &tpath) {
+                crate::versions::purge(&state, &user, Path::new(&orig));
+            }
             match remove_recursive(&tpath) {
                 Ok(_) => {
                     trash_row_remove(&state, &tpath);
@@ -302,6 +306,8 @@ pub(crate) async fn handler(
                 Ok(_) => {
                     trash_row_remove(&state, &tpath);
                     crate::index::update_file(&state, &dest);
+                    crate::activity::log(&state, &user, "file_restored", "You restored file",
+                        &dest, crate::util::file_id_of(&state, &dest));
                     StatusCode::CREATED.into_response()
                 }
                 Err(_) => match fs_extra_copy(&tpath, &dest) {
@@ -309,6 +315,8 @@ pub(crate) async fn handler(
                         let _ = remove_recursive(&tpath);
                         trash_row_remove(&state, &tpath);
                         crate::index::update_file(&state, &dest);
+                        crate::activity::log(&state, &user, "file_restored", "You restored file",
+                            &dest, crate::util::file_id_of(&state, &dest));
                         StatusCode::CREATED.into_response()
                     }
                     Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

@@ -16,6 +16,7 @@
 //! - `web`     — прочее (status.php, heartbeat, аватар, логирование).
 
 mod auth;
+mod activity;
 mod config;
 mod dav;
 mod index;
@@ -29,6 +30,7 @@ mod state;
 mod trash;
 mod users;
 mod util;
+mod versions;
 mod watcher;
 mod web;
 
@@ -310,6 +312,15 @@ async fn main() {
         .route("/remote.php/dav/trashbin", any(trash::handler))
         .route("/remote.php/dav/trashbin/", any(trash::handler))
         .route("/remote.php/dav/trashbin/{*rest}", any(trash::handler))
+        // Версии файлов (files_versions-совместимый DAV-эндпоинт).
+        .route("/remote.php/dav/versions", any(versions::handler))
+        .route("/remote.php/dav/versions/", any(versions::handler))
+        .route("/remote.php/dav/versions/{*rest}", any(versions::handler))
+        // Лента активности (OCS Activity API v2).
+        .route("/ocs/v1.php/apps/activity/api/v2/activity/{*rest}", any(activity::handler))
+        .route("/ocs/v2.php/apps/activity/api/v2/activity/{*rest}", any(activity::handler))
+        .route("/ocs/v1.php/apps/activity/api/v2/activity", any(activity::handler))
+        .route("/ocs/v2.php/apps/activity/api/v2/activity", any(activity::handler))
         // Корневые /api/* алиасы Memories (клиенты с кэшем baseUrl=<сервер>).
         .route("/api/{*rest}", any(memories::root_router))
         // Memories API (Android-клиенты Memories): describe без авторизации.

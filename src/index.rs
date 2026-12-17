@@ -60,7 +60,17 @@ pub(crate) fn db_init(state: &AppState) {
              deleted_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS fileids(
              path TEXT PRIMARY KEY,
-             fid  INTEGER NOT NULL);",
+             fid  INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS activity(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             user        TEXT NOT NULL,
+             type        TEXT NOT NULL,
+             subject     TEXT NOT NULL,
+             object_name TEXT NOT NULL,
+             object_path TEXT NOT NULL,
+             object_id   INTEGER NOT NULL,
+             ts          INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS activity_user ON activity(user, id DESC);",
     )
     .expect("index: схема");
     // Полный обход — только при старте (stat на каждый файл); по всем корням пользователей.

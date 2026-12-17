@@ -89,7 +89,8 @@ pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
             // Notes API: клиент выбирает максимальную поддерживаемую версию.
             "notes": {"api_version": ["1.3", "1.4"]},
             // undelete=true — files_trashbin включён, клиент показывает «Удалённые файлы».
-            "files": {"bigfilechunking": false, "versioning": false,
+            // versioning=true — files_versions включён (клиент показывает версии).
+            "files": {"bigfilechunking": false, "versioning": true,
                       "undelete": true, "favorites": true},
             "activity": {"apiv2": ["filters", "filters-api", "previews", "rich-strings"]},
             "files_sharing": {

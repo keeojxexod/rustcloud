@@ -1,0 +1,358 @@
+//! Версии файлов (аналог files_versions): при перезаписи/удалении файла его
+//! предыдущее содержимое сохраняется в скрытую папку <root>/.rc-versions/
+//! с зеркальной структурой путей и суффиксом .v<timestamp> (как в NC:
+//! files_versions/<rel>.v<mtime>). Доступ через DAV:
+//!   PROPFIND /remote.php/dav/versions/<user>/versions/<fileid>/  — список
+//!   GET/HEAD /remote.php/dav/versions/<user>/versions/<fileid>/<ts>
+//!   DELETE   /remote.php/dav/versions/<user>/versions/<fileid>/<ts>
+//!   MOVE     .../versions/<fileid>/<ts> -> .../restore/target   — восстановить
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+
+use crate::index::path_str;
+use crate::state::AppState;
+use crate::util::*;
+
+pub(crate) const VERSIONS_DIR: &str = ".rc-versions";
+/// Максимум версий на файл (старые вытесняются).
+const MAX_VERSIONS: usize = 20;
+
+fn versions_root(state: &AppState, user: &str) -> PathBuf {
+    state.user_root(user).join(VERSIONS_DIR)
+}
+
+/// Путь файла версий для данного файла: <root>/.rc-versions/<rel>.v<ts>.
+fn version_file(state: &AppState, user: &str, current: &Path, ts: u64) -> PathBuf {
+    let root = state.user_root(user);
+    let rel = current.strip_prefix(&root).unwrap_or(current);
+    versions_root(state, user).join(format!("{}.v{}", rel.display(), ts))
+}
+
+fn rel_of_version(state: &AppState, user: &str, vpath: &Path) -> Option<String> {
+    let s = path_str(vpath);
+    let base = path_str(&versions_root(state, user));
+    let rest = s.strip_prefix(&base)?.trim_start_matches('\\').trim_start_matches('/');
+    let dot = rest.rfind(".v")?;
+    if rest[dot + 2..].chars().all(|c| c.is_ascii_digit()) {
+        Some(rest[..dot].to_string())
+    } else {
+        None
+    }
+}
+
+/// Сохранить текущее содержимое файла как версию (перед перезаписью/удалением).
+pub(crate) fn save(state: &AppState, user: &str, current: &Path) {
+    let Ok(md) = fs::metadata(current) else { return };
+    if md.is_dir() {
+        return;
+    }
+    let ts = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if ts == 0 {
+        return;
+    }
+    let dst = version_file(state, user, current, ts);
+    if dst.exists() {
+        return; // версия с этим mtime уже есть
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::copy(current, &dst).is_ok() {
+        prune(state, user, current);
+    }
+}
+
+/// Оставить только MAX_VERSIONS последних версий файла.
+fn prune(state: &AppState, user: &str, current: &Path) {
+    let mut vers: Vec<(u64, PathBuf)> = list_versions(state, user, current)
+        .into_iter()
+        .map(|(ts, _size, p)| (ts, p))
+        .collect();
+    if vers.len() <= MAX_VERSIONS {
+        return;
+    }
+    vers.sort_by_key(|(ts, _)| *ts);
+    let extra = vers.len() - MAX_VERSIONS;
+    for (_, p) in vers.into_iter().take(extra) {
+        let _ = fs::remove_file(p);
+    }
+}
+
+/// Список (ts, size, path) версий файла, по возрастанию ts.
+fn list_versions(state: &AppState, user: &str, current: &Path) -> Vec<(u64, u64, PathBuf)> {
+    let root = state.user_root(user);
+    let rel = match current.strip_prefix(&root) {
+        Ok(r) => r,
+        Err(_) => return vec![],
+    };
+    let dir = versions_root(state, user).join(rel.parent().unwrap_or(Path::new("")));
+    let prefix = format!("{}.v", rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(ts) = name.strip_prefix(&prefix) {
+                if !ts.is_empty() && ts.chars().all(|c| c.is_ascii_digit()) {
+                    if let Ok(md) = e.metadata() {
+                        if md.is_file() {
+                            out.push((ts.parse::<u64>().unwrap_or(0), md.len(), e.path()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by_key(|(ts, _, _)| *ts);
+    out
+}
+
+/// При MOVE/переименовании переносим версии файла или поддерева папки.
+pub(crate) fn move_versions(state: &AppState, user: &str, from: &Path, to: &Path) {
+    let root = state.user_root(user);
+    let (rel_from, rel_to) = match (from.strip_prefix(&root), to.strip_prefix(&root)) {
+        (Ok(a), Ok(b)) => (path_str(a), path_str(b)),
+        _ => return,
+    };
+    let vroot = versions_root(state, user);
+    fn scan_matching(state: &AppState, user: &str, sub: &Path, rel_from: &str) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(rd) = fs::read_dir(sub) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    out.extend(scan_matching(state, user, &p, rel_from));
+                } else if rel_of_version(state, user, &p)
+                    .map(|r| r.starts_with(rel_from) && (r.len() == rel_from.len() || r[rel_from.len()..].starts_with('\\') || r[rel_from.len()..].starts_with('/')))
+                    .unwrap_or(false)
+                {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+    for vp in scan_matching(state, user, &vroot, &rel_from) {
+        if let Some(rel) = rel_of_version(state, user, &vp) {
+            let new_rel = rel.replacen(&rel_from, &rel_to, 1);
+            let dst = vroot.join(&new_rel);
+            if let Some(parent) = dst.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::rename(&vp, &dst);
+        }
+    }
+}
+
+/// Удалить все версии файла (при окончательном стирании из корзины).
+pub(crate) fn purge(state: &AppState, user: &str, current: &Path) {
+    for (_, _, p) in list_versions(state, user, current) {
+        let _ = fs::remove_file(p);
+    }
+}
+
+fn path_by_fileid(state: &AppState, fid: u64) -> Option<PathBuf> {
+    let conn = state.db.lock().unwrap();
+    conn.query_row(
+        "SELECT path FROM fileids WHERE fid = ?1",
+        [fid as i64],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .map(PathBuf::from)
+}
+
+fn multistatus(responses: String) -> Response {
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">{responses}</d:multistatus>"
+    );
+    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
+    resp.headers_mut()
+        .insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+    resp
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn href_escape(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn entry_xml(href: &str, ts: u64, size: u64, mime: &str, etag: &str) -> String {
+    let lm = httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(ts));
+    format!(
+        "<d:response><d:href>{}</d:href><d:propstat><d:prop>\
+         <d:getlastmodified>{lm}</d:getlastmodified><d:resourcetype/>\
+         <d:getcontentlength>{size}</d:getcontentlength>\
+         <d:getcontenttype>{}</d:getcontenttype>\
+         <d:getetag>\"{}\"</d:getetag></d:prop>\
+         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+        xml_escape(&href_escape(href)),
+        xml_escape(mime),
+        xml_escape(etag),
+    )
+}
+
+/// Хендлер /remote.php/dav/versions/{*rest}.
+pub(crate) async fn handler(
+    State(state): State<AppState>,
+    method: Method,
+    AxumPath(rest): AxumPath<String>,
+    headers: HeaderMap,
+    _body: Bytes,
+) -> Response {
+    let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
+        return crate::auth::unauthorized();
+    };
+    let parts: Vec<String> = rest.split('/').filter(|s| !s.is_empty()).map(url_decode).collect();
+    let segs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+    let m = method.as_str();
+    let uroot = state.user_root(&user);
+
+    // Формы: [user, "versions", fid] | [user, "versions", fid, ts]
+    //        | [user, "restore", ...] (цель MOVE — отвечаем 200).
+    match (m, segs.as_slice()) {
+        (_, [u, "restore", ..]) if *u == user => match m {
+            "MOVE" => StatusCode::NO_CONTENT.into_response(),
+            _ => StatusCode::OK.into_response(),
+        },
+        ("PROPFIND", [u, "versions", fid]) if *u == user => {
+            let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let Some(_rel_ok) = path.strip_prefix(&uroot).ok() else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let mut responses = format!(
+                "<d:response><d:href>/remote.php/dav/versions/{user}/versions/{fid}/</d:href>\
+                 <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
+                 </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            );
+            let depth = headers.get("Depth").and_then(|v| v.to_str().ok()).unwrap_or("0");
+            if depth != "0" {
+                // Текущая версия (как у NC: revisionId = текущий mtime).
+                if let Ok(md) = fs::metadata(&path) {
+                    let ts = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let mime = guess_mime(&fname);
+                    responses.push_str(&entry_xml(
+                        &format!("/remote.php/dav/versions/{user}/versions/{fid}/{ts}"),
+                        ts,
+                        md.len(),
+                        mime,
+                        &etag_of(&path),
+                    ));
+                }
+                for (ts, size, _p) in list_versions(&state, &user, &path) {
+                    let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let mime = guess_mime(&fname);
+                    responses.push_str(&entry_xml(
+                        &format!("/remote.php/dav/versions/{user}/versions/{fid}/{ts}"),
+                        ts,
+                        size,
+                        mime,
+                        &format!("{ts:x}"),
+                    ));
+                }
+            }
+            multistatus(responses)
+        }
+        ("GET" | "HEAD", [u, "versions", fid, ts]) if *u == user => {
+            let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            // Текущая версия: ts совпадает с текущим mtime -> отдаём сам файл.
+            let cur_ts = fs::metadata(&path)
+                .ok()
+                .and_then(|md| md.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let vpath = if ts.parse::<u64>().unwrap_or(0) == cur_ts {
+                path.clone()
+            } else {
+                version_file(&state, &user, &path, ts.parse().unwrap_or(0))
+            };
+            match fs::read(&vpath) {
+                Ok(bytes) => {
+                    let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let mime = guess_mime(&fname);
+                    let mut resp = (StatusCode::OK, bytes).into_response();
+                    resp.headers_mut().insert("Content-Type", mime.parse().unwrap());
+                    resp
+                }
+                Err(_) => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        ("DELETE", [u, "versions", fid, ts]) if *u == user => {
+            let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let vpath = version_file(&state, &user, &path, ts.parse().unwrap_or(0));
+            if vpath.exists() {
+                let _ = fs::remove_file(&vpath);
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }
+        ("MOVE", [u, "versions", fid, ts]) if *u == user => {
+            // Восстановление: Destination = /remote.php/dav/versions/<user>/restore/target.
+            let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            if !path.is_file() {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let vpath = version_file(&state, &user, &path, ts.parse().unwrap_or(0));
+            if !vpath.exists() {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            // Перед восстановлением текущее содержимое тоже сохраняем как версию.
+            save(&state, &user, &path);
+            match fs::copy(&vpath, &path) {
+                Ok(_) => {
+                    crate::index::update_file(&state, &path);
+                    crate::activity::log(
+                        &state, &user, "file_restored_version",
+                        &format!("You restored {} to an earlier version",
+                                 path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                        &path, file_id_of(&state, &path),
+                    );
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+        ("PROPFIND", [u]) if *u == user => multistatus(format!(
+            "<d:response><d:href>/remote.php/dav/versions/{user}/</d:href>\
+             <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
+             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        )),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
