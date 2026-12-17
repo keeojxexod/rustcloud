@@ -258,7 +258,8 @@ pub(crate) fn adjust_dirs(
     count_delta: i64,
     mtime: i64,
 ) {
-    if size_delta == 0 && count_delta == 0 {
+    // mtime > 0 — только продление etag-цепочки предков (MKCOL/MOVE), без size/count.
+    if size_delta == 0 && count_delta == 0 && mtime == 0 {
         return;
     }
     let mut d = file.parent().map(Path::to_path_buf);
@@ -472,5 +473,25 @@ pub(crate) fn fileid_move(state: &AppState, from: &Path, to: &Path) {
         "UPDATE OR REPLACE fileids SET path = ?2 || substr(path, length(?1) + 1)
          WHERE path LIKE ?3 ESCAPE '\\'",
         rusqlite::params![fs, ts, pattern],
+    );
+}
+
+/// При MOVE/переименовании папки переносим её строки в кэше dirs (поддерево).
+pub(crate) fn dirs_move(state: &AppState, from: &Path, to: &Path) {
+    let fs_ = path_str(from);
+    let ts_ = path_str(to);
+    let pattern = format!(
+        "{}\\\\%",
+        fs_.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+    );
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "UPDATE OR REPLACE dirs SET path = ?2 WHERE path = ?1",
+        rusqlite::params![fs_, ts_],
+    );
+    let _ = conn.execute(
+        "UPDATE OR REPLACE dirs SET path = ?2 || substr(path, length(?1) + 1)
+         WHERE path LIKE ?3 ESCAPE '\\'",
+        rusqlite::params![fs_, ts_, pattern],
     );
 }

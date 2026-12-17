@@ -195,6 +195,17 @@ pub(crate) fn xml_error_multistatus(href: &str) -> Response {
 
 // ---------------------------------------------------------------- WebDAV-хендлер
 
+/// Продлить etag-цепочку предков (maxmtime в dirs, мс) — чтобы клиенты с
+/// depth-0-опросом увидели изменение (создание/удаление/переименование папки).
+fn bump_dir_tree(state: &AppState, path: &Path) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let conn = state.db.lock().unwrap();
+    crate::index::adjust_dirs(&conn, &state.root_of(path), path, 0, 0, now);
+}
+
 pub(crate) async fn dav_handler(
     State(state): State<AppState>,
     method: Method,
@@ -430,6 +441,15 @@ pub(crate) async fn dav_handler(
                         "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, 0, 0, 0)",
                         [crate::index::path_str(&target)],
                     );
+                    // Важно: продлеваем etag-цепочку предков (maxmtime), иначе
+                    // клиенты с depth-0-опросом не увидят новую папку и выкинут
+                    // её из списка («создал папку — пропала»).
+                    // dirs.maxmtime хранится в миллисекундах (см. dir_stats).
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    crate::index::adjust_dirs(&conn, &state.root_of(&target), &target, 0, 0, now);
                 }
                 StatusCode::CREATED.into_response()
             }
@@ -472,7 +492,9 @@ pub(crate) async fn dav_handler(
                 Ok(_) => {
                     favorite_move(&state, &target, &dest);
                     fileid_move(&state, &target, &dest);
+                    crate::index::dirs_move(&state, &target, &dest);
                     crate::versions::move_versions(&state, &dest_user, &target, &dest);
+                    bump_dir_tree(&state, &dest);
                     crate::activity::log(&state, &dest_user, "file_renamed",
                         &format!("You renamed {} to {}",
                             target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -486,7 +508,9 @@ pub(crate) async fn dav_handler(
                         let _ = remove_recursive(&target);
                         favorite_move(&state, &target, &dest);
                         fileid_move(&state, &target, &dest);
+                        crate::index::dirs_move(&state, &target, &dest);
                         crate::versions::move_versions(&state, &dest_user, &target, &dest);
+                        bump_dir_tree(&state, &dest);
                         crate::activity::log(&state, &dest_user, "file_renamed",
                             &format!("You renamed {} to {}",
                                 target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -524,7 +548,10 @@ pub(crate) async fn dav_handler(
             let fid = file_id_of(&state, &target);
             crate::activity::log(&state, &user, "file_deleted", "You deleted file", &target, fid);
             match crate::trash::move_to_trash(&state, &user, &target) {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                Ok(_) => {
+                    bump_dir_tree(&state, &target);
+                    StatusCode::NO_CONTENT.into_response()
+                }
                 Err(_) => match remove_recursive(&target) {
                     Ok(_) => StatusCode::NO_CONTENT.into_response(),
                     Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
