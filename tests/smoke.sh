@@ -131,6 +131,90 @@ curl -s -u $AUTH -X PROPFIND $DAV/ -H "Depth: 1" --data \
   | python -c "import sys,xml.dom.minidom; xml.dom.minidom.parseString(sys.stdin.buffer.read())" 2>/dev/null
 check "propfind xml well-formed" 0 $?
 
+
+# ================= Регрессии (ошибки, которые уже ломали клиентов) =================
+
+dir_etag() { curl -s -u $AUTH -X PROPFIND -H 'Depth: 0' "$1" | grep -o '<d:getetag>[^<]*' | head -1; }
+REG=$DAV/regress-etag
+curl -s -o /dev/null -u $AUTH -X DELETE $REG
+curl -s -o /dev/null -u $AUTH -X MKCOL $REG
+curl -s -o /dev/null -u $AUTH -X MKCOL $REG/sub
+RE1=$(dir_etag $REG/sub)
+printf 'v1\n' | curl -s -o /dev/null -u $AUTH -T - $REG/sub/f.txt
+RE2=$(dir_etag $REG/sub)
+printf 'v2\n' | curl -s -o /dev/null -u $AUTH -T - $REG/sub/f.txt
+RE3=$(dir_etag $REG/sub)
+RP1=$(dir_etag $REG)
+printf 'v3\n' | curl -s -o /dev/null -u $AUTH -T - $REG/sub/f.txt
+RP2=$(dir_etag $REG)
+check "regress: dir etag changes on file create" changed "$([ "$RE1" != "$RE2" ] && echo changed || echo same)"
+check "regress: dir etag changes on file overwrite" changed "$([ "$RE2" != "$RE3" ] && echo changed || echo same)"
+check "regress: parent etag follows child write" changed "$([ "$RP1" != "$RP2" ] && echo changed || echo same)"
+RB1=$(dir_etag $REG)
+curl -s -o /dev/null -u $AUTH -X MKCOL $REG/newdir
+RB2=$(dir_etag $REG)
+check "regress: parent etag changes on MKCOL" changed "$([ "$RB1" != "$RB2" ] && echo changed || echo same)"
+check "regress: new folder visible in listing" 1 "$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 1' $REG | grep -c 'newdir/')"
+curl -s -o /dev/null -u $AUTH -X MKCOL $REG/mvdir
+printf 'mv\n' | curl -s -o /dev/null -u $AUTH -T - $REG/mvdir/f.txt
+RB3=$(dir_etag $REG)
+curl -s -o /dev/null -u $AUTH -X MOVE -H "Destination: $REG/mvdir2" $REG/mvdir
+RB4=$(dir_etag $REG)
+check "regress: parent etag changes on dir MOVE" changed "$([ "$RB3" != "$RB4" ] && echo changed || echo same)"
+check "regress: moved dir listable with contents" 1 "$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 1' $REG/mvdir2 | grep -c 'f.txt')"
+RB5=$(dir_etag $REG)
+curl -s -o /dev/null -u $AUTH -X DELETE $REG/mvdir2
+RB6=$(dir_etag $REG)
+check "regress: parent etag changes on dir DELETE" changed "$([ "$RB5" != "$RB6" ] && echo changed || echo same)"
+check "regress: deleted dir gone from listing" 0 "$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 1' $REG | grep -c 'mvdir2/')"
+
+printf 'trash me\n' | curl -s -o /dev/null -u $AUTH -T - $REG/t.txt
+curl -s -o /dev/null -u $AUTH -X DELETE $REG/t.txt
+check "regress: trashed file hidden from listing" 0 "$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 1' $REG | grep -c 't.txt')"
+TE="/remote.php/$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/trashbin/demo/trash/" | grep -o 'dav/trashbin/demo/trash/t.txt.d[0-9-]*' | head -1)"
+check "regress: trash entry listed" yes "$([ -n "$TE" ] && echo yes || echo no)"
+check "regress: trash restore" 201 "$(code -u $AUTH -X MOVE -H "Destination: $REG/t.txt" "$BASE$TE")"
+check "regress: restored content" "trash me" "$(curl -s -u $AUTH $REG/t.txt)"
+curl -s -o /dev/null -u $AUTH -X DELETE $REG/t.txt
+TE="/remote.php/$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/trashbin/demo/trash/" | grep -o 'dav/trashbin/demo/trash/t.txt.d[0-9-]*' | head -1)"
+check "regress: trash purge" 204 "$(code -u $AUTH -X DELETE "$BASE$TE")"
+
+printf 'ver1\n' | curl -s -o /dev/null -u $AUTH -T - $REG/v.txt
+sleep 2
+printf 'ver2\n' | curl -s -o /dev/null -u $AUTH -T - $REG/v.txt
+sleep 2
+printf 'ver3\n' | curl -s -o /dev/null -u $AUTH -T - $REG/v.txt
+FID=$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 0' $REG/v.txt | grep -o '<oc:fileid>[0-9]*' | grep -o '[0-9]*')
+check "regress: version fileid present" yes "$([ -n "$FID" ] && echo yes || echo no)"
+VLIST=$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/versions/demo/versions/$FID/")
+check "regress: versions listed >= 2" yes "$([ "$(echo "$VLIST" | grep -o "versions/$FID/[0-9]*" | sort -u | wc -l)" -ge 2 ] && echo yes || echo no)"
+VT="/remote.php/$(echo "$VLIST" | grep -o "dav/versions/demo/versions/$FID/[0-9][0-9]*" | sort -u | head -1)"
+check "regress: version content readable" ver1 "$(curl -s -u $AUTH "$BASE$VT" | tr -d '\n')"
+check "regress: version restore" 204 "$(code -u $AUTH -X MOVE -H "Destination: $BASE/remote.php/dav/versions/demo/restore/target" "$BASE$VT")"
+check "regress: restored file content" ver1 "$(curl -s -u $AUTH $REG/v.txt | tr -d '\n')"
+
+sleep 1
+ACT=$(curl -s -u $AUTH "$BASE/ocs/v2.php/apps/activity/api/v2/activity/all?format=json&limit=30")
+check "regress: activity has file_created" yes "$(echo "$ACT" | grep -q file_created && echo yes || echo no)"
+check "regress: activity has file_changed" yes "$(echo "$ACT" | grep -q file_changed && echo yes || echo no)"
+check "regress: activity has file_deleted" yes "$(echo "$ACT" | grep -q file_deleted && echo yes || echo no)"
+ACTF=$(curl -s -u $AUTH "$BASE/ocs/v2.php/apps/activity/api/v2/activity/all?format=json&object_id=$FID&object_type=files")
+check "regress: activity per-file filter" yes "$(echo "$ACTF" | grep -q "v.txt" && echo yes || echo no)"
+
+FID1=$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 0' $REG/v.txt | grep -o '<oc:fileid>[0-9]*' | grep -o '[0-9]*')
+curl -s -o /dev/null -u $AUTH -X MOVE -H "Destination: $REG/v-renamed.txt" $REG/v.txt
+FID2=$(curl -s -u $AUTH -X PROPFIND -H 'Depth: 0' $REG/v-renamed.txt | grep -o '<oc:fileid>[0-9]*' | grep -o '[0-9]*')
+check "regress: fileid stable across rename" "$FID1" "$FID2"
+VLIST2=$(curl -s -u $AUTH -X PROPFIND -H "Depth: 1" "$BASE/remote.php/dav/versions/demo/versions/$FID2/")
+check "regress: versions follow rename" yes "$([ "$(echo "$VLIST2" | grep -o "dav/versions/demo/versions/$FID2/[0-9][0-9]*" | wc -l)" -ge 1 ] && echo yes || echo no)"
+VT2="/remote.php/$(echo "$VLIST2" | grep -o "dav/versions/demo/versions/$FID2/[0-9][0-9]*" | sort -u | head -1)"
+check "regress: renamed version content readable" ver1 "$(curl -s -u $AUTH "$BASE$VT2" | tr -d '
+')"
+curl -s -o /dev/null -u $AUTH -X DELETE $REG/v-renamed.txt
+
+curl -s -o /dev/null -u $AUTH -X DELETE $REG
+
+
 # --- уборка
 curl -s -o /dev/null -u $AUTH -X DELETE $DAV/smoke/
 

@@ -142,14 +142,19 @@ pub(crate) fn move_versions(state: &AppState, user: &str, from: &Path, to: &Path
         out
     }
     for vp in scan_matching(state, user, &vroot, &rel_from) {
-        if let Some(rel) = rel_of_version(state, user, &vp) {
-            let new_rel = rel.replacen(&rel_from, &rel_to, 1);
-            let dst = vroot.join(&new_rel);
-            if let Some(parent) = dst.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::rename(&vp, &dst);
+        let Some(rel) = rel_of_version(state, user, &vp) else { continue };
+        // Сохраняем суффикс ".v<ts>": rel_of_version возвращает путь БЕЗ него.
+        // "v.txt.v123" -> "v-renamed.txt.v123", а не "v-renamed.txt" (иначе
+        // версии после переименования теряются/ломаются).
+        let fname = vp.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let from_name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some(suffix) = fname.strip_prefix(&from_name) else { continue };
+        let new_rel = format!("{}{}", rel, suffix).replacen(&rel_from, &rel_to, 1);
+        let dst = vroot.join(&new_rel);
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
         }
+        let _ = fs::rename(&vp, &dst);
     }
 }
 
@@ -224,7 +229,13 @@ pub(crate) async fn handler(
         return crate::auth::unauthorized();
     };
     let parts: Vec<String> = rest.split('/').filter(|s| !s.is_empty()).map(url_decode).collect();
-    let segs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+    let mut segs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+    // Терпимость к URLs вида //remote.php/dav/versions/... (двойной слэш
+    // даёт {*rest} ведущий '/'): сбрасываем префикс remote.php/dav.
+    if segs.first() == Some(&"remote.php") {
+        let n = if segs.get(1).copied() == Some("dav") { 2 } else { 1 };
+        segs.drain(..n);
+    }
     let m = method.as_str();
     let uroot = state.user_root(&user);
 
@@ -305,7 +316,7 @@ pub(crate) async fn handler(
                     resp.headers_mut().insert("Content-Type", mime.parse().unwrap());
                     resp
                 }
-                Err(_) => StatusCode::NOT_FOUND.into_response(),
+                Err(_) => StatusCode::NOT_FOUND.into_response()
             }
         }
         ("DELETE", [u, "versions", fid, ts]) if *u == user => {

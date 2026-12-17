@@ -267,7 +267,7 @@ pub(crate) fn adjust_dirs(
         let _ = conn.execute(
             "UPDATE dirs SET size = MAX(0, size + ?1),
                               nfiles = MAX(0, nfiles + ?2),
-                              maxmtime = MAX(maxmtime, ?3)
+                              maxmtime = MAX(maxmtime + 1, ?3)
              WHERE path = ?4",
             rusqlite::params![size_delta, count_delta, mtime, path_str(&dir)],
         );
