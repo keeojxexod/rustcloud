@@ -26,6 +26,7 @@ mod ocs;
 mod push;
 mod setup;
 mod state;
+mod trash;
 mod users;
 mod util;
 mod watcher;
@@ -305,6 +306,10 @@ async fn main() {
         .route("/index.php/apps/notes/api/{*rest}", any(notes::router))
         .route("/index.php/apps/notes/api", any(notes::router))
 
+        // Корзина (files_trashbin-совместимый DAV-эндпоинт).
+        .route("/remote.php/dav/trashbin", any(trash::handler))
+        .route("/remote.php/dav/trashbin/", any(trash::handler))
+        .route("/remote.php/dav/trashbin/{*rest}", any(trash::handler))
         // Корневые /api/* алиасы Memories (клиенты с кэшем baseUrl=<сервер>).
         .route("/api/{*rest}", any(memories::root_router))
         // Memories API (Android-клиенты Memories): describe без авторизации.

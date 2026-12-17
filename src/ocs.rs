@@ -85,7 +85,7 @@ pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
             },
             // bulkupload НЕ заявляем: клиент тогда льёт файлы обычным PUT.
             // (POST /remote.php/dav/bulk мы не реализуем.)
-            "dav": {"chunking": "1.0"},
+            "dav": {"chunking": "1.0", "trashbin": "1.0"},
             // Notes API: клиент выбирает максимальную поддерживаемую версию.
             "notes": {"api_version": ["1.3", "1.4"]},
             "files": {"bigfilechunking": false, "versioning": false,

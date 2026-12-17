@@ -53,6 +53,11 @@ pub(crate) fn db_init(state: &AppState) {
          CREATE TABLE IF NOT EXISTS favorites(
              path TEXT PRIMARY KEY,
              fav  INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS trashbin(
+             tpath      TEXT PRIMARY KEY,
+             orig       TEXT NOT NULL,
+             name       TEXT NOT NULL,
+             deleted_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS fileids(
              path TEXT PRIMARY KEY,
              fid  INTEGER NOT NULL);",
@@ -101,6 +106,10 @@ pub(crate) fn collect_paths(dir: &Path, out: &mut Vec<(String, u64, i64)>) {
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();
+            // Скрытые папки (.trashbin, .versions) в индекс не попадают.
+            if p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
+                continue;
+            }
             if let Ok(md) = e.metadata() {
                 if md.is_dir() {
                     collect_paths(&p, out);
@@ -167,6 +176,10 @@ pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
 }
 
 pub(crate) fn update_file(state: &AppState, path: &Path) {
+    // Скрытые пути (.trashbin, .versions) не индексируем.
+    if path.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
+        return;
+    }
     let md = match fs::metadata(path) {
         Ok(md) => md,
         Err(_) => return db_remove_prefix(state, path),

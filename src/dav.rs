@@ -162,7 +162,12 @@ pub(crate) fn propfind_response(state: &AppState, user: &str, target: &Path, dep
     let mut entries = vec![target.to_path_buf()];
     if target.is_dir() && (depth == "1" || depth == "infinity") {
         let mut children: Vec<PathBuf> = match fs::read_dir(target) {
-            Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.path()).collect(),
+            Ok(rd) => rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                // Скрытые папки (.trashbin, .versions) не видны в листинге.
+                .filter(|p| !crate::trash::is_hidden(p))
+                .collect(),
             Err(_) => vec![],
         };
         // Папки-первыми, затем по имени без учёта регистра.
@@ -478,9 +483,22 @@ pub(crate) async fn dav_handler(
         if !target.exists() {
             return StatusCode::NOT_FOUND.into_response();
         }
-        match remove_recursive(&target) {
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        // Файлы пользователя удаляются в корзину (files_trashbin-совместимо):
+        // перенос в скрытую <root>/.trashbin с записью original-location.
+        // Скрытые папки (.trashbin, .versions) удаляются насовсем.
+        if crate::trash::is_hidden(&target) {
+            match remove_recursive(&target) {
+                Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        } else {
+            match crate::trash::move_to_trash(&state, &user, &target) {
+                Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                Err(_) => match remove_recursive(&target) {
+                    Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                },
+            }
         }
     } else if m == "PROPPATCH" {
         // Клиенты ставят избранное через <oc:favorite>1|0</oc:favorite>.
