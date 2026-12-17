@@ -313,6 +313,27 @@ pub(crate) async fn shares_create(
 }
 
 /// DELETE /shares/{id} — удалить шар.
+/// GET /shares/{id} — данные шары по id (Android-клиент запрашивает её
+/// сразу после создания; без этого маршрута он считает шару несозданной).
+pub(crate) async fn shares_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
+        return crate::auth::unauthorized();
+    };
+    let Ok(id) = id.parse::<i64>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(s) = share_by_id(&state, id).filter(|s| s.uid_initiator == user) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let host = host_of(&uri);
+    ocs_json(share_json(&state, &s, &host), &headers, &uri)
+}
+
 pub(crate) async fn shares_delete(
     State(state): State<AppState>,
     headers: HeaderMap,

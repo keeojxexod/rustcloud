@@ -406,11 +406,11 @@ async fn main() {
         )
         .route(
             "/ocs/v1.php/apps/files_sharing/api/v1/shares/{id}",
-            delete(shares::shares_delete),
+            get(shares::shares_get).delete(shares::shares_delete),
         )
         .route(
             "/ocs/v2.php/apps/files_sharing/api/v1/shares/{id}",
-            delete(shares::shares_delete),
+            get(shares::shares_get).delete(shares::shares_delete),
         )
         .route(
             "/ocs/v1.php/apps/files_sharing/api/v1/sharees",
