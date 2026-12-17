@@ -1,7 +1,8 @@
 //! notify_push: WebSocket-уведомления клиентам.
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
+use std::net::SocketAddr;
 use axum::response::Response;
 use tokio::sync::broadcast;
 
@@ -10,13 +11,15 @@ use crate::state::{AppState, PushPayload};
 /// получает "authenticated", дальше сервер пушит "notify_file" при изменениях.
 pub(crate) async fn ws_handler(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    upgrade.on_upgrade(move |socket| ws_connection(state, socket))
+    eprintln!("ws: попытка подключения с {}", peer.ip());
+    upgrade.on_upgrade(move |socket| ws_connection(state, socket, peer.ip()))
 }
 
-pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket) {
-    eprintln!("ws: клиент подключился");
+pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: std::net::IpAddr) {
+    eprintln!("ws: клиент подключился с {peer}");
     // Аутентификация: два текстовых сообщения — username, затем password.
     let mut creds: Vec<String> = Vec::new();
     for _ in 0..2 {
@@ -63,15 +66,17 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket) {
                             }
                         }
                     };
-                    if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                    if socket.send(WsMessage::Text(text.clone().into())).await.is_err() {
                         return;
                     }
+                    eprintln!("ws: -> {}", text);
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return,
             },
             incoming = socket.recv() => match incoming {
                 Some(Ok(WsMessage::Text(t))) => {
+                    eprintln!("ws: <- {}", t);
                     if t.as_str() == "listen notify_file_id" {
                         opted_in = true;
                     }
