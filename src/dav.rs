@@ -165,7 +165,7 @@ pub(crate) fn propfind_response(state: &AppState, user: &str, target: &Path, dep
             Ok(rd) => rd
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
-                // Скрытые папки (.trashbin, .versions) не видны в листинге.
+                // Системные скрытые папки (.rc-*) не видны в листинге.
                 .filter(|p| !crate::trash::is_hidden(p))
                 .collect(),
             Err(_) => vec![],
@@ -485,7 +485,7 @@ pub(crate) async fn dav_handler(
         }
         // Файлы пользователя удаляются в корзину (files_trashbin-совместимо):
         // перенос в скрытую <root>/.trashbin с записью original-location.
-        // Скрытые папки (.trashbin, .versions) удаляются насовсем.
+        // Системные скрытые папки (.rc-*) удаляются насовсем.
         if crate::trash::is_hidden(&target) {
             match remove_recursive(&target) {
                 Ok(_) => StatusCode::NO_CONTENT.into_response(),

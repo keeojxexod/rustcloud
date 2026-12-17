@@ -106,7 +106,7 @@ pub(crate) fn collect_paths(dir: &Path, out: &mut Vec<(String, u64, i64)>) {
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();
-            // Скрытые папки (.trashbin, .versions) в индекс не попадают.
+            // Системные скрытые папки (.rc-*) в индекс не попадают.
             if p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
                 continue;
             }
@@ -176,7 +176,7 @@ pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
 }
 
 pub(crate) fn update_file(state: &AppState, path: &Path) {
-    // Скрытые пути (.trashbin, .versions) не индексируем.
+    // Системные скрытые пути (.rc-*) не индексируем.
     if path.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
         return;
     }

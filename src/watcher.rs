@@ -12,6 +12,8 @@ use crate::index::*;
 pub(crate) async fn storage_watcher(state: AppState) {
     use notify::Watcher;
     db_init(&state);
+    // Разовая миграция старой корзины .trashbin -> .rc-trashbin.
+    crate::trash::migrate_old_trash(&state);
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = match notify::recommended_watcher(move |res| {
         let _ = tx.send(res);

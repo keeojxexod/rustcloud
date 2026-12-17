@@ -1,5 +1,5 @@
 //! Корзина (аналог files_trashbin): DELETE по WebDAV переносит файл в
-//! скрытую папку <root>/.trashbin под именем <name>.d<timestamp> (как в NC),
+//! скрытую папку <root>/.rc-trashbin под именем <name>.d<timestamp> (как в NC),
 //! восстановление — MOVE из DAV-коллекции /remote.php/dav/trashbin/trashbin/<user>/.
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use crate::index::path_str;
 use crate::state::AppState;
 use crate::util::*;
 
-pub(crate) const TRASH_DIR: &str = ".trashbin";
+pub(crate) const TRASH_DIR: &str = ".rc-trashbin";
 
 pub(crate) fn trash_root(state: &AppState, user: &str) -> PathBuf {
     state.user_root(user).join(TRASH_DIR)
@@ -322,4 +322,34 @@ fn trash_row(state: &AppState, tpath: &Path) -> Option<(String, String, i64)> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
     .ok()
+}
+
+/// Миграция: переносим содержимое старых .trashbin в .rc-trashbin
+/// (выполняется один раз на старте сервера).
+pub(crate) fn migrate_old_trash(state: &AppState) {
+    for root in state.all_roots() {
+        let old = root.join(".trashbin");
+        if !old.exists() {
+            continue;
+        }
+        let new = root.join(TRASH_DIR);
+        let _ = fs::create_dir_all(&new);
+        if let Ok(rd) = fs::read_dir(&old) {
+            for e in rd.flatten() {
+                let from = e.path();
+                let Some(fname) = from.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+                let to = new.join(&fname);
+                if fs::rename(&from, &to).is_ok() {
+                    let old_s = path_str(&from);
+                    let new_s = path_str(&to);
+                    let conn = state.db.lock().unwrap();
+                    let _ = conn.execute(
+                        "UPDATE OR REPLACE trashbin SET tpath = ?2 WHERE tpath = ?1",
+                        rusqlite::params![old_s, new_s],
+                    );
+                }
+            }
+        }
+        let _ = fs::remove_dir(&old);
+    }
 }
