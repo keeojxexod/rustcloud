@@ -1,4 +1,4 @@
-//! Первичная настройка: терминальный мастер, печать адресов, тихий режим.
+//! Initial setup: terminal wizard, printing addresses, quiet mode.
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 pub(crate) struct Setup {
     pub(crate) username: String,
     pub(crate) pass_hash: String,
-    /// Папка, которую раздаём этому пользователю (обязательна).
+    /// Folder served to this user (required).
     pub(crate) folder: PathBuf,
 }
 
@@ -28,15 +28,15 @@ pub(crate) fn read_password(prompt: &str) -> String {    loop {
     }
 }
 
-/// Канонизировать путь и срезать префикс \\?\, который Windows добавляет при canonicalize.
+/// Canonicalize the path and strip the \\?\ prefix that Windows adds on canonicalize.
 fn canon_no_prefix(f: &Path) -> PathBuf {
     let c = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
     let s = c.display().to_string();
     PathBuf::from(s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s))
 }
 
-/// Опрос данных нового пользователя (режим --adduser): имя, пароль, папка.
-/// `existing` — уже занятые имена, чтобы сразу предупредить о перезаписи.
+/// Prompt for new user data (--adduser mode): name, password, folder.
+/// `existing` — names already taken, to warn about overwriting right away.
 pub(crate) fn prompt_new_user(existing: &[String]) -> Setup {
     println!();
     println!("=== Новый пользователь Rustcloud ===");
@@ -78,7 +78,7 @@ pub(crate) fn prompt_new_user(existing: &[String]) -> Setup {
     }
 }
 
-/// Терминальный мастер первого запуска.
+/// Terminal wizard for the first run.
 pub(crate) fn run_wizard(default_root: &Path) -> Setup {
     println!();
     println!("=== Первый запуск Rustcloud ===");
@@ -117,11 +117,11 @@ pub(crate) fn run_wizard(default_root: &Path) -> Setup {
     }
 }
 
-/// Печатает адреса, по которым можно подключаться клиентами.
+/// Prints the addresses clients can connect to.
 pub(crate) fn print_addresses(port: u16) {
     let mut ips: Vec<String> = Vec::new();
     if let Ok(s) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        // Соединение никуда не отправляет пакет, только выбирает маршрут и локальный адрес.
+        // The connection sends no packet, it only selects a route and a local address.
         for host in ["8.8.8.8:80", "192.168.0.1:80"] {
             if s.connect(host).is_ok() {
                 if let Ok(local) = s.local_addr() {
@@ -145,7 +145,7 @@ pub(crate) fn print_addresses(port: u16) {
     println!();
 }
 
-/// Предложить тихий режим после настройки. true — перезапуститься без окна.
+/// Offer quiet mode after setup. true — relaunch without a window.
 pub(crate) fn offer_quiet() -> bool {
     matches!(
         read_line("Запустить в тихом режиме (без окна консоли, логи в rustcloud.log)? [Y/n]: ").as_str(),
@@ -153,10 +153,10 @@ pub(crate) fn offer_quiet() -> bool {
     )
 }
 
-/// Перезапуск себя в фоне: окно консоли не создаётся, stdout/stderr -> rustcloud.log.
+/// Relaunch in the background: no console window, stdout/stderr -> rustcloud.log.
 ///
-/// PID-файл и остановка: как в docker/nginx — при старте сервер пишет свой PID
-/// в <data_dir>/rustcloud.pid, `rustcloud stop` читает его и посылает сигнал.
+/// PID file and stopping: like docker/nginx — at startup the server writes its PID
+/// to <data_dir>/rustcloud.pid, `rustcloud stop` reads it and sends a signal.
 pub(crate) fn write_pid_file(data_dir: &Path) {
     let _ = std::fs::write(data_dir.join("rustcloud.pid"), std::process::id().to_string());
 }
@@ -165,7 +165,7 @@ pub(crate) fn remove_pid_file(data_dir: &Path) {
     let _ = std::fs::remove_file(data_dir.join("rustcloud.pid"));
 }
 
-/// `rustcloud stop`: корректно завершить запущенный сервер.
+/// `rustcloud stop`: gracefully stop the running server.
 pub(crate) fn stop_server(data_dir: &Path) {
     let pid_file = data_dir.join("rustcloud.pid");
     let parsed = std::fs::read_to_string(&pid_file).ok().map(|s| s.trim().to_string());
@@ -184,7 +184,7 @@ pub(crate) fn stop_server(data_dir: &Path) {
         match status {
             Ok(s) if s.success() => println!("Сигнал остановки отправлен (PID {pid})."),
             _ => {
-                // Без /F консольное приложение может проигнорировать WM_CLOSE.
+                // Without /F a console application may ignore WM_CLOSE.
                 let _ = std::process::Command::new("taskkill")
                     .args(["/F", "/PID", &pid.to_string()])
                     .status();
@@ -194,7 +194,7 @@ pub(crate) fn stop_server(data_dir: &Path) {
     }
     #[cfg(not(windows))]
     {
-        // SIGTERM: сервер завершает работу штатно (graceful shutdown).
+        // SIGTERM: the server shuts down gracefully (graceful shutdown).
         let r = unsafe { libc_kill(pid as i32, 15) };
         if r == 0 {
             println!("SIGTERM отправлен (PID {pid}).");
@@ -241,6 +241,6 @@ pub(crate) fn relaunch_quiet(data_dir: &Path) -> bool {
 
 #[cfg(not(windows))]
 pub(crate) fn relaunch_quiet(_data_dir: &Path) -> bool {
-    // На не-Windows тихий режим не нужен: сервер и так запускают из терминала.
+    // Not needed on non-Windows: the server is run from a terminal anyway.
     false
 }

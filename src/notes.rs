@@ -1,6 +1,6 @@
 //! Nextcloud Notes API: /index.php/apps/notes/api/{v0.2|v1}/...
-//! Заметки — обычные .md/.txt файлы в папке пользователя (по умолчанию Notes/),
-//! категория = относительная подпапка, заголовок = имя файла без расширения.
+//! Notes are plain .md/.txt files in the user's folder (Notes/ by default);
+//! category = relative subfolder, title = file name without extension.
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use crate::util::*;
 const NOTES_DIR: &str = "Notes";
 const SUFFIXES: [&str; 3] = ["md", "txt", "markdown"];
 
-/// Роутер Notes API: разбирает путь /index.php/apps/notes/api/<ver>/<...>.
+/// Notes API router: parses the path /index.php/apps/notes/api/<ver>/<...>.
 pub(crate) async fn router(
     State(state): State<AppState>,
     uri: Uri,
@@ -54,7 +54,7 @@ pub(crate) async fn router(
     };
     let v02 = version == "v0.2";
 
-    // Query-параметры (exclude, pruneBefore, category).
+    // Query parameters (exclude, pruneBefore, category).
     let mut query = HashMap::new();
     if let Some(q) = uri.query() {
         for pair in q.split('&') {
@@ -116,7 +116,7 @@ fn ok_json(v: serde_json::Value, extra: &[(&str, String)]) -> Response {
     resp
 }
 
-/// Все файлы-заметки пользователя (рекурсивно по Notes/).
+/// All note files of the user (recursive under Notes/).
 fn collect_notes(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     collect_dir(root, root, &mut out);
@@ -130,7 +130,7 @@ fn collect_dir(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if p.is_dir() {
             if p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true) {
-                continue; // скрытые папки (.attachments и пр.)
+                continue; // hidden folders (.attachments etc.)
             }
             collect_dir(base, &p, out);
         } else if p
@@ -144,9 +144,9 @@ fn collect_dir(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Стабильный числовой id заметки: хранится в таблице notes (path <-> id),
-/// переживает переименования и перемещения между категориями.
-/// Файл вне таблицы получает новый id при первом обращении.
+/// Stable numeric note id: stored in the notes table (path <-> id),
+/// survives renames and moves between categories.
+/// A file not in the table gets a new id on first access.
 fn id_for_path(conn: &rusqlite::Connection, path: &Path) -> u64 {
     let p = path_str(path);
     if let Ok(id) = conn.query_row("SELECT id FROM notes WHERE path = ?1", [&p], |r| r.get::<_, i64>(0)) {
@@ -165,7 +165,7 @@ fn id_for_path(conn: &rusqlite::Connection, path: &Path) -> u64 {
             |r| r.get(0),
         )
         .or_else(|_| {
-            // коллизия id — пробуем последовательные варианты
+            // id collision — try sequential variants
             for d in 1..1000i64 {
                 if let Ok(id) = conn.query_row(
                     "INSERT OR IGNORE INTO notes(id, path) VALUES (?1, ?2) RETURNING id",
@@ -267,7 +267,7 @@ fn excerpt(content: &str) -> String {
     String::from_iter(chars)
 }
 
-/// Список заметок. If-None-Match → 304, если ETag списка не изменился.
+/// List notes. If-None-Match → 304 if the list ETag is unchanged.
 fn list(state: &AppState, user: &str, root: &Path, headers: &HeaderMap, query: &HashMap<String, String>) -> Response {
     let exclude: Vec<String> = query
         .get("exclude")
@@ -277,7 +277,7 @@ fn list(state: &AppState, user: &str, root: &Path, headers: &HeaderMap, query: &
     let with_content = !exclude.iter().any(|e| e == "content");
     let paths = collect_notes(root);
     {
-        // подчистить строки заметок, чьи файлы исчезли
+        // clean up note rows whose files have disappeared
         let live: Vec<String> = paths.iter().map(|p| path_str(p)).collect();
         let conn = state.db.lock().unwrap();
         let stale: Vec<String> = conn
@@ -300,8 +300,8 @@ fn list(state: &AppState, user: &str, root: &Path, headers: &HeaderMap, query: &
         .iter()
         .map(|p| note_json(state, root, p, with_content))
         .collect();
-    // pruneBefore: у заметок старше указанного времени отрезаем контент
-    // (клиент уже имеет их копию; сервер должен вернуть только метаданные).
+    // pruneBefore: for notes older than the given time, drop the content
+    // (the client already has copies; the server only needs to return metadata).
     if prune_before > 0 {
         for n in &mut notes {
             if n["modified"].as_i64().unwrap_or(0) < prune_before {
@@ -316,7 +316,7 @@ fn list(state: &AppState, user: &str, root: &Path, headers: &HeaderMap, query: &
             }
         }
     }
-    // Списковый etag: хеш всех etag'ов заметок.
+    // List ETag: hash of all note etags.
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     user.hash(&mut h);
@@ -369,7 +369,7 @@ fn sanitize_component(s: &str) -> String {
     }
 }
 
-/// Создать заметку (POST). v0.2 — заголовок из первой строки контента.
+/// Create a note (POST). v0.2 — title from the first line of content.
 fn create(state: &AppState, user: &str, root: &Path, body: Bytes, v02: bool) -> Response {
     let b = parse_body(&body);
     let content = b["content"].as_str().unwrap_or("").to_string();
@@ -392,7 +392,7 @@ fn create(state: &AppState, user: &str, root: &Path, body: Bytes, v02: bool) -> 
     }
     let _ = fs::create_dir_all(&dir);
 
-    // Файл: <title>.md, при коллизии — <title>-<id>.md
+    // File: <title>.md; on collision — <title>-<id>.md
     let base = sanitize_component(&title);
     let mut path = dir.join(format!("{base}.md"));
     let mut i = 0u32;
@@ -421,7 +421,7 @@ fn create(state: &AppState, user: &str, root: &Path, body: Bytes, v02: bool) -> 
     resp
 }
 
-/// Обновить заметку (PUT): content, title (переименование), category (перемещение), favorite.
+/// Update a note (PUT): content, title (rename), category (move), favorite.
 fn update(state: &AppState, root: &Path, id: &str, body: Bytes, _v02: bool) -> Response {
     let Some(mut path) = path_by_id(state, id) else {
         return fail(StatusCode::NOT_FOUND);
@@ -434,7 +434,7 @@ fn update(state: &AppState, root: &Path, id: &str, body: Bytes, _v02: bool) -> R
             return fail(StatusCode::INTERNAL_SERVER_ERROR);
         }
     }
-    // modified: выставим mtime файла
+    // modified: set the file's mtime
     if let Some(m) = b["modified"].as_i64() {
         if m > 0 {
             let t = std::fs::FileTimes::new()
@@ -452,7 +452,7 @@ fn update(state: &AppState, root: &Path, id: &str, body: Bytes, _v02: bool) -> R
             rusqlite::params![path_str(&path), f as i64],
         );
     }
-    // title / category: перемещение файла
+    // title / category: move the file
     let cur_rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
     let (cur_cat, cur_name) = match cur_rel.rsplit_once('/') {
         Some((c, n)) => (c.to_string(), n.to_string()),
@@ -485,7 +485,7 @@ fn update(state: &AppState, root: &Path, id: &str, body: Bytes, _v02: bool) -> R
                     rusqlite::params![path_str(&target), path_str(&path)],
                 );
             }
-            // убрать опустевшие папки категории
+            // remove now-empty category folders
             let mut d = path.parent().map(Path::to_path_buf);
             while let Some(dir) = d {
                 if dir == root || fs::read_dir(&dir).map(|mut r| r.next().is_some()).unwrap_or(true) {
@@ -494,7 +494,7 @@ fn update(state: &AppState, root: &Path, id: &str, body: Bytes, _v02: bool) -> R
                 let _ = fs::remove_dir(&dir);
                 d = dir.parent().map(Path::to_path_buf);
             }
-            // перенести избранное за файлом
+            // move the favorite along with the file
             let conn = state.db.lock().unwrap();
             let was_fav: i64 = conn
                 .query_row("SELECT fav FROM favorites WHERE path = ?1", [path_str(&path)], |r| r.get(0))

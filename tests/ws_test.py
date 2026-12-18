@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Тест notify_push websocket: handshake, аутентификация (2 текстовых кадра),
-получение "authenticated" и push "notify_file" при изменении файлов на сервере.
-Запуск: python tests/ws_test.py [BASE_HOST]  (по умолчанию 127.0.0.1:8080)
+"""notify_push websocket test: handshake, authentication (2 text frames),
+receiving "authenticated" and the "notify_file" push when files change on the server.
+Run: python tests/ws_test.py [BASE_HOST]  (default 127.0.0.1:8080)
 """
 import base64
 import os
@@ -72,7 +72,7 @@ def recv_text(s, timeout=10):
 
 
 def main():
-    # 1. Подключение и аутентификация
+    # 1. Connection and authentication
     s = ws_connect("/ws")
     send_text(s, USER)
     send_text(s, PASSWORD)
@@ -80,7 +80,7 @@ def main():
     print("received:", msg)
     assert msg == "authenticated", f"ожидали authenticated, получили {msg!r}"
 
-    # 2. Меняем файл в хранилище — ждём push "notify_file"
+    # 2. Change a file in storage — wait for the "notify_file" push
     marker = f"push-test-{int(time.time())}.txt"
     path = os.path.join(os.path.dirname(__file__), "..", "data", "demo", marker)
     with open(path, "w") as f:

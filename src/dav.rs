@@ -15,9 +15,9 @@ use crate::auth::*;
 use crate::index::*;
 pub(crate) const DAV_BASE: &str = "/remote.php/dav/files";
 
-/// HEAD/GET /remote.php/dav — проба доступности DAV от Android-клиента.
+/// HEAD/GET /remote.php/dav — availability probe for the Android client.
 pub(crate) async fn dav_root() -> Response {
-    // OPTIONS доступен и без авторизации — Android-клиент так проверяет DAV.
+    // OPTIONS is available without auth — that's how the Android client checks DAV.
     (
         StatusCode::OK,
         [
@@ -29,8 +29,8 @@ pub(crate) async fn dav_root() -> Response {
     ).into_response()
 }
 
-/// SEARCH/REPORT на /remote.php/dav (без пользователя в пути) — так клиент
-/// запрашивает избранное (DASL basicsearch по oc:favorite).
+/// SEARCH/REPORT on /remote.php/dav (without the user in the path) — the way
+/// the client requests favorites (DASL basicsearch on oc:favorite).
 pub(crate) async fn dav_favorites_root(
     State(state): State<AppState>,
     method: Method,
@@ -64,13 +64,13 @@ pub(crate) async fn dav_favorites_root(
     StatusCode::METHOD_NOT_ALLOWED.into_response()
 }
 
-/// Проверка HTTP Basic; возвращает логин или None.
+/// Checks HTTP Basic auth; returns the login or None.
 
 pub(crate) fn path_of(uri: &Uri) -> String {
     url_decode_path(uri.path())
 }
 
-/// Путь внутри хранилища: None при выходе за его пределы (path traversal).
+/// Path inside the storage: None when escaping it (path traversal).
 
 pub(crate) fn resolve_safe(_state: &AppState, base: &Path, parts: &[&str]) -> Option<PathBuf> {
     let mut target = base.to_path_buf();
@@ -80,8 +80,8 @@ pub(crate) fn resolve_safe(_state: &AppState, base: &Path, parts: &[&str]) -> Op
         }
         target.push(p);
     }
-    // Проверка выхода за пределы хранилища: канонизируем ближайший существующий
-    // предок и добавляем к нему несуществующий хвост.
+    // Escape check: canonicalize the nearest existing ancestor and append the
+    // non-existent tail to it.
     let root_canon = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
     let mut existing = target.clone();
     let mut tail: Vec<PathBuf> = Vec::new();
@@ -101,19 +101,19 @@ pub(crate) fn resolve_safe(_state: &AppState, base: &Path, parts: &[&str]) -> Op
     if !canon.starts_with(&root_canon) {
         return None;
     }
-    // Хвост лексически безопасен: ".." и ':' отсечены выше.
+    // The tail is lexically safe: ".." and ':' were rejected above.
     Some(target)
 }
 
-/// Разбирает /remote.php/dav/files/<user>/<sub>/... -> (user, Path).
+/// Parses /remote.php/dav/files/<user>/<sub>/... -> (user, Path).
 
-/// Возвращает Err(()) на path traversal, None если путь не DAV.
+/// Returns Err(()) on path traversal, None if the path is not DAV.
 
-/// Виртуальная папка получателя межпользовательских шар (как у Nextcloud).
+/// Virtual folder for incoming shares between users (like Nextcloud).
 pub(crate) const SHARED_DIR: &str = "Shared";
 
-/// Контекст доступа через шару: href строятся в пространстве получателя,
-/// физические пути лежат в корне владельца.
+/// Access context via a share: hrefs are built in the recipient's space,
+/// physical paths live under the owner's root.
 #[derive(Clone, Copy)]
 pub(crate) struct SharedCtx<'a> {
     pub recipient: &'a str,
@@ -121,8 +121,8 @@ pub(crate) struct SharedCtx<'a> {
     pub base: &'a Path,
 }
 
-/// Разбор /files/<recipient>/Shared/<share_name>/<rest> в физический путь
-/// внутри корня владельца шары. None — если путь не «чужой через шару».
+/// Resolves /files/<recipient>/Shared/<share_name>/<rest> into a physical path
+/// inside the share owner's root. None — if the path is not "someone else's via a share".
 fn resolve_shared(
     state: &AppState,
     recipient: &str,
@@ -165,19 +165,19 @@ pub(crate) fn dav_user_and_path(state: &AppState, uri: &Uri) -> Result<Option<(S
     }
 }
 
-/// href для d:response: полный путь от корня сервера
+/// href for d:response: the full path from the server root
 
 /// ("/remote.php/dav/files/demo", "/remote.php/dav/files/demo/sub", ...).
 
-/// Клиент (networkjobs.cpp:233) требует, чтобы href начинался с пути запроса.
+/// The client (networkjobs.cpp:233) requires the href to start with the request path.
 
 pub(crate) fn dav_href(state: &AppState, user: &str, target: &Path) -> String {
     let rel = target
         .strip_prefix(state.user_root(user))
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
-    // href обязан быть percent-кодированным: пробелы/скобки/кириллица в
-    // необработанном виде делают URL невалидным, клиент отбрасывает запись.
+    // href must be percent-encoded: raw spaces/brackets/Cyrillic make the
+    // URL invalid and the client drops the entry.
     let encoded = encode_href(&rel);
     if rel.is_empty() {
         format!("{DAV_BASE}/{user}/")
@@ -188,9 +188,9 @@ pub(crate) fn dav_href(state: &AppState, user: &str, target: &Path) -> String {
     }
 }
 
-/// Percent-кодирование пути для d:href: слэши сохраняются, всё остальное
+/// Percent-encoding for d:href: slashes are kept, everything else
 
-/// вне unreserved-набора кодируется (включая кириллицу — как у настоящего сервера).
+/// outside the unreserved set is encoded (including Cyrillic — like the real server).
 
 pub(crate) fn propfind_response(
     state: &AppState,
@@ -209,12 +209,12 @@ pub(crate) fn propfind_response(
             Ok(rd) => rd
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
-                // Системные скрытые папки (.rc-*) не видны в листинге.
+                // System hidden folders (.rc-*) are not visible in the listing.
                 .filter(|p| !crate::trash::is_hidden(p))
                 .collect(),
             Err(_) => vec![],
         };
-        // Папки-первыми, затем по имени без учёта регистра.
+        // Folders first, then by case-insensitive name.
         children.sort_by_key(|p| {
             let is_dir = !p.is_dir();
             let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -226,7 +226,7 @@ pub(crate) fn propfind_response(
     entries_multistatus_ctx(state, user, &entries, shared)
 }
 
-/// PROPFIND виртуальной папки /Shared получателя: сама папка + элементы шар.
+/// PROPFIND of the recipient's virtual /Shared folder: the folder itself + share items.
 fn shared_root_listing(state: &AppState, recipient: &str, path: &str, depth: &str) -> Option<Response> {
     let rest = path.strip_prefix(DAV_BASE)?.strip_prefix('/')?;
     let (path_user, sub) = rest.split_once('/')?;
@@ -235,7 +235,7 @@ fn shared_root_listing(state: &AppState, recipient: &str, path: &str, depth: &st
     }
     let shares = crate::shares::shares_for_user(state, recipient);
     if shares.is_empty() {
-        return None; // нет шар — папки как бы нет, отдадим 404
+        return None; // no shares — no folder, so return 404
     }
     let mut body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">         <d:response><d:href>{DAV_BASE}/{recipient}/{SHARED_DIR}/</d:href>         <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>         </d:prop>         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>");
@@ -272,10 +272,10 @@ pub(crate) fn xml_error_multistatus(href: &str) -> Response {
     resp
 }
 
-// ---------------------------------------------------------------- WebDAV-хендлер
+// ---------------------------------------------------------------- WebDAV handler
 
-/// Продлить etag-цепочку предков (maxmtime в dirs, мс) — чтобы клиенты с
-/// depth-0-опросом увидели изменение (создание/удаление/переименование папки).
+/// Extend the etag chain of ancestors (maxmtime in dirs, ms) — so that clients
+/// polling with depth 0 see the change (folder created/deleted/renamed).
 fn bump_dir_tree(state: &AppState, path: &Path) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -288,7 +288,7 @@ fn bump_dir_tree(state: &AppState, path: &Path) {
 
 // ---------------------------------------------------------------- LOCK/UNLOCK
 
-/// Активная WebDAV-блокировка.
+/// An active WebDAV lock.
 #[derive(Clone, Debug)]
 pub(crate) struct LockInfo {
     pub token: String,
@@ -315,8 +315,8 @@ fn rand_token() -> u64 {
 }
 
 fn getrandom(buf: &mut [u8]) -> std::io::Result<()> {
-    // Лёгкий источник энтропии без внешних крейтов: /dev/urandom не нужен —
-    // достаточно process-уникальности, токен не криптографический секрет.
+    // Light entropy source without external crates: /dev/urandom not needed —
+    // process-unique values suffice, the token is not a cryptographic secret.
     use std::time::{SystemTime, UNIX_EPOCH};
     let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let mut x = n ^ (std::process::id() as u64) << 32;
@@ -333,13 +333,13 @@ fn getrandom(buf: &mut [u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Убрать истёкшие локи (вызывается при каждой проверке).
+/// Remove expired locks (called on every check).
 fn locks_purge(state: &AppState) {
     let now = now_secs();
     state.locks.lock().unwrap().retain(|_, l| l.expires_at > now);
 }
 
-/// Лок, действующий на путь: на сам путь или на предка с depth infinity.
+/// Lock applying to a path: on the path itself or on an ancestor with depth infinity.
 fn lock_on(state: &AppState, path: &Path) -> Option<LockInfo> {
     locks_purge(state);
     let locks = state.locks.lock().unwrap();
@@ -358,8 +358,8 @@ fn lock_on(state: &AppState, path: &Path) -> Option<LockInfo> {
     None
 }
 
-/// Разрешена ли запись пользователя user в path (нет чужого лока, либо
-/// в запросе передан токен лока через If).
+/// Whether user is allowed to write to path (no foreign lock, or the lock
+/// token is passed in the request via If).
 fn lock_check_allowed(state: &AppState, user: &str, path: &Path, headers: &HeaderMap) -> bool {
     let Some(l) = lock_on(state, path) else { return true };
     if l.owner == user {
@@ -372,7 +372,7 @@ fn lock_check_allowed(state: &AppState, user: &str, path: &Path, headers: &Heade
     if_hdr.contains(&l.token)
 }
 
-/// Из заголовка Timeout -> секунды.
+/// Timeout header -> seconds.
 fn lock_timeout(headers: &HeaderMap) -> u64 {
     headers
         .get("Timeout")
@@ -404,11 +404,11 @@ pub(crate) async fn dav_handler(
         None => return unauthorized(),
     };
     let user = auth_user.clone();
-    // Алиас /remote.php/webdav/<path> == /remote.php/dav/files/<user>/<path>.
+    // Alias /remote.php/webdav/<path> == /remote.php/dav/files/<user>/<path>.
     let path = path_of(&uri);
     let uri = if let Some(rest) = path.strip_prefix("/remote.php/webdav") {
-        // /remote.php/webdav/... — корень пользователя. Но клиенты вроде Yaga
-        // строят полный dav-путь (/webdav/files/<user>/dir) — не задваиваем.
+        // /remote.php/webdav/... — the user's root. But clients like Yaga build
+        // the full dav path (/webdav/files/<user>/dir) — don't duplicate it.
         let new_path = if rest.starts_with("/files/") {
             format!("/remote.php/dav{rest}")
         } else {
@@ -423,13 +423,13 @@ pub(crate) async fn dav_handler(
         Ok(None) => return StatusCode::BAD_REQUEST.into_response(),
         Err(()) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    // Изоляция пользователей: путь /files/<user>/... разрешён только самому
-    // user — либо как его собственные файлы, либо через его шару
-    // /files/<user>/Shared/<имя>/... (физически — в корне владельца шары).
+    // User isolation: the path /files/<user>/... is only allowed for the user
+    // themselves — either their own files, or via their share
+    // /files/<user>/Shared/<name>/... (physically — under the share owner's root).
     let mut shared: Option<(crate::shares::Share, String)> = None;
     let target = {
         let p = path_of(&uri);
-        // Пространство шары получателя: /files/<user>/Shared/<имя>/...
+        // The recipient's share space: /files/<user>/Shared/<name>/...
         let sub = p
             .strip_prefix(DAV_BASE)
             .and_then(|r| r.strip_prefix('/'))
@@ -445,21 +445,21 @@ pub(crate) async fn dav_handler(
                     phys
                 }
                 None if sub.map(|s| s.trim_matches('/') == SHARED_DIR).unwrap_or(false) => {
-                    // Сам корень /Shared (нет шары с таким именем) — виртуальная
-                    // папка, отдаётся листингом shared_root_listing в PROPFIND.
+                    // The /Shared root itself (no share with that name) — a virtual
+                    // folder served by shared_root_listing in PROPFIND.
                     target
                 }
                 None => return StatusCode::NOT_FOUND.into_response(),
             }
         } else if path_user != user {
-            // Чужой корень без шары — 404, как у настоящего Nextcloud.
+            // Someone else's root without a share — 404, like real Nextcloud.
             return StatusCode::NOT_FOUND.into_response();
         } else {
             target
         }
     };
-    // Операции выполняются от имени владельца физического файла: корзина,
-    // версии, fileid и активити живут в его пространстве.
+    // Operations run on behalf of the physical file's owner: trash, versions,
+    // fileid and activity live in their space.
     let owner = shared
         .as_ref()
         .map(|(s, _)| s.uid_initiator.clone())
@@ -478,8 +478,8 @@ pub(crate) async fn dav_handler(
 
     if m == "OPTIONS" {
         let mut resp = StatusCode::OK.into_response();
-        // Как у настоящего сервера: клиент (Android «Избранное») проверяет
-        // поддержку REPORT по этому заголовку и без неё обрывает запрос.
+        // Like the real server: the client (Android "Favorites") checks
+        // REPORT support via this header and truncates the request without it.
         resp.headers_mut().insert(
             "DAV",
             HeaderValue::from_static(
@@ -498,8 +498,8 @@ pub(crate) async fn dav_handler(
     }
 
     if m == "REPORT" || m == "SEARCH" {
-        // oc:filter-files с правилом favorite — выборка избранных (экран "Избранное" Android).
-        // SEARCH (DASL basicsearch) — тот же список: клиент использует его для избранного.
+        // oc:filter-files with the favorite rule — fetch favorites (Android "Favorites" screen).
+        // SEARCH (DASL basicsearch) — the same list: the client uses it for favorites.
         let b = String::from_utf8_lossy(&body);
         let is_favorites = b.contains("filter-files") && b.contains("favorite")
             || m == "SEARCH" && b.contains("favorite");
@@ -536,8 +536,8 @@ pub(crate) async fn dav_handler(
     }
 
     if m == "LOCK" {
-        // Лок на существующий файл/папку; на несуществующий — создаём пустой
-        // файл (lock-null упрощённо, как ожидают офисные редакторы).
+        // Lock an existing file/folder; for a non-existent one, create an empty
+        // file (simplified lock-null, as office editors expect).
         if !target.exists() {
             if let Some(parent) = target.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -546,7 +546,7 @@ pub(crate) async fn dav_handler(
         }
         if let Some(l) = lock_on(&state, &target) {
             if l.owner == auth_user {
-                // Продление: обновляем таймаут, отдаём тот же токен.
+                // Renewal: update the timeout, return the same token.
                 let secs = lock_timeout(&headers);
                 let token = l.token.clone();
                 let depth_inf = headers.get("Depth").and_then(|v| v.to_str().ok()) == Some("infinity");
@@ -598,7 +598,7 @@ pub(crate) async fn dav_handler(
     }
 
     if m == "GET" || m == "HEAD" {
-        // HEAD на существующую папку: Android-клиент так проверяет её наличие.
+        // HEAD on an existing folder: how the Android client checks its existence.
         if m == "HEAD" && target.is_dir() {
             let mut resp = StatusCode::OK.into_response();
             let h = resp.headers_mut();
@@ -619,7 +619,7 @@ pub(crate) async fn dav_handler(
         let etag = etag_of(&target);
         let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let total = meta.len();
-        // Range: bytes=a-b / a- / -N (только один диапазон, как делает клиент).
+        // Range: bytes=a-b / a- / -N (a single range only, as the client does).
         let range = headers
             .get("Range")
             .and_then(|v| v.to_str().ok())
@@ -670,8 +670,8 @@ pub(crate) async fn dav_handler(
         if !lock_check_allowed(&state, &auth_user, &target, &headers) {
         return StatusCode::LOCKED.into_response();
     }
-            // Как в Python-эталоне: недостающие родители создаются, 409 только
-        // если на месте родителя лежит файл.
+            // As in the Python reference: missing parents are created, 409 only
+        // if a file sits where the parent should be.
         if let Some(parent) = target.parent() {
             if parent.exists() && !parent.is_dir() {
                 return StatusCode::CONFLICT.into_response();
@@ -681,11 +681,11 @@ pub(crate) async fn dav_handler(
             return StatusCode::CONFLICT.into_response();
         }
         let _ = fs::create_dir_all(target.parent().unwrap_or(Path::new(".")));
-        // If-Match: проверка конфликта ДО записи — клиент шлёт etag существующего
-        // файла (propagateupload.cpp:823). Несовпадение -> 412.
+        // If-Match: conflict check BEFORE writing — the client sends the etag of
+        // the existing file (propagateupload.cpp:823). Mismatch -> 412.
         let existed_before = target.exists();
         if existed_before {
-            // Перезапись: сохраняем прежнее содержимое как версию.
+            // Overwrite: save the previous content as a version.
             crate::versions::save(&state, &user, &target);
         }
         if let Some(v) = headers.get("If-Match").and_then(|v| v.to_str().ok()) {
@@ -696,12 +696,12 @@ pub(crate) async fn dav_handler(
         }
         match fs::write(&target, &body) {
             Ok(_) => {
-                // Синхронно обновляем индекс: клиент сразу после PUT просит
-                // превью по fileId, и оно не должно 404-ить из-за задержки watcher'а.
+                // Update the index synchronously: right after PUT the client
+                // requests a preview by fileId, and it must not 404 due to watcher lag.
                 update_file(&state, &target);
                 crate::web::warm_preview(&state, &target);
                 let md_existed = existed_before;
-                // X-OC-MTime: клиент просит сохранить время модификации.
+                // X-OC-MTime: the client asks to keep the modification time.
                 let mut mtime_accepted = false;
                 if let Some(v) = headers.get("X-OC-MTime").and_then(|v| v.to_str().ok()) {
                     if let Ok(secs) = v.parse::<u64>() {
@@ -710,7 +710,7 @@ pub(crate) async fn dav_handler(
                         }
                     }
                 }
-                // Создание файла -> 201, перезапись существующего -> 204 (как у NC).
+                // File created -> 201, overwrite of an existing one -> 204 (like NC).
                 let mut resp = if md_existed {
                     StatusCode::NO_CONTENT.into_response()
                 } else {
@@ -729,7 +729,7 @@ pub(crate) async fn dav_handler(
                 if mtime_accepted {
                     h.insert("X-OC-MTime", HeaderValue::from_static("accepted"));
                 }
-                // Активность: создание/изменение файла.
+                // Activity: file created/changed.
                 crate::activity::log(
                     &state, &user,
                     if md_existed { "file_changed" } else { "file_created" },
@@ -747,16 +747,16 @@ pub(crate) async fn dav_handler(
             if target.exists() {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
-        // Родитель должен существовать (RFC 4918), Python-версия создаёт рекурсивно —
-        // сохраняем поведение эталона.
+            // The parent must exist (RFC 4918); the Python version creates recursively —
+        // keep the reference behavior.
         match fs::create_dir_all(&target) {
             Ok(_) => {
-                // Регистрируем папку в кэше dirs: без этого первый листинг
-                // делает полный рекурсивный обход поддерева (O(n) stat'ов).
+                // Register the folder in the dirs cache: without this the first
+                // listing does a full recursive subtree walk (O(n) stats).
                 {
                     let conn = state.db.lock().unwrap();
-                    // maxmtime — текущее время, иначе etag новой папки совпадает
-                    // с etag'ами всех прочих пустых папок (maxmtime=0).
+                    // maxmtime — current time, otherwise the new folder's etag matches
+                    // the etags of all other empty folders (maxmtime=0).
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as i64)
@@ -765,10 +765,10 @@ pub(crate) async fn dav_handler(
                         "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, 0, 0, ?2)",
                         rusqlite::params![crate::index::path_str(&target), now],
                     );
-                    // Важно: продлеваем etag-цепочку предков (maxmtime), иначе
-                    // клиенты с depth-0-опросом не увидят новую папку и выкинут
-                    // её из списка («создал папку — пропала»).
-                    // dirs.maxmtime хранится в миллисекундах (см. dir_stats).
+                    // Important: extend the ancestors' etag chain (maxmtime), otherwise
+                    // clients polling with depth 0 won't see the new folder and will drop
+                    // it from the list ("created a folder — it disappeared").
+                    // dirs.maxmtime is stored in milliseconds (see dir_stats).
                     crate::index::adjust_dirs(&conn, &state.root_of(&target), &target, 0, 0, now);
                 }
                 StatusCode::CREATED.into_response()
@@ -783,7 +783,7 @@ pub(crate) async fn dav_handler(
             .get("Destination")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        // Destination приходит абсолютным URL — берём path-часть после схемы/хоста.
+        // Destination comes as an absolute URL — take the path part after scheme/host.
         let dest_path_part = parse_destination_path(dest_raw);
         let rel = match dest_path_part.strip_prefix(DAV_BASE) {
             Some(r) if r.starts_with('/') => &r[1..],
@@ -791,7 +791,7 @@ pub(crate) async fn dav_handler(
         };
         let (dest_user, dest_sub) = rel.split_once('/').unwrap_or((rel, ""));
         let dest_sub_parts: Vec<&str> = dest_sub.split('/').filter(|s| !s.is_empty()).collect();
-        // Назначение — в корне самого пользователя или в его /Shared/<имя>/...
+        // Destination is the user's own root or their /Shared/<name>/...
         let dest = if dest_user != user && dest_sub_parts.first() != Some(&SHARED_DIR) {
             return StatusCode::NOT_FOUND.into_response();
         } else if dest_sub_parts.first() == Some(&SHARED_DIR) {
@@ -815,7 +815,7 @@ pub(crate) async fn dav_handler(
             return StatusCode::LOCKED.into_response();
         }
         if m == "MOVE" {
-            // При Overwrite: T (по умолчанию) существующая цель затирается.
+            // With Overwrite: T (default) the existing target is replaced.
             if dest.exists() {
                 crate::versions::save(&state, &dest_user, &dest);
                 let _ = remove_recursive(&dest);
@@ -837,7 +837,7 @@ pub(crate) async fn dav_handler(
                         &dest, file_id_of(&state, &dest));
                     move_created_response(&state, &dest_user, &dest)
                 }
-                // rename через диски/симлинки может падать — fallback copy+delete.
+                // rename across drives/symlinks may fail — fallback to copy+delete.
                 Err(_) => match fs_extra_copy(&target, &dest) {
                     Ok(_) => {
                         let _ = remove_recursive(&target);
@@ -872,16 +872,16 @@ pub(crate) async fn dav_handler(
             if !target.exists() {
             return StatusCode::NOT_FOUND.into_response();
         }
-        // Файлы пользователя удаляются в корзину (files_trashbin-совместимо):
-        // перенос в скрытую <root>/.trashbin с записью original-location.
-        // Системные скрытые папки (.rc-*) удаляются насовсем.
+        // User files are moved to trash (files_trashbin-compatible):
+        // moved into the hidden <root>/.trashbin with an original-location record.
+        // System hidden folders (.rc-*) are deleted permanently.
         if crate::trash::is_hidden(&target) {
             match remove_recursive(&target) {
                 Ok(_) => StatusCode::NO_CONTENT.into_response(),
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             }
         } else {
-            // Удаляемый файл тоже сохраняем как версию (как в NC) и пишем событие.
+            // The deleted file is also saved as a version (like NC) and an event is logged.
             crate::versions::save(&state, &user, &target);
             let fid = file_id_of(&state, &target);
             crate::activity::log(&state, &user, "file_deleted", "You deleted file", &target, fid);
@@ -900,10 +900,10 @@ pub(crate) async fn dav_handler(
         if !lock_check_allowed(&state, &auth_user, &target, &headers) {
         return StatusCode::LOCKED.into_response();
     }
-            // Клиенты ставят избранное через <oc:favorite>1|0</oc:favorite>.
-        // Прочие свойства игнорируем. В ответе эхом возвращаем установленный
-        // <oc:favorite> со значением — как у настоящего сервера (иначе клиенты
-        // считают свойство не установленным).
+            // Clients set favorites via <oc:favorite>1|0</oc:favorite>.
+        // Other properties are ignored. The response echoes the set
+        // <oc:favorite> with its value — like the real server (otherwise clients
+        // treat the property as not set).
         let b = String::from_utf8_lossy(&body);
         if let Some(v) = parse_oc_favorite(&b) {
             favorite_set(&state, &target, v);
@@ -922,14 +922,14 @@ pub(crate) async fn dav_handler(
         resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
         resp
     } else {
-        // LOCK/UNLOCK/POST и прочее: фиктивный успех.
+        // LOCK/UNLOCK/POST etc.: fake success.
         StatusCode::OK.into_response()
     }
 }
 
-/// Destination может быть абсолютным URL ("http://host/remote.php/...") или path ("/remote.php/...").
+/// Destination may be an absolute URL ("http://host/remote.php/...") or a path ("/remote.php/...").
 
-/// Значение <oc:favorite>N</oc:favorite> из тела PROPPATCH (None — свойства нет).
+/// The <oc:favorite>N</oc:favorite> value from the PROPPATCH body (None — no such property).
 
 pub(crate) fn parse_oc_favorite(body: &str) -> Option<bool> {
     let lower = body.to_lowercase();
@@ -941,9 +941,9 @@ pub(crate) fn parse_oc_favorite(body: &str) -> Option<bool> {
     Some(n != 0)
 }
 
-/// 201 на MOVE (в т.ч. на финализацию чанковой загрузки) с заголовками
-/// ETag/OC-ETag/OC-FileId — как у настоящего Nextcloud: клиент по ним
-/// заполняет метаданные файла у себя. Голый 201 клиенты считают неполным.
+/// 201 on MOVE (including finalizing a chunked upload) with ETag/OC-ETag/OC-FileId
+/// headers — like real Nextcloud: the client uses them to fill in the file's
+/// metadata locally. A bare 201 is considered incomplete by clients.
 fn move_created_response(state: &AppState, user: &str, dest: &Path) -> Response {
     let _ = user;
     let mut resp = StatusCode::CREATED.into_response();
@@ -985,8 +985,8 @@ mod tests {
     }
 }
 
-/// Multistatus для списка путей (PROPFIND и REPORT filter-files).
-/// href с учётом доступа через шару: в пространстве получателя, а не владельца.
+/// Multistatus for a list of paths (PROPFIND and REPORT filter-files).
+/// hrefs take share access into account: in the recipient's space, not the owner's.
 fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&SharedCtx>) -> String {
     match shared {
         Some(sc) => {
@@ -1007,7 +1007,7 @@ fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&Shared
     }
 }
 
-/// Обёртка фрагментов <d:response> в полный multistatus-документ.
+/// Wraps <d:response> fragments into a full multistatus document.
 fn multistatus_wrap(responses: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"          xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\">         {responses}</d:multistatus>"
@@ -1030,7 +1030,7 @@ pub(crate) fn entries_multistatus_ctx(
     resp
 }
 
-/// Собирает фрагменты <d:response> для списка путей (без обёртки multistatus).
+/// Builds <d:response> fragments for a list of paths (without the multistatus wrapper).
 fn entries_multistatus_xml(
     state: &AppState,
     user: &str,
@@ -1043,13 +1043,13 @@ fn entries_multistatus_xml(
     let mut slow_fav = 0u128;
     let mut slow_fid = 0u128;
     let mut responses = String::new();
-    // Квота считается один раз на весь ответ, а не на каждую папку.
+    // Quota is computed once for the whole response, not per folder.
     let mut quota_once: Option<(u64, u64)> = None;
     for entry in entries.iter() {
         let href = entry_href(state, user, entry, shared);
         let is_dir = entry.is_dir();
-        // Статистика папки (размер/файлы/mtime из кэша dirs) — один запрос
-        // вместо трёх (quota + folder_etag + folder_size), как было раньше.
+        // Folder stats (size/files/mtime from the dirs cache) — one query
+        // instead of three (quota + folder_etag + folder_size), as it was before.
         let t0 = std::time::Instant::now();
         let dir_stats_val = if is_dir { Some(dir_stats_cached(state, entry)) } else { None };
         slow_stats += t0.elapsed().as_millis();
@@ -1090,10 +1090,10 @@ fn entries_multistatus_xml(
         let t1 = std::time::Instant::now();
         let fid = file_id_of(state, entry);
         slow_fid += t1.elapsed().as_millis();
-        // Для папок — суммарный размер содержимого (рекурсивно), как у настоящего
-        // сервера: Android-клиент показывает oc:size для папок.
+        // For folders — total content size (recursive), like the real
+        // server: the Android client shows oc:size for folders.
         let size = if is_dir { dir_stats_val.unwrap().0 } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
-        // Превью заявляем только для картинок — их умеет отдавать /index.php/core/preview.
+        // Previews are advertised only for images — /index.php/core/preview can serve those.
         let has_preview = !is_dir
             && matches!(
                 entry
@@ -1110,7 +1110,7 @@ fn entries_multistatus_xml(
             crate::util::nc_remote_id(fid),
             if has_preview { "true" } else { "false" }
         );
-        // data-fingerprint: только на корнях синхронизации (первый entry — сам target).
+        // data-fingerprint: only on sync roots (the first entry — target itself).
         if entries.len() > 1 && entry == &entries[0] {
             props.push_str("<oc:data-fingerprint></oc:data-fingerprint>");
         }

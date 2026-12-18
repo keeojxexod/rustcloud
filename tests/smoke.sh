@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Smoke-тесты fake Nextcloud server. Запуск: ./tests/smoke.sh [BASE_URL]
-# Требуется запущенный сервер (cargo run) и curl. Пользователь demo/demo.
+# Smoke tests for the fake Nextcloud server. Run: ./tests/smoke.sh [BASE_URL]
+# Requires a running server (cargo run) and curl. User demo/demo.
 set -u
 BASE="${1:-http://127.0.0.1:8080}"
 AUTH="demo:@8F8hy234!!!"
@@ -13,7 +13,7 @@ check() { # check <name> <expected> <actual>
 }
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
-# --- базовые эндпоинты
+# --- basic endpoints
 check "status.php" 200 "$(code $BASE/status.php)"
 check "capabilities" 200 "$(code -u $AUTH $BASE/ocs/v1.php/cloud/capabilities)"
 check "ocs user v2" 200 "$(code -u $AUTH $BASE/ocs/v2.php/cloud/user)"
@@ -21,11 +21,11 @@ check "notifications 200" 200 "$(code -u $AUTH $BASE/ocs/v2.php/apps/notificatio
 check "heartbeat 204" 204 "$(code $BASE/index.php/204)"
 check "avatar 200 png" "200 image/png" "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -u $AUTH $BASE/remote.php/dav/avatars/demo/128.png)"
 
-# --- авторизация
+# --- authorization
 check "unauthorized propfind" 401 "$(code -X PROPFIND $DAV/)"
 check "bad password" 401 "$(code -u demo:WRONG -X PROPFIND $DAV/)"
 
-# --- webdav алиас /remote.php/webdav
+# --- webdav alias /remote.php/webdav
 check "webdav alias propfind" 207 "$(code -u $AUTH -X PROPFIND -H 'Depth: 0' $BASE/remote.php/webdav/)"
 
 # --- CRUD
@@ -52,7 +52,7 @@ check "copy content" "move me" "$(curl -s -u $AUTH $DAV/smoke/m3.txt)"
 check "delete file" 204 "$(code -u $AUTH -X DELETE $DAV/smoke/m3.txt)"
 check "delete missing" 404 "$(code -u $AUTH -X DELETE $DAV/smoke/m3.txt)"
 
-# --- Range (докачка)
+# --- Range (resumable downloads)
 FULL=$(curl -s -u $AUTH $DAV/smoke/range.bin)
 check "range a-b" "line2" "$(curl -s -u $AUTH -H 'Range: bytes=6-11' $DAV/smoke/range.bin)"
 check "range a-" "$(printf 'line2\nline3\n')" "$(curl -s -u $AUTH -H 'Range: bytes=6-' $DAV/smoke/range.bin)"
@@ -63,13 +63,13 @@ check "range 206 + content-range" "206 bytes 6-11/18" \
 check "accept-ranges" bytes "$(curl -s -D - -o /dev/null -u $AUTH $DAV/smoke/range.bin | grep -i accept-ranges | awk '{print $2}' | tr -d '\r')"
 check "range invalid ignored -> 200" 200 "$(code -u $AUTH -H 'Range: bytes=999-' $DAV/smoke/range.bin)"
 
-# --- ETag меняется при записи
+# --- ETag changes on write
 E1=$(curl -s -u $AUTH -X PROPFIND $DAV/smoke/range.bin | grep -o '<d:getetag>[^<]*' | cut -d'>' -f2)
 printf 'changed content\n' | curl -s -o /dev/null -u $AUTH -T - $DAV/smoke/range.bin
 E2=$(curl -s -u $AUTH -X PROPFIND $DAV/smoke/range.bin | grep -o '<d:getetag>[^<]*' | cut -d'>' -f2)
 check "etag changes on write" changed "$([ "$E1" != "$E2" ] && echo changed || echo same)"
 
-# --- If-Match (конфликты)
+# --- If-Match (conflicts)
 printf 'ifmatch v1
 ' | curl -s -o /dev/null -u $AUTH -T - $DAV/smoke/im.txt
 ET=$(curl -s -u $AUTH -X PROPFIND $DAV/smoke/im.txt | grep -o '<d:getetag>[^<]*' | cut -d'>' -f2)
@@ -95,7 +95,7 @@ check "chunk move" 201 "$(code -u $AUTH -X MOVE -H "Destination: $DAV/smoke/asse
 check "chunk assembled" "CHUNK-ACHUNK-B" "$(curl -s -u $AUTH $DAV/smoke/assembled.bin)"
 check "chunk temp cleaned" no "$([ -d "uploads/demo/$TID" ] && echo yes || echo no)"
 
-# --- квота
+# --- quota
 Q=$(curl -s -u $AUTH "$BASE/ocs/v2.php/cloud/user?format=json" | grep -o '"used":[0-9]*' | cut -d: -f2)
 check "quota used > 0" yes "$([ "${Q:-0}" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 QU=$(curl -s -u $AUTH -X PROPFIND $DAV/smoke | grep -o '<d:quota-used-bytes>[0-9]*' | grep -o '[0-9]*')
@@ -104,7 +104,7 @@ check "propfind quota used > 0" yes "$([ "${QU:-0}" -gt 0 ] 2>/dev/null && echo 
 # --- path traversal
 check "traversal blocked" 400 "$(code -u $AUTH --path-as-is "$DAV/../../server.log")"
 
-# --- notify_push websocket (python-тест с изменением файла)
+# --- notify_push websocket (python test with a file change)
 if command -v python >/dev/null; then
   if python tests/ws_test.py ${BASE#http://} >/dev/null 2>&1; then
     PASS=$((PASS+1)); echo "ok   notify_push websocket"
@@ -113,7 +113,7 @@ if command -v python >/dev/null; then
   fi
 fi
 
-# --- поиск
+# --- search
 mkdir -p data/demo && echo x > data/demo/smokefile-xyz.txt
 R=$(curl -s -u $AUTH "$BASE/ocs/v2.php/search/providers/files/search?term=smokefile-xyz&format=json" | grep -c smokefile-xyz)
 check "search finds file" 1 "$R"
@@ -121,18 +121,18 @@ R=$(curl -s -u $AUTH "$BASE/ocs/v2.php/search/providers?format=json" | grep -c '
 check "search providers" 1 "$R"
 rm -f data/demo/smokefile-xyz.txt
 
-# --- навигация
+# --- navigation
 R=$(curl -s -u $AUTH "$BASE/ocs/v2.php/core/navigation/apps?format=json" | grep -c '"id":"files"')
 check "navigation apps files" 1 "$R"
 
-# --- XML PROPFIND валиден (регрессия: потерянный закрывающий тег ломал всех клиентов)
+# --- XML PROPFIND is valid (regression: a lost closing tag broke all clients)
 curl -s -u $AUTH -X PROPFIND $DAV/ -H "Depth: 1" --data \
   '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>' \
   | python -c "import sys,xml.dom.minidom; xml.dom.minidom.parseString(sys.stdin.buffer.read())" 2>/dev/null
 check "propfind xml well-formed" 0 $?
 
 
-# ================= Регрессии (ошибки, которые уже ломали клиентов) =================
+# ================= Regressions (bugs that already broke clients) =================
 
 dir_etag() { curl -s -u $AUTH -X PROPFIND -H 'Depth: 0' "$1" | grep -o '<d:getetag>[^<]*' | head -1; }
 REG=$DAV/regress-etag
@@ -214,8 +214,8 @@ curl -s -o /dev/null -u $AUTH -X DELETE $REG/v-renamed.txt
 
 curl -s -o /dev/null -u $AUTH -X DELETE $REG
 
-# --- многопользовательский сценарий (требуется второй пользователь bob; см. README:
-#     RUSTCLOUD_ADDUSER="bob:bobpass" rustcloud --adduser + рестарт сервера) ---
+# --- multi-user scenario (requires a second user bob; see README:
+#     RUSTCLOUD_ADDUSER="bob:bobpass" rustcloud --adduser + server restart) ---
 BOB="bob:bobpass"
 if [ "$(code -u $BOB -X PROPFIND -H 'Depth: 0' "$BASE/remote.php/dav/files/bob/")" = "207" ]; then
   BOBDAV="$BASE/remote.php/dav/files/bob"
@@ -224,20 +224,20 @@ if [ "$(code -u $BOB -X PROPFIND -H 'Depth: 0' "$BASE/remote.php/dav/files/bob/"
   check "multi: bob cannot write to demo" 404 "$(printf x | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - $DAV/smoke/bob-intrusion.txt)"
   check "multi: demo cannot list bob" 404 "$(code -u $AUTH -X PROPFIND -H 'Depth: 0' $BOBDAV/)"
 
-  # изоляция активности: события demo не видны bob и наоборот
+  # activity isolation: demo's events are invisible to bob and vice versa
   curl -s -o /dev/null -u $AUTH -T - $DAV/smoke/multi-evt-$$.txt <<< "demo event"
   sleep 1
   check "multi: bob activity no demo events" 0 "$(curl -s -u $BOB "$BASE/ocs/v2.php/apps/activity/api/v2/activity/all?format=json" | grep -c multi-evt-$$.txt)"
   check "multi: demo activity has own event" yes "$(curl -s -u $AUTH "$BASE/ocs/v2.php/apps/activity/api/v2/activity/all?format=json" | grep -q multi-evt-$$.txt && echo yes || echo no)"
 
-  # user-share (shareType 0): создание и видимость в списке инициатора
+  # user-share (shareType 0): creation and visibility in the initiator's list
   SHARE=$(MSYS_NO_PATHCONV=1 curl -s -u $AUTH -X POST -H 'OCS-APIRequest: true' \
     -d "path=/smoke/multi-evt-$$.txt&shareType=0&shareWith=bob&permissions=19" \
     "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json")
   check "multi: user share created" yes "$(echo "$SHARE" | grep -q '"share_with":"bob"' && echo yes || echo no)"
   check "multi: share in initiator list" yes "$(curl -s -u $AUTH "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json" | grep -q multi-evt-$$.txt && echo yes || echo no)"
 
-  # --- приём шары получателем ---
+  # --- receiving the share as recipient ---
   check "multi: bob shared_with_me" yes "$(curl -s -u $BOB "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?shared_with_me=true&format=json" | grep -q multi-evt-$$.txt && echo yes || echo no)"
   check "multi: bob sees Shared/" 207 "$(code -u $BOB -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/files/bob/Shared/")"
   check "multi: bob lists shared file" yes "$(curl -s -u $BOB -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/files/bob/Shared/" | grep -q multi-evt-$$.txt && echo yes || echo no)"
@@ -262,10 +262,10 @@ if [ "$(code -u $BOB -X PROPFIND -H 'Depth: 0' "$BASE/remote.php/dav/files/bob/"
 
   curl -s -o /dev/null -u $AUTH -X DELETE $DAV/smoke/multi-evt-$$.txt
 else
-  echo "skip multi-user tests (нет пользователя bob; создайте: RUSTCLOUD_ADDUSER=\"bob:bobpass\" rustcloud --adduser, затем рестарт)"
+  echo "skip multi-user tests (no bob user; create it: RUSTCLOUD_ADDUSER=\"bob:bobpass\" rustcloud --adduser, then restart)"
 fi
 
-# --- уборка
+# --- cleanup
 curl -s -o /dev/null -u $AUTH -X DELETE $DAV/smoke/
 
 echo

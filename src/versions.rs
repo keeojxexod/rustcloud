@@ -1,11 +1,11 @@
-//! Версии файлов (аналог files_versions): при перезаписи/удалении файла его
-//! предыдущее содержимое сохраняется в скрытую папку <root>/.rc-versions/
-//! с зеркальной структурой путей и суффиксом .v<timestamp> (как в NC:
-//! files_versions/<rel>.v<mtime>). Доступ через DAV:
-//!   PROPFIND /remote.php/dav/versions/<user>/versions/<fileid>/  — список
+//! File versions (analogous to files_versions): when a file is overwritten/deleted, its
+//! previous content is saved to the hidden folder <root>/.rc-versions/
+//! with a mirrored path structure and the suffix .v<timestamp> (as in NC:
+//! files_versions/<rel>.v<mtime>). Access via DAV:
+//!   PROPFIND /remote.php/dav/versions/<user>/versions/<fileid>/  — list
 //!   GET/HEAD /remote.php/dav/versions/<user>/versions/<fileid>/<ts>
 //!   DELETE   /remote.php/dav/versions/<user>/versions/<fileid>/<ts>
-//!   MOVE     .../versions/<fileid>/<ts> -> .../restore/target   — восстановить
+//!   MOVE     .../versions/<fileid>/<ts> -> .../restore/target   — restore
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,10 +20,10 @@ use crate::util::*;
 
 pub(crate) const VERSIONS_DIR: &str = ".rustcloud/versions";
 pub(crate) const OLD_VERSIONS_DIR: &str = ".rc-versions";
-/// Максимум версий на файл (старые вытесняются).
+/// Maximum versions per file (oldest are evicted).
 const MAX_VERSIONS: usize = 20;
 
-/// Разовая миграция старого каталога версий .rc-versions -> .rustcloud/versions.
+/// One-time migration of the old versions directory .rc-versions -> .rustcloud/versions.
 pub(crate) fn migrate_old_versions(state: &AppState) {
     for root in state.all_roots() {
         let old = root.join(OLD_VERSIONS_DIR);
@@ -44,7 +44,7 @@ fn versions_root(state: &AppState, user: &str) -> PathBuf {
     state.user_root(user).join(VERSIONS_DIR)
 }
 
-/// Путь файла версий для данного файла: <root>/.rc-versions/<rel>.v<ts>.
+/// Version file path for the given file: <root>/.rc-versions/<rel>.v<ts>.
 fn version_file(state: &AppState, user: &str, current: &Path, ts: u64) -> PathBuf {
     let root = state.user_root(user);
     let rel = current.strip_prefix(&root).unwrap_or(current);
@@ -63,7 +63,7 @@ fn rel_of_version(state: &AppState, user: &str, vpath: &Path) -> Option<String> 
     }
 }
 
-/// Сохранить текущее содержимое файла как версию (перед перезаписью/удалением).
+/// Save the file's current content as a version (before overwrite/deletion).
 pub(crate) fn save(state: &AppState, user: &str, current: &Path) {
     let Ok(md) = fs::metadata(current) else { return };
     if md.is_dir() {
@@ -80,7 +80,7 @@ pub(crate) fn save(state: &AppState, user: &str, current: &Path) {
     }
     let dst = version_file(state, user, current, ts);
     if dst.exists() {
-        return; // версия с этим mtime уже есть
+        return; // a version with this mtime already exists
     }
     if let Some(parent) = dst.parent() {
         let _ = fs::create_dir_all(parent);
@@ -90,7 +90,7 @@ pub(crate) fn save(state: &AppState, user: &str, current: &Path) {
     }
 }
 
-/// Оставить только MAX_VERSIONS последних версий файла.
+/// Keep only the last MAX_VERSIONS of the file.
 fn prune(state: &AppState, user: &str, current: &Path) {
     let mut vers: Vec<(u64, PathBuf)> = list_versions(state, user, current)
         .into_iter()
@@ -106,7 +106,7 @@ fn prune(state: &AppState, user: &str, current: &Path) {
     }
 }
 
-/// Список (ts, size, path) версий файла, по возрастанию ts.
+/// List of (ts, size, path) versions of a file, ascending by ts.
 fn list_versions(state: &AppState, user: &str, current: &Path) -> Vec<(u64, u64, PathBuf)> {
     let root = state.user_root(user);
     let rel = match current.strip_prefix(&root) {
@@ -134,7 +134,7 @@ fn list_versions(state: &AppState, user: &str, current: &Path) -> Vec<(u64, u64,
     out
 }
 
-/// При MOVE/переименовании переносим версии файла или поддерева папки.
+/// On MOVE/rename, move the versions of a file or a folder subtree.
 pub(crate) fn move_versions(state: &AppState, user: &str, from: &Path, to: &Path) {
     let root = state.user_root(user);
     let (rel_from, rel_to) = match (from.strip_prefix(&root), to.strip_prefix(&root)) {
@@ -161,9 +161,9 @@ pub(crate) fn move_versions(state: &AppState, user: &str, from: &Path, to: &Path
     }
     for vp in scan_matching(state, user, &vroot, &rel_from) {
         let Some(rel) = rel_of_version(state, user, &vp) else { continue };
-        // Сохраняем суффикс ".v<ts>": rel_of_version возвращает путь БЕЗ него.
-        // "v.txt.v123" -> "v-renamed.txt.v123", а не "v-renamed.txt" (иначе
-        // версии после переименования теряются/ломаются).
+        // Keep the ".v<ts>" suffix: rel_of_version returns the path WITHOUT it.
+        // "v.txt.v123" -> "v-renamed.txt.v123", not "v-renamed.txt" (otherwise
+        // versions after renaming are lost/broken).
         let fname = vp.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let from_name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Some(suffix) = fname.strip_prefix(&from_name) else { continue };
@@ -176,7 +176,7 @@ pub(crate) fn move_versions(state: &AppState, user: &str, from: &Path, to: &Path
     }
 }
 
-/// Удалить все версии файла (при окончательном стирании из корзины).
+/// Delete all versions of a file (on permanent erase from the trash bin).
 pub(crate) fn purge(state: &AppState, user: &str, current: &Path) {
     for (_, _, p) in list_versions(state, user, current) {
         let _ = fs::remove_file(p);
@@ -235,7 +235,7 @@ fn entry_xml(href: &str, ts: u64, size: u64, mime: &str, etag: &str) -> String {
     )
 }
 
-/// Хендлер /remote.php/dav/versions/{*rest}.
+/// Handler for /remote.php/dav/versions/{*rest}.
 pub(crate) async fn handler(
     State(state): State<AppState>,
     method: Method,
@@ -248,8 +248,8 @@ pub(crate) async fn handler(
     };
     let parts: Vec<String> = rest.split('/').filter(|s| !s.is_empty()).map(url_decode).collect();
     let mut segs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
-    // Терпимость к URLs вида //remote.php/dav/versions/... (двойной слэш
-    // даёт {*rest} ведущий '/'): сбрасываем префикс remote.php/dav.
+    // Tolerate URLs like //remote.php/dav/versions/... (the double slash
+    // gives {*rest} a leading '/'): strip the remote.php/dav prefix.
     if segs.first() == Some(&"remote.php") {
         let n = if segs.get(1).copied() == Some("dav") { 2 } else { 1 };
         segs.drain(..n);
@@ -257,8 +257,8 @@ pub(crate) async fn handler(
     let m = method.as_str();
     let uroot = state.user_root(&user);
 
-    // Формы: [user, "versions", fid] | [user, "versions", fid, ts]
-    //        | [user, "restore", ...] (цель MOVE — отвечаем 200).
+    // Shapes: [user, "versions", fid] | [user, "versions", fid, ts]
+    //         | [user, "restore", ...] (a MOVE target — respond 200).
     match (m, segs.as_slice()) {
         (_, [u, "restore", ..]) if *u == user => match m {
             "MOVE" => StatusCode::NO_CONTENT.into_response(),
@@ -278,7 +278,7 @@ pub(crate) async fn handler(
             );
             let depth = headers.get("Depth").and_then(|v| v.to_str().ok()).unwrap_or("0");
             if depth != "0" {
-                // Текущая версия (как у NC: revisionId = текущий mtime).
+                // Current version (as in NC: revisionId = current mtime).
                 if let Ok(md) = fs::metadata(&path) {
                     let ts = md
                         .modified()
@@ -314,7 +314,7 @@ pub(crate) async fn handler(
             let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
-            // Текущая версия: ts совпадает с текущим mtime -> отдаём сам файл.
+            // Current version: ts matches the current mtime -> serve the file itself.
             let cur_ts = fs::metadata(&path)
                 .ok()
                 .and_then(|md| md.modified().ok())
@@ -350,7 +350,7 @@ pub(crate) async fn handler(
             }
         }
         ("MOVE", [u, "versions", fid, ts]) if *u == user => {
-            // Восстановление: Destination = /remote.php/dav/versions/<user>/restore/target.
+            // Restore: Destination = /remote.php/dav/versions/<user>/restore/target.
             let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
@@ -361,7 +361,7 @@ pub(crate) async fn handler(
             if !vpath.exists() {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            // Перед восстановлением текущее содержимое тоже сохраняем как версию.
+            // Before restoring, save the current content as a version too.
             save(&state, &user, &path);
             match fs::copy(&vpath, &path) {
                 Ok(_) => {

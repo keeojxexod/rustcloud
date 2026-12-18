@@ -1,4 +1,4 @@
-//! Индекс хранилища в SQLite: рекурсивные размеры папок, события ФС, etag папок.
+//! SQLite storage index: recursive folder sizes, FS events, folder etags.
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -28,17 +28,17 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
     total
 }
 
-/// Парсит "Range: bytes=a-b" | "bytes=a-" | "bytes=-N" с учётом размера файла
+/// Parses "Range: bytes=a-b" | "bytes=a-" | "bytes=-N" given the file size
 
-/// -> Some((start, end включительно)) или None (включая невалидные диапазоны).
+/// -> Some((start, end inclusive)) or None (including invalid ranges).
 
-/// Открыть/создать индекс и синхронизировать его с диском.
+/// Open/create the index and synchronize it with disk.
 pub(crate) fn db_init(state: &AppState) {
     let db_path = state.data_dir.join("index.db");
     let conn = open_with_defaults(rusqlite::Connection::open(&db_path)
         .unwrap_or_else(|e| panic!("index: не удалось открыть {}: {e}", db_path.display())));
-    // Память под педж-кэш ограничена, не растёт с числом файлов.
-    let _ = conn.pragma_update(None, "cache_size", -8192); // 8 МБ
+    // Page-cache memory is bounded, does not grow with the number of files.
+    let _ = conn.pragma_update(None, "cache_size", -8192); // 8 MB
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS files(
              path  TEXT PRIMARY KEY,
@@ -72,15 +72,16 @@ pub(crate) fn db_init(state: &AppState) {
          CREATE INDEX IF NOT EXISTS activity_user ON activity(user, id DESC);",
     )
     .expect("index: схема");
-    // Полный обход — только при старте. Дерево сканируем в несколько потоков
-    // (по верхнеуровневым веткам каждого корня), агрегаты считаем одним
-    // обходом снизу вверх. Пока идёт перестройка, клиенты ждут на мьютексе БД.
+    // Full walk — only at startup. The tree is scanned in several threads
+    // (one per top-level branch of each root); aggregates are computed in a
+    // single bottom-up pass. While the rebuild is running, clients wait on
+    // the DB mutex.
     let t0 = std::time::Instant::now();
     let mut files: Vec<(String, u64, i64)> = Vec::new();
     let mut dirs: Vec<(String, u64, i64, i64)> = Vec::new();
     {
-        // Верхнеуровневые записи каждого корня: каждую папку сканируем
-        // в своём потоке, файлы верхнего уровня — в главном потоке.
+        // Top-level entries of each root: each folder is scanned in its own
+        // thread, top-level files are handled in the main thread.
         let mut branches: Vec<PathBuf> = Vec::new();
         for root in state.all_roots() {
             if let Ok(rd) = fs::read_dir(&root) {
@@ -112,7 +113,7 @@ pub(crate) fn db_init(state: &AppState) {
                             let mut f = Vec::new();
                             let mut d = Vec::new();
                             let totals = scan_subtree(&b, &mut f, &mut d);
-                            // Строка и для самой ветки (верхнеуровневой папки).
+                            // A row for the branch itself (top-level folder) too.
                             d.push((path_str(&b), totals.0, totals.1 as i64, totals.2));
                             (f, d)
                         })
@@ -150,8 +151,8 @@ pub(crate) fn db_init(state: &AppState) {
         for (p, size, nfiles, maxmtime) in &dirs {
             let _ = stmt.execute(rusqlite::params![p, size, nfiles, maxmtime]);
         }
-        // Корень каждого хранилища: агрегат = все файлы поддерева (files уже
-        // содержит всё), плюс mtime самих папок и корня.
+        // Root of each storage: aggregate = all files of the subtree (files
+        // already contains everything), plus the mtimes of the folders and the root.
         for root in state.all_roots() {
             let rp = path_str(&root);
             let mut rsize = 0u64;
@@ -182,8 +183,8 @@ pub(crate) fn db_init(state: &AppState) {
     let _ = conn.execute("COMMIT", []);
     eprintln!("index: перестройка завершена за {}мс", t0.elapsed().as_millis());
     *state.db.lock().unwrap() = conn;
-    // Пул читателей: читающие запросы (PROPFIND/favorite/fileid) идут через
-    // отдельные соединения и в WAL-режиме не ждут мьютекс писателя.
+    // Reader pool: read queries (PROPFIND/favorite/fileid) go through
+    // separate connections and, in WAL mode, do not wait for the writer mutex.
     let readers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     let mut pool = state.db_read.lock().unwrap();
     pool.clear();
@@ -194,10 +195,10 @@ pub(crate) fn db_init(state: &AppState) {
     }
 }
 
-/// Выполнить читающий запрос через пул read-only соединений (WAL):
-/// читатели не блокируют друг друга и не ждут мьютекс писателя.
-/// Если пул пуст (до db_init или все заняты) — открывается временное
-/// соединение, которое после запроса закрывается.
+/// Run a read query through the pool of read-only connections (WAL):
+/// readers do not block each other and do not wait for the writer mutex.
+/// If the pool is empty (before db_init or all connections busy) — a temporary
+/// connection is opened and closed after the query.
 pub(crate) fn read_conn<T>(state: &AppState, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
     let popped = state.db_read.lock().unwrap().pop();
     match popped {
@@ -213,7 +214,7 @@ pub(crate) fn read_conn<T>(state: &AppState, f: impl FnOnce(&rusqlite::Connectio
                     let c = open_with_defaults(c);
                     f(&c)
                 }
-                // Файла БД ещё нет (ранний старт) — общий соединением под мьютексом.
+                // The DB file does not exist yet (early startup) — shared connection under the mutex.
                 Err(_) => {
                     let conn = state.db.lock().unwrap();
                     f(&conn)
@@ -223,11 +224,11 @@ pub(crate) fn read_conn<T>(state: &AppState, f: impl FnOnce(&rusqlite::Connectio
     }
 }
 
-/// Общие прагмы для свежеоткрытого соединения (WAL + busy_timeout).
+/// Common pragmas for a freshly opened connection (WAL + busy_timeout).
 pub(crate) fn open_with_defaults(conn: rusqlite::Connection) -> rusqlite::Connection {
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
-    // Ждём блокировку вместо мгновенного SQLITE_BUSY (параллельные записи
-    // из watcher/activity/threads по отдельным соединениям).
+    // Wait for the lock instead of failing instantly with SQLITE_BUSY (parallel
+    // writes from watcher/activity/threads over separate connections).
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     conn
 }
@@ -236,11 +237,11 @@ pub(crate) fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// Локальное время для строк лога: "2026-12-11 09:41:23".
+/// Local time for log lines: "2026-12-11 09:41:23".
 
-/// Рекурсивное поддерево, посчитанное одним обходом снизу вверх:
-/// (список файлов, агрегаты каждой папки). O(n) вместо O(n·d) при
-/// повторных dir_stats для каждой папки.
+/// A subtree computed recursively in one bottom-up pass:
+/// (list of files, aggregates of each folder). O(n) instead of O(n·d) for
+/// repeated dir_stats for each folder.
 fn scan_subtree(
     dir: &Path,
     files: &mut Vec<(String, u64, i64)>,
@@ -248,7 +249,7 @@ fn scan_subtree(
 ) -> (u64, u64, i64) {
     let mut size = 0u64;
     let mut nfiles = 0u64;
-    // База — mtime самой папки (иначе etag всех пустых папок одинаков).
+    // Base is the folder's own mtime (otherwise all empty folders get the same etag).
     let mut maxmtime = fs::metadata(dir)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -258,7 +259,7 @@ fn scan_subtree(
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();
-            // Системные скрытые папки (.rc-*, .rustcloud) в индекс не попадают.
+            // System hidden folders (.rc-*, .rustcloud) are not included in the index.
             if p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
                 continue;
             }
@@ -286,7 +287,7 @@ fn scan_subtree(
     (size, nfiles, maxmtime)
 }
 
-/// Все папки, включая корень.
+/// All folders, including the root.
 
 pub(crate) fn all_dirs(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![root.to_path_buf()];
@@ -304,7 +305,7 @@ pub(crate) fn all_dirs(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Точечное применение события ФС к индексу.
+/// Apply a single FS event to the index.
 
 pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
     use notify::EventKind;
@@ -313,7 +314,7 @@ pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
             EventKind::Remove(_) => db_remove_prefix(state, path),
             EventKind::Create(_) | EventKind::Modify(_) => {
                 if path.is_dir() {
-                    // Новая папка: регистрируем её и все файлы внутри.
+                    // New folder: register it and all files inside.
                     let conn = state.db.lock().unwrap();
                     let (size, nfiles, maxmtime) = dir_stats(path);
                     let _ = conn.execute(
@@ -336,7 +337,7 @@ pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
 }
 
 pub(crate) fn update_file(state: &AppState, path: &Path) {
-    // Системные скрытые пути (.rc-*) не индексируем.
+    // System hidden paths (.rc-*) are not indexed.
     if path.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
         return;
     }
@@ -354,7 +355,7 @@ pub(crate) fn update_file(state: &AppState, path: &Path) {
     upsert_file(&conn, &state.root_of(path), &path_str(path), md.len(), mtime);
 }
 
-/// Вставить/обновить файл и поправить агрегаты всех папок-предков.
+/// Insert/update a file and fix the aggregates of all ancestor folders.
 
 pub(crate) fn upsert_file(conn: &rusqlite::Connection, root: &Path, path: &str, size: u64, mtime: i64) {
     let (old_size, existed): (i64, bool) = conn
@@ -375,7 +376,7 @@ pub(crate) fn upsert_file(conn: &rusqlite::Connection, root: &Path, path: &str, 
     );
 }
 
-/// Удалить файл/папку (вместе с содержимым) из индекса.
+/// Remove a file/folder (with its contents) from the index.
 
 pub(crate) fn db_remove_prefix(state: &AppState, path: &Path) {
     let prefix = path_str(path);
@@ -393,12 +394,12 @@ pub(crate) fn db_remove_prefix(state: &AppState, path: &Path) {
         .unwrap_or((0, 0));
     let _ = conn.execute("DELETE FROM files WHERE path LIKE ?1 ESCAPE '\\'", [&pattern]);
     let _ = conn.execute("DELETE FROM dirs WHERE path = ?1", [prefix]);
-    // Маппинг fileid удаляемых файлов больше не нужен.
+    // The fileid mapping of removed files is no longer needed.
     let _ = conn.execute("DELETE FROM fileids WHERE path LIKE ?1 ESCAPE '\\'", [&pattern]);
     adjust_dirs(&conn, &state.root_of(path), path, -removed, -nremoved, 0);
 }
 
-/// Обновить агрегаты (size, nfiles, maxmtime) всех папок-предков до корня хранилища.
+/// Update the aggregates (size, nfiles, maxmtime) of all ancestor folders up to the storage root.
 
 pub(crate) fn adjust_dirs(
     conn: &rusqlite::Connection,
@@ -408,7 +409,7 @@ pub(crate) fn adjust_dirs(
     count_delta: i64,
     mtime: i64,
 ) {
-    // mtime > 0 — только продление etag-цепочки предков (MKCOL/MOVE), без size/count.
+    // mtime > 0 — only extends the ancestors' etag chain (MKCOL/MOVE), without size/count.
     if size_delta == 0 && count_delta == 0 && mtime == 0 {
         return;
     }
@@ -428,13 +429,13 @@ pub(crate) fn adjust_dirs(
     }
 }
 
-/// Рекурсивные агрегаты папки прямым обходом (используется при старте/промахе).
+/// Recursive aggregates of a folder via a direct walk (used at startup/on cache miss).
 
 pub(crate) fn dir_stats(dir: &Path) -> (u64, u64, i64) {
     let mut size = 0u64;
     let mut nfiles = 0u64;
-    // Базой берём mtime самой папки: иначе etag всех пустых папок
-    // одинаковый (maxmtime=0) и не меняется никогда.
+    // The base is the folder's own mtime: otherwise all empty folders have
+    // the same etag (maxmtime=0) and it never changes.
     let mut maxmtime = fs::metadata(dir)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -465,14 +466,14 @@ pub(crate) fn dir_stats(dir: &Path) -> (u64, u64, i64) {
     (size, nfiles, maxmtime)
 }
 
-/// Размер папки: из индекса; при промахе — прямой обход (новая папка до события).
+/// Folder size: from the index; on miss — direct walk (a new folder before the event).
 
 pub(crate) fn folder_size(state: &AppState, dir: &Path) -> u64 {
     dir_stats_cached(state, dir).0
 }
 
-/// Размер/число файлов/maxmtime папки: из кэша dirs, при промахе — обход ФС
-/// БЕЗ удержания блокировки БД (иначе зависают все PROPFIND и push).
+/// Folder size/file count/maxmtime: from the dirs cache; on miss — a FS walk
+/// WITHOUT holding the DB lock (otherwise all PROPFINDs and pushes hang).
 pub(crate) fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) {
     let ps = path_str(dir);
     let cached: Option<(i64, i64, i64)> = read_conn(state, |conn| {
@@ -495,14 +496,14 @@ pub(crate) fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) 
     stats
 }
 
-/// Рекурсивный обход папки: (размер, число файлов, max mtime) — см. dir_stats ниже.
+/// Recursive folder walk: (size, file count, max mtime) — see dir_stats below.
 
-/// Etag папки, отражающий всё её поддерево: меняется при любом изменении
+/// Folder etag reflecting its entire subtree: changes on any change
 
-/// внутри, как у настоящего сервера ("пузырится" до корня).
+/// inside, like a real server ("bubbles up" to the root).
 
 pub(crate) fn folder_etag(state: &AppState, dir: &Path) -> String {
-    // Кэш смотрим под блокировкой, но обход ФС при промахе — после её снятия.
+    // The cache is read under the lock, but the FS walk on a miss happens after releasing it.
     let row: Option<(i64, i64, i64)> = {
         let conn = state.db.lock().unwrap();
         conn.query_row(
@@ -516,7 +517,7 @@ pub(crate) fn folder_etag(state: &AppState, dir: &Path) -> String {
         Some((size, nfiles, maxmtime)) => {
             etag_from_stats(size.max(0) as u64, nfiles.max(0) as u64, maxmtime)
         }
-        // Промах (папка ещё не в индексе): считаем прямым обходом.
+        // Miss (the folder is not in the index yet): compute via a direct walk.
         None => {
             let (s, n, m) = dir_stats(dir);
             etag_from_stats(s, n, m)
@@ -524,11 +525,11 @@ pub(crate) fn folder_etag(state: &AppState, dir: &Path) -> String {
     }
 }
 
-/// Nonce запуска сервера: с каждым рестартом все etag папок меняются, и
+/// Server-start nonce: with each restart all folder etags change, and
 
-/// клиенты гарантированно делают полный рескан (лечит застрявшие журналы).
+/// clients are guaranteed to do a full rescan (fixes stuck journals).
 
-/// Полный снимок дерева (резерв для принудительной пересборки индекса).
+/// Full snapshot of the tree (backup for forced index rebuild).
 #[allow(dead_code)]
 pub(crate) fn collect_snapshot(dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, (u64, i64)>) {
     if let Ok(rd) = fs::read_dir(dir) {
@@ -552,7 +553,7 @@ pub(crate) fn collect_snapshot(dir: &Path, out: &mut std::collections::BTreeMap<
 }
 
 
-/// Избранное файла/папки (oc:favorite): читаем из БД.
+/// File/folder favorite flag (oc:favorite): read from the DB.
 
 pub(crate) fn favorite_get(state: &AppState, path: &Path) -> bool {
     read_conn(state, |conn| {
@@ -566,7 +567,7 @@ pub(crate) fn favorite_get(state: &AppState, path: &Path) -> bool {
     })
 }
 
-/// Установить/снять избранное.
+/// Set/clear the favorite flag.
 
 pub(crate) fn favorite_set(state: &AppState, path: &Path, fav: bool) {
     let conn = state.db.lock().unwrap();
@@ -580,7 +581,7 @@ pub(crate) fn favorite_set(state: &AppState, path: &Path, fav: bool) {
     }
 }
 
-/// При переименовании/перемещении — переносим признак избранного за файлом.
+/// On rename/move — move the favorite flag along with the file.
 
 pub(crate) fn favorite_move(state: &AppState, from: &Path, to: &Path) {
     let conn = state.db.lock().unwrap();
@@ -590,8 +591,8 @@ pub(crate) fn favorite_move(state: &AppState, from: &Path, to: &Path) {
     );
 }
 
-/// Стабильный fileid: берём из таблицы fileids, при отсутствии — вычисляем
-/// хеш и запоминаем (переживает переименования через fileid_move).
+/// Stable fileid: taken from the fileids table; if absent — a hash is
+/// computed and remembered (survives renames via fileid_move).
 pub(crate) fn fileid_get_or_create(state: &AppState, path: &Path, fallback: u64) -> u64 {
     let ps = path_str(path);
     let known = read_conn(state, |conn| {
@@ -613,8 +614,8 @@ pub(crate) fn fileid_get_or_create(state: &AppState, path: &Path, fallback: u64)
     fallback
 }
 
-/// При MOVE файл сохраняет свой fileid (как у настоящего Nextcloud).
-/// Для папки переносится маппинг всего поддерева.
+/// On MOVE a file keeps its fileid (like real Nextcloud).
+/// For a folder the mapping of the whole subtree is moved.
 pub(crate) fn fileid_move(state: &AppState, from: &Path, to: &Path) {
     let fs = path_str(from);
     let ts = path_str(to);
@@ -634,7 +635,7 @@ pub(crate) fn fileid_move(state: &AppState, from: &Path, to: &Path) {
     );
 }
 
-/// При MOVE/переименовании папки переносим её строки в кэше dirs (поддерево).
+/// On MOVE/rename of a folder its rows in the dirs cache (subtree) are moved too.
 pub(crate) fn dirs_move(state: &AppState, from: &Path, to: &Path) {
     let fs_ = path_str(from);
     let ts_ = path_str(to);
@@ -662,7 +663,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    /// Тестовое состояние: временный каталог с файловым index.db и пулом читателей.
+    /// Test state: a temporary directory with a file-backed index.db and a reader pool.
     fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "rustcloud-test-{}-{}",
@@ -720,8 +721,9 @@ mod tests {
 
     #[test]
     fn readers_do_not_block_on_writer() {
-        // Писатель долго держит мьютекс общей БД; читатель через пул обязан
-        // уложиться в разумное время (это и лечит тормоза PROPFIND).
+        // The writer holds the shared DB mutex for a long time; the reader via
+        // the pool must finish within a reasonable time (this is what fixes
+        // slow PROPFINDs).
         let (state, dir) = test_state("noblk");
         db_init(&state);
         let p = state.user_root("test").join("c.txt");
@@ -742,8 +744,8 @@ mod tests {
 
     #[test]
     fn concurrent_readers_and_writer() {
-        // Многопользовательский сценарий: несколько читателей + писатель
-        // одновременно; без зависаний и с согласованным результатом.
+        // Multi-user scenario: several readers + a writer at the same time;
+        // no hangs and a consistent result.
         let (state, dir) = test_state("conc");
         db_init(&state);
         let root = state.user_root("test");
@@ -764,7 +766,7 @@ mod tests {
                     }
                 });
             }
-            // Писатель параллельно ставит избранное.
+            // The writer sets favorites in parallel.
             s.spawn(|| {
                 for i in 0..20 {
                     let p = root.join(format!("f{i}.txt"));
@@ -772,7 +774,7 @@ mod tests {
                 }
             });
         });
-        // После завершения писателя читатель видит все значения.
+        // After the writer finishes, the reader sees all values.
         for i in 0..20 {
             let p = root.join(format!("f{i}.txt"));
             assert_eq!(favorite_get(&state, &p), i % 2 == 0);
@@ -786,8 +788,8 @@ mod tests {
         db_init(&state);
         let pool_len = state.db_read.lock().unwrap().len();
         assert!(pool_len >= 1, "db_init должен наполнить пул читателей");
-        // Параллельные читатели: пул опустошается, открываются временные
-        // соединения, пул восстанавливается.
+        // Parallel readers: the pool is drained, temporary connections are
+        // opened, the pool is restored.
         std::thread::scope(|s| {
             for _ in 0..(pool_len * 3) {
                 s.spawn(|| {

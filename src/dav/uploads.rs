@@ -13,7 +13,7 @@ use crate::util::*;
 use crate::auth::*;
 pub(crate) const UPLOADS_BASE: &str = "/remote.php/dav/uploads";
 
-/// Разбирает /remote.php/dav/uploads/<user>/<id>[/<chunk>] -> (user, Path).
+/// Parses /remote.php/dav/uploads/<user>/<id>[/<chunk>] -> (user, Path).
 
 pub(crate) fn uploads_user_and_path(state: &AppState, uri: &Uri) -> Result<Option<(String, PathBuf)>, ()> {
     let rest = path_of(uri);
@@ -29,7 +29,7 @@ pub(crate) fn uploads_user_and_path(state: &AppState, uri: &Uri) -> Result<Optio
     let sub_parts: Vec<&str> = sub.split('/').filter(|s| !s.is_empty()).collect();
     let mut parts = vec![user];
     parts.extend(sub_parts);
-    // Проверка traversal: лексическая (канонизировать нельзя — пути ещё не существуют).
+    // Traversal check: lexical (canonicalization impossible — paths don't exist yet).
     let mut target = state.uploads_root.clone();
     for p in &parts {
         if *p == ".." || p.contains('\\') || p.contains(':') {
@@ -40,7 +40,7 @@ pub(crate) fn uploads_user_and_path(state: &AppState, uri: &Uri) -> Result<Optio
     Ok(Some((user.to_string(), target)))
 }
 
-/// Разбирает Destination (абсолютный URL или путь) в путь внутри хранилища файлов.
+/// Parses Destination (absolute URL or path) into a path inside the file storage.
 
 pub(crate) fn resolve_destination_file(state: &AppState, dest: &str) -> Option<PathBuf> {
     let path = parse_destination_path(dest);
@@ -73,8 +73,8 @@ pub(crate) async fn uploads_handler(
         return resp;
     }
 
-    // PROPFIND: листинг уже загруженных чанков (для возобновления). Отдаём
-    // размер каждого чанка; имена чанков клиент сортирует сам.
+    // PROPFIND: listing of already uploaded chunks (for resuming). We return
+    // each chunk's size; the client sorts chunk names itself.
     if m == "PROPFIND" {
         if !target.exists() {
             return StatusCode::NOT_FOUND.into_response();
@@ -126,7 +126,7 @@ pub(crate) async fn uploads_handler(
     }
 
     if m == "PUT" {
-        // PUT чанка: <id>/<номер чанка>.
+        // PUT of a chunk: <id>/<chunk number>.
         if !target.parent().map(|p| p.is_dir()).unwrap_or(false) {
             return StatusCode::CONFLICT.into_response();
         }
@@ -147,7 +147,7 @@ pub(crate) async fn uploads_handler(
     }
 
     if m == "MOVE" {
-        // MOVE <id>/.file (или самой папки <id>) с Destination: склеиваем чанки.
+        // MOVE <id>/.file (or the <id> folder itself) with Destination: join the chunks.
         let folder = if target.is_dir() { target.clone() } else { target.parent().map(|p| p.to_path_buf()).unwrap_or(target.clone()) };
         if !folder.is_dir() {
             return StatusCode::CONFLICT.into_response();
@@ -159,7 +159,7 @@ pub(crate) async fn uploads_handler(
         else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        // Собираем чанки по алфавиту имён (клиент шлёт их с ведущими нулями).
+        // Assemble chunks alphabetically by name (the client sends them zero-padded).
         let mut chunks: Vec<PathBuf> = fs::read_dir(&folder)
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
@@ -197,7 +197,7 @@ pub(crate) async fn uploads_handler(
             let _ = fs::remove_file(&dest);
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
-        // X-OC-MTime при сборке: клиент шлёт его в MOVE (modtime финального файла).
+        // X-OC-MTime during assembly: the client sends it in MOVE (modtime of the final file).
         if let Some(v) = headers.get("X-OC-MTime").and_then(|v| v.to_str().ok()) {
             if let Ok(secs) = v.parse::<u64>() {
                 if set_mtime(&dest, secs).is_ok() {

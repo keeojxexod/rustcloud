@@ -1,19 +1,19 @@
-//! Rustcloud — лёгкий файловый сервер, совместимый с клиентами Nextcloud
-//! (Rust-порт Python-эталона fake-server/server.py).
-//! Спецификация: SPEC-RUST.md рядом.
+//! Rustcloud — a lightweight file server compatible with Nextcloud clients
+//! (Rust port of the Python reference fake-server/server.py).
+//! Specification: see SPEC-RUST.md alongside.
 //!
-//! Структура:
-//! - `config`  — чтение config.json / CLI-аргументов;
-//! - `state`   — общее состояние (AppState) и типы push-уведомлений;
-//! - `auth`    — Basic-аутентификация;
-//! - `util`    — вспомогательные функции (etag, даты, кодирование, mime);
-//! - `index`   — SQLite-индекс хранилища (размеры папок, события ФС);
-//! - `watcher` — наблюдатель файловой системы;
+//! Structure:
+//! - `config`  — reading config.json / CLI arguments;
+//! - `state`   — shared state (AppState) and push notification types;
+//! - `auth`    — Basic authentication;
+//! - `util`    — helper functions (etag, dates, encoding, mime);
+//! - `index`   — SQLite index of the storage (folder sizes, FS events);
+//! - `watcher` — file system watcher;
 //! - `push`    — notify_push (WebSocket);
 //! - `login`   — Login Flow v2;
-//! - `dav`     — WebDAV /remote.php/dav/files (+ подпапка uploads);
-//! - `ocs`     — OCS-эндпоинты (capabilities, user, поиск);
-//! - `web`     — прочее (status.php, heartbeat, аватар, логирование).
+//! - `dav`     — WebDAV /remote.php/dav/files (+ uploads subfolder);
+//! - `ocs`     — OCS endpoints (capabilities, user, search);
+//! - `web`     — the rest (status.php, heartbeat, avatar, logging).
 
 mod auth;
 mod activity;
@@ -57,15 +57,16 @@ use shares::{shares_create, shares_delete, shares_list};
 use web::{app_icon_svg, avatar, heartbeat, index, log_requests, photos_albums, preview, status_php};
 use util::init_etag_salt;
 
-/// Разовая миграция из старой схемы (файлы рядом с бинарём / в папке проекта)
-/// в каталог данных приложения. Выполняется только если там ещё нет config.json.
+/// One-time migration from the old layout (files next to the binary / in the
+/// project folder) into the app data directory. Runs only if config.json is
+/// not there yet.
 fn migrate_legacy_files(data_dir: &Path) {
     let new_config = data_dir.join("config.json");
     let new_db = data_dir.join("index.db");
     if new_config.exists() || new_db.exists() {
         return;
     }
-    // Старые места: текущая директория и рядом с бинарём (target/release → проект).
+    // Legacy locations: current directory and next to the binary (target/release → project).
     let legacy_dirs: Vec<PathBuf> = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().and_then(|d| d.ancestors().nth(3)).map(|a| a.to_path_buf()))
@@ -88,8 +89,8 @@ fn migrate_legacy_files(data_dir: &Path) {
         for sub in ["previews", "uploads"] {
             let _ = copy_dir_recursive(&dir.join(sub), &data_dir.join(sub));
         }
-        // Относительный storage_root старого конфига указывал на папку проекта —
-        // переписываем на абсолютный путь, иначе хранилище окажется пустым.
+        // The old config's relative storage_root pointed to the project folder —
+        // rewrite it to an absolute path, otherwise the storage would be empty.
         let cfg_file = data_dir.join("config.json");
         if let Ok(raw) = fs::read_to_string(&cfg_file) {
             if let Ok(mut cfg) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -129,9 +130,9 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 #[tokio::main]
 async fn main() {
-    // Каталог данных приложения: %APPDATA%\rustcloud (Windows) или
-    // $XDG_CONFIG_HOME/rustcloud → ~/.config/rustcloud (Linux). Там лежат
-    // config.json, index.db, previews/, uploads/, .etag-salt и rustcloud.log.
+    // App data directory: %APPDATA%\rustcloud (Windows) or
+    // $XDG_CONFIG_HOME/rustcloud → ~/.config/rustcloud (Linux). It holds
+    // config.json, index.db, previews/, uploads/, .etag-salt and rustcloud.log.
     let data_dir = dirs::config_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
@@ -140,7 +141,7 @@ async fn main() {
     migrate_legacy_files(&data_dir);
 
     // CLI: rustcloud [--port N] [--host IP] | --adduser | stop
-    // Без аргументов берётся config.json из каталога данных.
+    // With no arguments, config.json is read from the data directory.
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -149,14 +150,14 @@ async fn main() {
     let cli_port = arg("--port");
     let add_user = args.iter().any(|a| a == "--adduser");
 
-    // rustcloud stop — штатная остановка запущенного сервера (по pid-файлу).
+    // rustcloud stop — graceful shutdown of a running server (via pid file).
     if args.iter().any(|a| a == "stop" || a == "--stop") {
         setup::stop_server(&data_dir);
         return;
     }
 
-    // Режим --adduser: добавить пользователя в index.db и завершиться (без сервера).
-    // Работает и при запущенном сервере — тот подхватит пользователя после рестарта.
+    // --adduser mode: add a user to index.db and exit (no server).
+    // Works while the server is running too — it picks the user up after restart.
     if add_user {
         let db_path = data_dir.join("index.db");
         let (users, _) = if db_path.exists() {
@@ -164,7 +165,7 @@ async fn main() {
         } else {
             (HashMap::new(), HashMap::new())
         };
-        // Неинтерактивный вариант для скриптов: RUSTCLOUD_ADDUSER="логин:пароль[:папка]".
+        // Non-interactive variant for scripts: RUSTCLOUD_ADDUSER="login:password[:folder]".
         let s = match std::env::var("RUSTCLOUD_ADDUSER") {
             Ok(spec) => {
                 let mut it = spec.splitn(3, ':');
@@ -178,7 +179,7 @@ async fn main() {
                     .map(|f| {
                         fs::create_dir_all(&f).expect("--adduser: не удалось создать папку");
                         let c = f.canonicalize().unwrap_or(f);
-                        // Срезаем префикс \\?\, который Windows добавляет при canonicalize.
+                        // Strip the \\?\ prefix Windows adds on canonicalize.
                         let s = c.display().to_string();
                         PathBuf::from(s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s))
                     });
@@ -208,12 +209,12 @@ async fn main() {
     }
 
     let (host, port, users, user_roots, uploads_root) = {
-        // config.json живёт в каталоге данных приложения.
+        // config.json lives in the app data directory.
         let config_path = data_dir.join("config.json");
         let (cfg_host, cfg_port, cfg_users, cfg_root) = if config_path.exists() {
             let raw = fs::read_to_string(&config_path).expect("не удалось прочитать config.json");
             let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
-            // storage_root из старых конфигов — база для миграции папок старых пользователей.
+            // storage_root from old configs — base for migrating old users' folders.
             let root = data_dir.join(&config.storage_root);
             let root = root.canonicalize().unwrap_or(root);
             (config.host, config.port, config.users, root)
@@ -226,14 +227,14 @@ async fn main() {
             )
         };
 
-        // Пользователи живут в index.db в каталоге данных (пароли — PBKDF2-хеши).
-        // Разовая миграция из config.json (открытые пароли), если таблица ещё пуста.
+        // Users live in index.db in the data directory (passwords are PBKDF2 hashes).
+        // One-time migration from config.json (plaintext passwords) if the table is empty.
         let db_path = data_dir.join("index.db");
         users::migrate_config_users(&db_path, &cfg_users);
         let (mut users, mut user_roots) = users::load_users(&db_path);
 
-        // Пользователи без папки (из старых версий): раздаём им папку
-        // из старого storage_root/<логин> и фиксируем её в БД.
+        // Users without a folder (from older versions): give them the folder
+        // from the old storage_root/<login> and record it in the DB.
         for name in users.keys().cloned().collect::<Vec<_>>() {
             if !user_roots.contains_key(&name) {
                 let folder = cfg_root.join(&name);
@@ -248,7 +249,7 @@ async fn main() {
             }
         }
 
-        // Первый запуск: ни одного пользователя — проводим через мастер.
+        // First run: no users at all — run the wizard.
         if users.is_empty() {
             let s = setup::run_wizard(&data_dir.join("data"));
             let _ = fs::create_dir_all(&s.folder);
@@ -256,7 +257,7 @@ async fn main() {
             let (u, r) = users::load_users(&db_path);
             users = u;
             user_roots = r;
-            // Сохраняем настройки, чтобы последующие запуски обходились без мастера.
+            // Save the settings so subsequent runs skip the wizard.
             let _ = fs::write(
                 &config_path,
                 serde_json::json!({
@@ -276,7 +277,7 @@ async fn main() {
             }
         }
 
-        // Создаём папки пользователей, если их ещё нет.
+        // Create user folders if they don't exist yet.
         for root in user_roots.values() {
             let _ = fs::create_dir_all(root);
         }
@@ -301,7 +302,7 @@ async fn main() {
         db: Arc::new(Mutex::new(
             rusqlite::Connection::open_in_memory().expect("index: временная БД"),
         )),
-        // Пул читателей наполняется в db_init (после готовности схемы на диске).
+        // Reader pool is populated in db_init (after the on-disk schema is ready).
         db_read: Arc::new(Mutex::new(Vec::new())),
         locks: Arc::new(Mutex::new(HashMap::new())),
     };
@@ -309,26 +310,26 @@ async fn main() {
 
     let app = Router::new()
         .route("/status.php", get(status_php))
-        // Notes API: заметки как .md-файлы в папке пользователя.
+        // Notes API: notes as .md files in the user's folder.
         .route("/index.php/apps/notes/api/{*rest}", any(notes::router))
         .route("/index.php/apps/notes/api", any(notes::router))
 
-        // Корзина (files_trashbin-совместимый DAV-эндпоинт).
+        // Trash bin (files_trashbin-compatible DAV endpoint).
         .route("/remote.php/dav/trashbin", any(trash::handler))
         .route("/remote.php/dav/trashbin/", any(trash::handler))
         .route("/remote.php/dav/trashbin/{*rest}", any(trash::handler))
-        // Версии файлов (files_versions-совместимый DAV-эндпоинт).
+        // File versions (files_versions-compatible DAV endpoint).
         .route("/remote.php/dav/versions", any(versions::handler))
         .route("/remote.php/dav/versions/", any(versions::handler))
         .route("/remote.php/dav/versions/{*rest}", any(versions::handler))
-        // Лента активности (OCS Activity API v2).
+        // Activity feed (OCS Activity API v2).
         .route("/ocs/v1.php/apps/activity/api/v2/activity/{*rest}", any(activity::handler))
         .route("/ocs/v2.php/apps/activity/api/v2/activity/{*rest}", any(activity::handler))
         .route("/ocs/v1.php/apps/activity/api/v2/activity", any(activity::handler))
         .route("/ocs/v2.php/apps/activity/api/v2/activity", any(activity::handler))
-        // Корневые /api/* алиасы Memories (клиенты с кэшем baseUrl=<сервер>).
+        // Root /api/* aliases for Memories (clients with cached baseUrl=<server>).
         .route("/api/{*rest}", any(memories::root_router))
-        // Memories API (Android-клиенты Memories): describe без авторизации.
+        // Memories API (Memories Android clients): describe without authorization.
         .route("/index.php/apps/memories/api/describe", get(memories::describe))
         .route("/apps/memories/api/describe", get(memories::describe))
         .route("/index.php/apps/memories/api/config", get(memories::config))
@@ -353,28 +354,28 @@ async fn main() {
         .route("/index.php/login/v2", post(login_v2_start))
         .route("/index.php/login/v2/poll", any(login_v2_poll))
         .route("/index.php/login/v2/flow/{token}", any(login_flow_page))
-        // Heartbeat клиента: пустой 204.
+        // Client heartbeat: empty 204.
         .route("/index.php/204", get(heartbeat))
-        // Альбомы Photos: пустая коллекция вместо 404 (иначе «ошибка альбомов»).
+        // Photos albums: empty collection instead of 404 (otherwise "album error").
         .route("/remote.php/dav/photos/{*rest}", any(photos_albums))
         .route("/remote.php/dav/photos", any(photos_albums))
-        // Иконка приложения Files из navigation/apps — отдаём заглушку.
+        // Files app icon from navigation/apps — serve a stub.
         .route("/apps/files/img/app.svg", get(app_icon_svg))
         // notify_push websocket
         .route("/ws", any(ws_handler))
-        // поиск (клиент использует v2)
+        // search (the client uses v2)
         .route("/ocs/v1.php/search/providers", get(search_providers))
         .route("/ocs/v2.php/search/providers", get(search_providers))
         .route("/ocs/v1.php/search/providers/{provider}/search", get(search_files))
         .route("/ocs/v2.php/search/providers/{provider}/search", get(search_files))
-        // навигация
+        // navigation
         .route("/ocs/v1.php/core/navigation/apps", get(navigation_apps))
         .route("/ocs/v2.php/core/navigation/apps", get(navigation_apps))
-        // Аватар: заглушка 200 image/png (как генерирует настоящий сервер).
+        // Avatar: 200 image/png stub (as the real server generates).
         .route("/remote.php/dav/avatars/{*rest}", get(avatar))
         .route("/index.php/avatar/{*rest}", get(avatar))
         .route("/index.php/core/preview", get(preview))
-        // Yaga/Neon и другие клиенты запрашивают превью как preview.png.
+        // Yaga/Neon and other clients request previews as preview.png.
         .route("/index.php/core/preview.png", get(preview))
         .route("/ocs/v1.php/cloud/capabilities", get(capabilities))
         .route("/ocs/v2.php/cloud/capabilities", get(capabilities))
@@ -422,7 +423,7 @@ async fn main() {
             "/ocs/v2.php/apps/files_sharing/api/v1/sharees",
             get(shares::sharees),
         )
-        // Публичные ссылки: страница + скачивание + WebDAV-прокси по токену.
+        // Public links: page + download + WebDAV proxy by token.
         .route("/s/{*rest}", any(shares::public_page))
         .route("/s/", any(shares::public_page))
         .route("/index.php/s/{*rest}", any(shares::public_page))
@@ -431,22 +432,22 @@ async fn main() {
         .route("/public.php/webdav/{*rest}", any(shares::public_webdav))
         .route("/", get(index))
         .route("/index.php", get(index))
-        // Важно: маршрут должен матчить и "/demo", и "/demo/" — никакого редиректа на слэш.
+        // Important: the route must match both "/demo" and "/demo/" — no trailing-slash redirect.
         .route("/remote.php/dav/files/", any(dav_handler))
         .route("/remote.php/dav/files/{*rest}", any(dav_handler))
-        // Алиас webdav: тот же хендлер, путь перезаписывается внутри на /dav/files/<user>/...
-        // Корень DAV: у настоящего сервера требует авторизацию (401 + WWW-Authenticate).
-        // Android-клиент пробует HEAD /remote.php/dav как проверку доступности DAV.
+        // webdav alias: same handler, the path is rewritten internally to /dav/files/<user>/...
+        // DAV root: on the real server it requires auth (401 + WWW-Authenticate).
+        // The Android client probes HEAD /remote.php/dav as a DAV availability check.
         .route("/remote.php/dav", any(dav_favorites_root))
         .route("/remote.php/dav/", any(dav_favorites_root))
         .route("/remote.php/webdav", any(dav_handler))
         .route("/remote.php/webdav/", any(dav_handler))
         .route("/remote.php/webdav/{*rest}", any(dav_handler))
-        // Chunked upload (клиент заявляет dav.chunking 1.0)
+        // Chunked upload (the client advertises dav.chunking 1.0)
         .route("/remote.php/dav/uploads/", any(uploads_handler))
         .route("/remote.php/dav/uploads/{*rest}", any(uploads_handler))
         .with_state(state.clone())
-        // Большие файлы: снимаем дефолтный лимит тела 2 МБ (иначе PUT > 2 МБ -> 413).
+        // Large files: lift the default 2 MB body limit (otherwise PUT > 2 MB -> 413).
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024 * 1024))
         .layer(axum::middleware::from_fn(log_requests));
 
@@ -462,16 +463,16 @@ async fn main() {
     init_etag_salt(&state);
     println!("Users: {}", state.users.keys().cloned().collect::<Vec<_>>().join(", "));
 
-    // Наблюдатель хранилища для notify_push
+    // Storage watcher for notify_push
     {
         let st = state.clone();
         tokio::spawn(async move { storage_watcher(st).await });
     }
 
-    // PID-файл для `rustcloud stop`.
+    // PID file for `rustcloud stop`.
     setup::write_pid_file(&data_dir);
 
-    // Штатная остановка: Ctrl+C (Windows/Linux) и SIGTERM (Linux, `rustcloud stop`).
+    // Graceful shutdown: Ctrl+C (Windows/Linux) and SIGTERM (Linux, `rustcloud stop`).
     async fn shutdown_signal() {
         #[cfg(windows)]
         {

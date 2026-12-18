@@ -1,13 +1,13 @@
-//! Расшаривание: OCS Share API + публичные ссылки /s/{token}.
+//! Sharing: OCS Share API + public links /s/{token}.
 //!
-//! Модель данных: таблица shares в index.db.
-//!   share_type: 0 — пользователю, 3 — публичная ссылка.
-//!   item_source — путь внутри корня владельца (как в БД files/dirs).
+//! Data model: the shares table in index.db.
+//!   share_type: 0 — user share, 3 — public link.
+//!   item_source — path inside the owner's root (as in the files/dirs DB).
 //!   permissions: 1=read 2=update 4=create 8=delete 16=reshare.
 //!
-//! Публичная ссылка: страница /s/{token} (веб-интерфейс: навигация по папке,
-//! скачивание файлов, папки — zip-архивом) + WebDAV-прокси public.php/webdav
-//! с токеном в качестве логина (для rclone и подобных).
+//! Public link: the /s/{token} page (web interface: browse the folder,
+//! download files, folders as a zip archive) + the public.php/webdav WebDAV proxy
+//! with the token as the login (for rclone and similar tools).
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use crate::state::AppState;
 use crate::util::*;
 
-// ---------------------------------------------------------------- схема БД
+// ---------------------------------------------------------------- DB schema
 
 pub(crate) fn db_init(state: &AppState) {
     let conn = state.db.lock().unwrap();
@@ -39,7 +39,7 @@ pub(crate) fn db_init(state: &AppState) {
          CREATE INDEX IF NOT EXISTS shares_init ON shares(uid_initiator, id DESC);",
     )
     .expect("shares: схема");
-    // Мягкая миграция: колонки настроек (могут уже существовать).
+    // Soft migration: settings columns (may already exist).
     for stmt in [
         "ALTER TABLE shares ADD COLUMN note TEXT",
         "ALTER TABLE shares ADD COLUMN label TEXT",
@@ -92,7 +92,7 @@ fn row_to_share(r: &rusqlite::Row) -> rusqlite::Result<Share> {
 
 const SHARE_COLS: &str = "id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, label, hide_download, password, expiration, share_with";
 
-/// Истекла ли шара (формат expireDate — ISO-дата "YYYY-MM-DD[...]", включительно).
+/// Whether the share is expired (expireDate format is the ISO date "YYYY-MM-DD[...]", inclusive).
 fn share_expired(s: &Share) -> bool {
     let Some(exp) = s.expiration.as_deref().filter(|e| e.len() >= 10) else {
         return false;
@@ -102,7 +102,7 @@ fn share_expired(s: &Share) -> bool {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        // UTC-дата в ISO без внешних библиотек.
+        // UTC date in ISO, without external libraries.
         let days = (d / 86400) as i64;
         let (y, m, dd) = civil_from_days(days);
         format!("{y:04}-{m:02}-{dd:02}")
@@ -110,7 +110,7 @@ fn share_expired(s: &Share) -> bool {
     &exp[..10] < today.as_str()
 }
 
-/// Дни -> (год, месяц, день), алгоритм Говарда Хиннанта.
+/// Days -> (year, month, day), Howard Hinnant's algorithm.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -157,9 +157,9 @@ pub(crate) fn shares_of(state: &AppState, user: &str) -> Vec<Share> {
         .unwrap_or_default()
 }
 
-/// Шары, расшаренные данному пользователю (share_type = 0, shareWith = user).
+/// Shares shared to this user (share_type = 0, shareWith = user).
 pub(crate) fn shares_for_user(state: &AppState, user: &str) -> Vec<Share> {
-    // Шары, расшаренные НА этого пользователя (share_type=0, share_with=user).
+    // Shares shared TO this user (share_type=0, share_with=user).
     let conn = state.db.lock().unwrap();
     let mut stmt = match conn.prepare(&format!(
         "SELECT {SHARE_COLS} FROM shares WHERE share_type = 0 AND share_with = ?1 ORDER BY id DESC"
@@ -172,14 +172,14 @@ pub(crate) fn shares_for_user(state: &AppState, user: &str) -> Vec<Share> {
         .unwrap_or_default()
 }
 
-/// Физический путь элемента шара (или его подпути) в корне владельца.
+/// Physical path of the share's item (or a subpath of it) in the owner's root.
 pub(crate) fn share_fs_path(state: &AppState, share: &Share, rel: Option<&str>) -> Option<PathBuf> {
     let root = state.user_root(&share.uid_initiator);
     let base = root.join(&share.item_source);
     match rel {
         None | Some("") => Some(base),
         Some(r) => {
-            // Запрещаем выход за пределы шара.
+            // Forbid escaping outside the share.
             let rel_path = Path::new(r);
             if rel_path
                 .components()
@@ -243,7 +243,7 @@ fn share_json(state: &AppState, s: &Share, host: &str) -> serde_json::Value {
     })
 }
 
-/// GET /shares — список шар пользователя.
+/// GET /shares — list of the user's shares.
 pub(crate) async fn shares_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -275,7 +275,7 @@ pub(crate) async fn shares_list(
     ocs_json(serde_json::json!(list), &headers, &uri)
 }
 
-/// POST /shares — создать шар.
+/// POST /shares — create a share.
 pub(crate) async fn shares_create(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -320,8 +320,8 @@ pub(crate) async fn shares_create(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    // Межпользовательские шары (shareType 0) пока только сохраняются;
-    // приём получателем — следующий этап.
+    // User-to-user shares (shareType 0) are only stored for now;
+    // accepting them as the recipient is the next step.
     if share_type == 0 {
         let Some(share_with) = get("shareWith") else {
             return ocs_json(
@@ -367,7 +367,7 @@ pub(crate) async fn shares_create(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
         crate::activity::log(&state, &user, "share_created", &name, Path::new(rel), 0);
-        // Событие получателю: «пользователь X поделился с вами».
+        // Event for the recipient: "user X shared with you".
         crate::activity::log(
             &state, &share_with, "file_shared",
             &format!("{} shared {} with you", user, name),
@@ -385,7 +385,7 @@ pub(crate) async fn shares_create(
         .with_status(StatusCode::BAD_REQUEST);
     }
 
-    // Публичная ссылка.
+    // Public link.
     let token = format!("{:012x}", rand_token());
     let conn = state.db.lock().unwrap();
     let res = conn.execute(
@@ -410,9 +410,9 @@ pub(crate) async fn shares_create(
     ocs_json(share_json(&state, &s, &host), &headers, &uri)
 }
 
-/// DELETE /shares/{id} — удалить шар.
-/// GET /shares/{id} — данные шары по id (Android-клиент запрашивает её
-/// сразу после создания; без этого маршрута он считает шару несозданной).
+/// DELETE /shares/{id} — delete a share.
+/// GET /shares/{id} — share data by id (the Android client requests it
+/// right after creation; without this route it considers the share not created).
 pub(crate) async fn shares_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -432,8 +432,8 @@ pub(crate) async fn shares_get(
     ocs_json(share_json(&state, &s, &host), &headers, &uri)
 }
 
-/// PUT /shares/{id} — изменение настроек шары (права, пароль, срок, заметка).
-/// Клиенты шлют и form-encoded, и JSON; принимаем оба варианта.
+/// PUT /shares/{id} — update share settings (permissions, password, expiry, note).
+/// Clients send both form-encoded and JSON; we accept both.
 pub(crate) async fn shares_update(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -451,7 +451,7 @@ pub(crate) async fn shares_update(
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    // Параметры: сначала пробуем JSON, потом form.
+    // Parameters: try JSON first, then form.
     let mut params: Vec<(String, String)> = vec![];
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
         if let Some(obj) = v.as_object() {
@@ -482,14 +482,14 @@ pub(crate) async fn shares_update(
     for (param, col) in sets {
         if let Some((_, v)) = params.iter().find(|(k, _)| k == param) {
             let val: String = if *param == "password" {
-                // Пароль публичной ссылки: пустое значение снимает его.
+                // Public link password: an empty value removes it.
                 if v.is_empty() {
                     String::new()
                 } else {
                     crate::users::hash_password(v)
                 }
             } else if *param == "hideDownload" {
-                // Колонка INTEGER: "true"/"false" -> 1/0.
+                // INTEGER column: "true"/"false" -> 1/0.
                 if v == "true" || v == "1" {
                     "1".into()
                 } else {
@@ -504,7 +504,7 @@ pub(crate) async fn shares_update(
             );
         }
     }
-    // Отдельно: смена прав пересчитывает can_edit/can_delete на отдаче.
+    // Separately: a permission change recalculates can_edit/can_delete at response time.
     drop(conn);
     let s = share_by_id(&state, id).unwrap_or(s);
     let host = host_of(&uri);
@@ -542,7 +542,7 @@ pub(crate) async fn shares_delete(
     }
 }
 
-/// GET /sharees — поиск получателей: все пользователи, подходящие под строку.
+/// GET /sharees — recipient search: all users matching the string.
 pub(crate) async fn sharees(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -613,7 +613,7 @@ fn now_secs() -> i64 {
 }
 
 fn rand_token() -> u64 {
-    // Достаточно уникально для ссылок: время + суб-миллисекунды.
+    // Unique enough for links: time + sub-milliseconds.
     let t = now_secs() as u64;
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -632,7 +632,7 @@ impl WithStatus for Response {
     }
 }
 
-// ---------------------------------------------------------------- публичная страница
+// ---------------------------------------------------------------- public page
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
@@ -650,8 +650,8 @@ fn fmt_size(n: u64) -> String {
     }
 }
 
-/// GET /s/{token} и /s/{token}/{*rest} — страница публичной шары.
-/// Навигация: /s/{token}?path=<rel>. Скачивание: /s/{token}/download?path=<rel>.
+/// GET /s/{token} and /s/{token}/{*rest} — public share page.
+/// Navigation: /s/{token}?path=<rel>. Download: /s/{token}/download?path=<rel>.
 pub(crate) async fn public_page(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -669,7 +669,7 @@ pub(crate) async fn public_page(
         return not_found_page("This link has expired.");
     }
 
-    // Защита паролем: cookie хранит хэш пароля; без совпадения — форма ввода.
+    // Password protection: the cookie stores the password hash; on mismatch — an entry form.
     if let Some(pw) = share.password.as_deref().filter(|p| !p.is_empty()) {
         let cookie_name = format!("rc_share_pw_{}", token);
         let got = headers
@@ -727,12 +727,12 @@ pub(crate) async fn public_page(
     if !full.exists() {
         return not_found_page("The shared file or folder no longer exists.");
     }
-    // Файл по прямой ссылке (token указывает на файл) — сразу отдаём.
+    // File linked directly (the token points to a file) — serve it right away.
     if share.item_type == "file" || full.is_file() {
         return public_download(&state, &share, &rel);
     }
 
-    // Список папки.
+    // Folder listing.
     let mut items: Vec<(String, bool, u64)> = vec![];
     if let Ok(rd) = fs::read_dir(&full) {
         for e in rd.flatten() {
@@ -750,7 +750,7 @@ pub(crate) async fn public_page(
     items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
 
     let base = format!("/s/{token}");
-    // Хлебные крошки.
+    // Breadcrumbs.
     let mut crumbs = format!("<a class=\"crumb\" href=\"{base}/\">Home</a>");
     let mut acc = String::new();
     for part in rel.split('/').filter(|p| !p.is_empty()) {
@@ -858,7 +858,7 @@ pub(crate) async fn public_page(
         .into_response()
 }
 
-/// Форма ввода пароля для защищённой ссылки.
+/// Password entry form for a protected link.
 fn password_page(token: &str, wrong: bool) -> Response {
     (
         StatusCode::OK,
@@ -904,7 +904,7 @@ p{{color:#789}}</style></head><body><div class="card"><h1>&#128273; Link unavail
         .into_response()
 }
 
-/// Скачивание: файл — как есть; папка — zip (store, без сжатия).
+/// Download: a file as is; a folder as zip (store, no compression).
 fn public_download(state: &AppState, share: &Share, rel: &str) -> Response {
     let Some(full) = share_fs_path(state, share, Some(rel)) else {
         return not_found_page("Invalid path.");
@@ -1062,7 +1062,7 @@ fn zip_dir(root: &Path) -> std::io::Result<Vec<u8>> {
 
 // ---------------------------------------------------------------- public WebDAV
 
-/// PROPFIND/GET public.php/webdav — Basic auth с токеном вместо логина.
+/// PROPFIND/GET public.php/webdav — Basic auth with the token as the login.
 pub(crate) async fn public_webdav(
     State(state): State<AppState>,
     method: axum::http::Method,
@@ -1080,7 +1080,7 @@ pub(crate) async fn public_webdav(
     let Some(share) = share_by_token(&state, &token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    // Защита паролем: формат Basic auth — "token:password".
+    // Password protection: Basic auth format is "token:password".
     if let Some(pw) = share.password.as_deref().filter(|p| !p.is_empty()) {
         let pass = auth.splitn(2, ':').nth(1).unwrap_or_default();
         if !crate::users::verify_password(pass, pw) {
@@ -1097,7 +1097,7 @@ pub(crate) async fn public_webdav(
     }
     let path = path.trim_start_matches('/');
     let decoded = url_decode(path);
-    // Шара на отдельный файл: любой путь внутри — это сам файл.
+    // Share of a single file: any path inside is the file itself.
     let rel = if share.item_type == "file" {
         String::new()
     } else {
@@ -1166,7 +1166,7 @@ pub(crate) async fn public_webdav(
         )
             .into_response(),
         "PUT" => {
-            // Права: перезапись существующего — update(2), создание — create(4).
+            // Permissions: overwriting an existing file — update(2), creating — create(4).
             let existed = full.is_file();
             if full.is_dir() {
                 return StatusCode::CONFLICT.into_response();

@@ -1,5 +1,5 @@
-//! Пользователи: хранение в index.db (таблица users), пароли — PBKDF2-HMAC-SHA256.
-//! Формат хеша: pbkdf2$<iterations>$<salt_b64>$<hash_b64>.
+//! Users: stored in index.db (the users table), passwords — PBKDF2-HMAC-SHA256.
+//! Hash format: pbkdf2$<iterations>$<salt_b64>$<hash_b64>.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,7 @@ use sha2::Sha256;
 
 const ITERATIONS: u32 = 100_000;
 
-/// b64-энкодер (стандартный алфавит с padding), без внешних крейтов.
+/// b64 encoder (standard alphabet with padding), without external crates.
 fn b64_encode(data: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -59,7 +59,7 @@ pub(crate) fn hash_password(password: &str) -> String {
     format!("pbkdf2${ITERATIONS}${}${}", b64_encode(&salt), b64_encode(&out))
 }
 
-/// Постоянное время сравнения (не сокращаем цикл при расхождении).
+/// Constant-time comparison (the loop is not shortened on mismatch).
 fn eq_ct(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -87,8 +87,8 @@ pub(crate) fn verify_password(password: &str, stored: &str) -> bool {
     eq_ct(&out, &expected)
 }
 
-/// Открыть/создать таблицу пользователей и загрузить их в память.
-/// Возвращает (хеши паролей, индивидуальные корни папок).
+/// Open/create the users table and load the users into memory.
+/// Returns (password hashes, individual root folders).
 pub(crate) fn load_users(db_path: &Path) -> (HashMap<String, String>, HashMap<String, PathBuf>) {
     let conn = rusqlite::Connection::open(db_path)
         .unwrap_or_else(|e| panic!("users: не удалось открыть {}: {e}", db_path.display()));
@@ -97,7 +97,7 @@ pub(crate) fn load_users(db_path: &Path) -> (HashMap<String, String>, HashMap<St
                            username  TEXT PRIMARY KEY,
                            pass_hash TEXT NOT NULL);
                         ALTER TABLE users ADD COLUMN folder TEXT;")
-        .ok(); // ALTER падает, если колонка уже есть — это нормально
+        .ok(); // ALTER fails if the column already exists — that's fine
     conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
                            username  TEXT PRIMARY KEY,
                            pass_hash TEXT NOT NULL,
@@ -125,7 +125,7 @@ pub(crate) fn load_users(db_path: &Path) -> (HashMap<String, String>, HashMap<St
     (users, roots)
 }
 
-/// Сохранить одного пользователя (INSERT OR REPLACE); folder — индивидуальная папка.
+/// Save a single user (INSERT OR REPLACE); folder — the individual folder.
 pub(crate) fn save_user(db_path: &Path, username: &str, pass_hash: &str, folder: Option<&Path>) {
     let conn = crate::index::open_with_defaults(rusqlite::Connection::open(db_path).expect("users: открыть БД"));
     conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
@@ -140,7 +140,7 @@ pub(crate) fn save_user(db_path: &Path, username: &str, pass_hash: &str, folder:
     .expect("users: запись пользователя");
 }
 
-/// Миграция пользователей из config.json (открытый пароль) в БД при пустой таблице.
+/// Migrate users from config.json (plaintext password) into the DB when the table is empty.
 pub(crate) fn migrate_config_users(db_path: &Path, config_users: &HashMap<String, String>) {
     if config_users.is_empty() {
         return;

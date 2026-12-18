@@ -1,4 +1,4 @@
-//! Login Flow v2 (POST /login/v2 + страница подтверждения + poll).
+//! Login Flow v2 (POST /login/v2 + confirmation page + poll).
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +24,7 @@ pub(crate) fn new_flow_token() -> String {
     format!("{:016x}", h.finish())
 }
 
-/// POST /index.php/login/v2 — выдаёт токен и URL-ы для браузера и поллинга.
+/// POST /index.php/login/v2 — issues a token and URLs for the browser and polling.
 
 pub(crate) async fn login_v2_start(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let token = new_flow_token();
@@ -46,7 +46,7 @@ pub(crate) async fn login_v2_start(State(state): State<AppState>, headers: Heade
     .into_response()
 }
 
-/// GET/POST /index.php/login/v2/flow/{token} — страница авторизации в браузере.
+/// GET/POST /index.php/login/v2/flow/{token} — login page in the browser.
 
 pub(crate) async fn login_flow_page(
     State(state): State<AppState>,
@@ -55,12 +55,12 @@ pub(crate) async fn login_flow_page(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    // Токен должен существовать (выдан шагом 1).
+    // The token must exist (issued in step 1).
     if !state.login_flow.lock().unwrap().contains_key(&token) {
         return (StatusCode::NOT_FOUND, "unknown login flow token").into_response();
     }
     if method == Method::POST {
-        // Разбираем application/x-www-form-urlencoded: user, password.
+        // Parse application/x-www-form-urlencoded: user, password.
         let mut user = String::new();
         let mut password = String::new();
         for pair in String::from_utf8_lossy(&body).split('&') {
@@ -118,8 +118,8 @@ pub(crate) async fn login_flow_page(
         )
             .into_response();
     }
-    // Страница входа в стиле Nextcloud: градиентный фон, карточка по центру,
-    // логотип «облако Rust» (шестерёнка в центральном круге), мобильная вёрстка.
+    // Nextcloud-style login page: gradient background, centered card,
+    // "Rust cloud" logo (gear in a central circle), mobile layout.
     let error_html = String::new();
     let page = format!(
         r##"<!doctype html>
@@ -231,11 +231,11 @@ function togglePw() {{
         .into_response()
 }
 
-/// POST /index.php/login/v2/poll — клиент ждёт подтверждения.
+/// POST /index.php/login/v2/poll — the client waits for confirmation.
 
 pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    // Клиенты шлют token по-разному: стандартный NC-клиент — form
-    // (token=...), Yaga/Neon — JSON ({"token":"..."}). Разбираем оба.
+    // Clients send the token differently: the standard NC client uses form
+    // (token=...), Yaga/Neon use JSON ({"token":"..."}). Parse both.
     let raw = String::from_utf8_lossy(&body);
     let token = if raw.trim_start().starts_with('{') {
         serde_json::from_str::<serde_json::Value>(&raw)
@@ -263,10 +263,10 @@ pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: Header
             }))
             .into_response()
         }
-        // Ещё не подтверждено: 404, клиент продолжит поллить.
+        // Not confirmed yet: 404, the client keeps polling.
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-// ---------------------------------------------------------------- утилиты
+// ---------------------------------------------------------------- utilities
 

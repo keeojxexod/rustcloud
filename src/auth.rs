@@ -1,4 +1,4 @@
-//! Basic-аутентификация.
+//! Basic authentication.
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -7,8 +7,8 @@ use crate::state::AppState;
 use crate::util::*;
 pub(crate) fn check_basic_auth(headers: &HeaderMap, state: &AppState) -> Option<String> {
     let raw = headers.get("Authorization")?.to_str().ok()?;
-    // Yaga/Neon и некоторые клиенты шлют "Bearer <appPassword>" вместо Basic.
-    // У нас app-пароль совпадает с паролем пользователя, принимаем оба формата.
+    // Yaga/Neon and some clients send "Bearer <appPassword>" instead of Basic.
+    // Our app password equals the user's password, so both formats are accepted.
     if let Some(token) = raw.strip_prefix("Bearer ") {
         let token = token.trim();
         for (user, hash) in state.users.iter() {
@@ -28,7 +28,7 @@ pub(crate) fn check_basic_auth(headers: &HeaderMap, state: &AppState) -> Option<
     }
 }
 
-/// Минимальный base64-декодер (без внешних крейтов).
+/// Minimal base64 decoder (without external crates).
 
 pub(crate) fn unauthorized() -> Response {
     let mut resp = StatusCode::UNAUTHORIZED.into_response();
@@ -38,4 +38,3 @@ pub(crate) fn unauthorized() -> Response {
     );
     resp
 }
-

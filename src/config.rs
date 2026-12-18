@@ -1,4 +1,4 @@
-//! Конфигурация (config.json).
+//! Configuration (config.json).
 use std::collections::HashMap;
 
 use serde::Deserialize;
@@ -8,8 +8,7 @@ pub(crate) struct Config {
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) storage_root: String,
-    /// Устарело: оставлено для миграции старых config.json (пароли переносятся в index.db).
+    /// Deprecated: kept for migrating old config.json files (passwords are moved into index.db).
     #[serde(default)]
     pub(crate) users: HashMap<String, String>,
 }
-

@@ -1,4 +1,4 @@
-//! Прочие HTTP-эндпоинты: status.php, heartbeat, аватар, статика, логирование.
+//! Other HTTP endpoints: status.php, heartbeat, avatar, static pages, logging.
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use std::path::PathBuf;
@@ -31,14 +31,14 @@ pub(crate) async fn app_icon_svg() -> Response {
         .into_response()
 }
 
-/// GET /index.php/204 — heartbeat клиента: пустой 204, как у настоящего сервера.
+/// GET /index.php/204 — client heartbeat: empty 204, like the real server.
 
 pub(crate) async fn heartbeat() -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// Альбомы (приложение Photos): пустая коллекция. 404 здесь клиент
-/// показывает как «ошибка загрузки альбомов/участников».
+/// Albums (Photos app): empty collection. A 404 here makes the client show
+/// an "albums/members loading error".
 pub(crate) async fn photos_albums() -> Response {
     (
         StatusCode::OK,
@@ -61,9 +61,9 @@ pub(crate) async fn photos_albums() -> Response {
         .into_response()
 }
 
-/// Минимальный валидный PNG (1x1, прозрачный) — как аватар-заглушка.
+/// Minimal valid PNG (1x1, transparent) — avatar stub.
 
-/// Настоящий сервер без фото генерирует PNG с инициалами и отдаёт 200 image/png.
+/// The real server without a photo generates a PNG with initials and returns 200 image/png.
 
 pub(crate) const AVATAR_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -73,7 +73,7 @@ pub(crate) const AVATAR_PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-/// GET /remote.php/dav/avatars/<user>/<size>.png — заглушка аватара (200, PNG).
+/// GET /remote.php/dav/avatars/<user>/<size>.png — avatar stub (200, PNG).
 
 pub(crate) async fn avatar() -> Response {
     let mut resp = (StatusCode::OK, AVATAR_PNG).into_response();
@@ -81,8 +81,8 @@ pub(crate) async fn avatar() -> Response {
     resp
 }
 
-/// GET /index.php/core/preview?fileId=... — превью: отдаём сам файл (без
-/// масштабирования; для эскизов на мобильных это достаточно быстро).
+/// GET /index.php/core/preview?fileId=... — preview: serve the file itself (no
+/// scaling; fast enough for mobile thumbnails).
 
 pub(crate) async fn preview(
     axum::extract::State(state): axum::extract::State<crate::state::AppState>,
@@ -100,7 +100,7 @@ pub(crate) async fn preview(
             .find_map(|kv| kv.strip_prefix(&prefix)?.parse().ok())
     };
     let mut file_id = get_param("fileId").unwrap_or(0);
-    // Вариант с путём: file=files/<user>/<path> (Yaga/Neon, превью по имени).
+    // Path variant: file=files/<user>/<path> (Yaga/Neon, preview by name).
     let mut file_path: Option<PathBuf> = None;
     if file_id == 0 {
         if let Some(fparam) = q.split('&').find_map(|kv| kv.strip_prefix("file=")) {
@@ -109,7 +109,7 @@ pub(crate) async fn preview(
                 .strip_prefix("files/")
                 .unwrap_or(&decoded)
                 .trim_start_matches('/');
-            let rel = rel.splitn(2, '/').nth(1).unwrap_or(rel); // отрезаем <user>
+            let rel = rel.splitn(2, '/').nth(1).unwrap_or(rel); // strip the <user>
             if !rel.is_empty() {
                 file_path = Some(PathBuf::from(rel));
             }
@@ -119,7 +119,7 @@ pub(crate) async fn preview(
     if file_id == 0 && file_path.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    // Размер эскиза округляем к стандартной сетке — меньше вариантов в кэше.
+    // Round the thumbnail size to the standard grid — fewer variants in the cache.
     let req_x = get_param("x").unwrap_or(256);
     let bucket = if req_x <= 64 {
         64
@@ -130,7 +130,7 @@ pub(crate) async fn preview(
     };
 
     let path = if let Some(rel) = file_path {
-        // Поиск по имени внутри корня авторизованного пользователя.
+        // Lookup by name inside the authenticated user's root.
         let user = _user_ctx_user(&state, &headers);
         let root = state.user_root(&user);
         let cand = root.join(&rel);
@@ -142,7 +142,7 @@ pub(crate) async fn preview(
             return StatusCode::NOT_FOUND.into_response();
         }
     } else {
-        // Обратный lookup fileId -> путь: наш file_id — хеш полного пути.
+        // Reverse lookup fileId -> path: our file_id is a hash of the full path.
         let paths: Vec<String> = {
             let conn = state.db.lock().unwrap();
             let mut stmt = match conn.prepare("SELECT path FROM files") {
@@ -176,7 +176,7 @@ pub(crate) async fn preview(
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    // Кэш эскизов: системная папка пользователя .rustcloud/previews.
+    // Thumbnail cache: user's system folder .rustcloud/previews.
     let Some(cache_root) = state.system_dir_of(&path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -187,7 +187,7 @@ pub(crate) async fn preview(
         return image_response(bytes);
     }
 
-    // Генерация: декодируем оригинал и уменьшаем. Блокирующая работа — в отдельном потоке.
+    // Generation: decode the original and scale it down. Blocking work — on a separate thread.
     let src = path.clone();
     let thumb = tokio::task::spawn_blocking(move || generate_thumbnail(&src, bucket)).await;
     match thumb {
@@ -195,7 +195,7 @@ pub(crate) async fn preview(
             let _ = fs::write(&cache_path, &bytes);
             image_response(bytes)
         }
-        // Не смогли декодировать — отдаём оригинал (лучше, чем битая плитка).
+        // Could not decode — serve the original (better than a broken tile).
         Ok(None) => match fs::read(&path) {
             Ok(bytes) => image_response(bytes),
             Err(_) => StatusCode::NOT_FOUND.into_response(),
@@ -215,10 +215,10 @@ fn image_response(bytes: Vec<u8>) -> Response {
         .into_response()
 }
 
-/// Уменьшенная копия картинки (JPEG). None — формат не поддержан.
+/// Scaled-down image copy (JPEG). None — format not supported.
 
-/// Прогрев превью после загрузки файла: генерирует эскиз 256px в фоне,
-/// чтобы первый запрос клиента получал его мгновенно.
+/// Preview warm-up after a file upload: generates a 256px thumbnail in the background
+/// so the client's first request gets it instantly.
 pub(crate) fn warm_preview(state: &crate::state::AppState, path: &std::path::Path) {
     let is_image = path
         .extension()
@@ -252,8 +252,8 @@ pub(crate) fn warm_preview(state: &crate::state::AppState, path: &std::path::Pat
 pub(crate) fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<Vec<u8>> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::open(path).ok()?.into_decoder().ok()?;
-    // EXIF-ориентация: фото с телефона хранятся с повернутыми пикселями,
-    // без этого эскизы «ложатся на бок».
+    // EXIF orientation: phone photos store pixels rotated;
+    // without this, thumbnails "end up sideways".
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
     img.apply_orientation(orientation);
@@ -346,7 +346,7 @@ pub(crate) async fn index() -> Response {
         .into_response()
 }
 
-/// Логирование всех запросов: метод, путь, ключевые заголовки и статус ответа.
+/// Logging of all requests: method, path, key headers and response status.
 
 pub(crate) async fn log_requests(
     method: Method,
@@ -370,9 +370,9 @@ pub(crate) async fn log_requests(
         .unwrap_or("");
     let accept = headers.get("Accept").and_then(|v| v.to_str().ok()).unwrap_or("");
 
-    // Отладочный режим: логируем тело запроса (и мелкий ответ целиком).
-    // Тела больше DEBUG_BODY_LIMIT и потоковые (chunked) — не трогаем,
-    // чтобы не ломать загрузку файлов.
+    // Debug mode: log the request body (and small responses in full).
+    // Bodies larger than DEBUG_BODY_LIMIT and streamed (chunked) ones are left alone
+    // so as not to break file uploads.
     const DEBUG_BODY_LIMIT: usize = 64 * 1024;
     let has_len = headers.contains_key(axum::http::header::CONTENT_LENGTH);
     let len_small = headers
@@ -424,8 +424,8 @@ pub(crate) async fn log_requests(
         resp.status().as_u16()
     );
 
-    // Отладка: тело мелких XML/JSON-ответов (ошибки, OCS) — чтобы видеть,
-    // что именно мы возвращаем клиенту.
+    // Debug: body of small XML/JSON responses (errors, OCS) — to see
+    // exactly what we return to the client.
     let is_err = resp.status().as_u16() >= 400;
     let ctype = resp
         .headers()
@@ -470,7 +470,7 @@ pub(crate) async fn log_requests(
 
 // ------------------------------------------------- chunked upload (/dav/uploads)
 
-/// Логин из Authorization-заголовка (для preview по file= пути).
+/// Login from the Authorization header (for preview by file= path).
 fn _user_ctx_user(state: &crate::state::AppState, headers: &HeaderMap) -> String {
     use crate::auth::check_basic_auth;
     check_basic_auth(headers, state).unwrap_or_default()

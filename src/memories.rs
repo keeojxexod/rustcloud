@@ -1,7 +1,7 @@
-//! Минимальный REST API приложения Memories (для Android-клиентов вроде
-//! "Memories for Nextcloud"). Спецификация — по исходникам pulsejet/memories:
-//! describe (без авторизации), config, days/day, preview, stream, info.
-//! Данные берём прямо из файлового индекса; дата снимка = mtime файла.
+//! Minimal REST API for the Memories app (for Android clients such as
+//! "Memories for Nextcloud"). Spec derived from the pulsejet/memories sources:
+//! describe (no auth), config, days/day, preview, stream, info.
+//! Data is taken straight from the file index; photo date = file mtime.
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,7 @@ fn ext_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Обратный lookup fileid -> путь (как в web::preview).
+/// Reverse lookup fileid -> path (as in web::preview).
 fn find_path_by_fileid(state: &AppState, file_id: u64) -> Option<PathBuf> {
     let paths: Vec<String> = {
         let conn = state.db.lock().unwrap();
@@ -40,7 +40,7 @@ fn find_path_by_fileid(state: &AppState, file_id: u64) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Список медиафайлов пользователя из индекса: (path, size, mtime).
+/// List of the user's media files from the index: (path, size, mtime).
 fn user_media(state: &AppState, user: &str, videos: bool) -> Vec<(PathBuf, u64, i64)> {
     let root = state.user_root(user);
     let conn = state.db.lock().unwrap();
@@ -68,11 +68,11 @@ fn user_media(state: &AppState, user: &str, videos: bool) -> Vec<(PathBuf, u64, 
 }
 
 fn mtime_secs(mtime: i64) -> u64 {
-    // mtime в индексе хранится в миллисекундах.
+    // mtime is stored in the index in milliseconds.
     if mtime > 10_000_000_000 { (mtime / 1000) as u64 } else { mtime as u64 }
 }
 
-/// Размеры картинки через image crate (без полного декодирования).
+/// Image dimensions via the image crate (without full decoding).
 fn dimensions(path: &Path) -> (u64, u64) {
     use image::ImageDecoder;
     (|| -> Option<(u64, u64)> {
@@ -107,7 +107,7 @@ fn photo_json(state: &AppState, p: &Path, size: u64, mtime: i64) -> serde_json::
     })
 }
 
-/// GET /apps/memories/api/describe — без авторизации, CORS *.
+/// GET /apps/memories/api/describe — no auth, CORS *.
 pub(crate) async fn describe(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let base = crate::util::base_url(&headers);
     let uid = crate::auth::check_basic_auth(&headers, &state)
@@ -141,7 +141,7 @@ fn auth_user(state: &AppState, headers: &HeaderMap) -> Option<String> {
     crate::auth::check_basic_auth(headers, state).or_else(|| bearer_user(state, headers))
 }
 
-/// GET /apps/memories/api/config — настройки клиента (заглушка как в OtherController).
+/// GET /apps/memories/api/config — client settings (stub, like OtherController).
 pub(crate) async fn config(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if auth_user(&state, &headers).is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -166,7 +166,7 @@ pub(crate) async fn config(State(state): State<AppState>, headers: HeaderMap) ->
     axum::Json(body).into_response()
 }
 
-/// PUT /api/config/{key} — принимаем и игнорируем.
+/// PUT /api/config/{key} — accepted and ignored.
 pub(crate) async fn set_config(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -178,7 +178,7 @@ pub(crate) async fn set_config(
     StatusCode::OK.into_response()
 }
 
-/// GET /api/days — список дней [{dayid, count}].
+/// GET /api/days — list of days [{dayid, count}].
 pub(crate) async fn days(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -202,7 +202,7 @@ pub(crate) async fn days(
     axum::Json(list).into_response()
 }
 
-/// GET /api/days/{ids} — фото указанных дней (ids через запятую).
+/// GET /api/days/{ids} — photos of the given days (comma-separated ids).
 pub(crate) async fn day(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -224,7 +224,7 @@ pub(crate) async fn day(
     axum::Json(out).into_response()
 }
 
-/// GET /api/image/preview/{id}?x=&y= — эскиз (переиспользуем генератор превью).
+/// GET /api/image/preview/{id}?x=&y= — thumbnail (reuses the preview generator).
 pub(crate) async fn preview(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -284,7 +284,7 @@ fn image_resp(bytes: Vec<u8>) -> Response {
         .into_response()
 }
 
-/// GET /api/stream/{id} — оригинал файла (с простым Range для видео).
+/// GET /api/stream/{id} — original file (with simple Range support for video).
 pub(crate) async fn stream(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -353,7 +353,7 @@ pub(crate) async fn stream(
     resp
 }
 
-/// GET /api/image/info/{id} — базовые EXIF-подобные сведения.
+/// GET /api/image/info/{id} — basic EXIF-like info.
 pub(crate) async fn info(State(state): State<AppState>, headers: HeaderMap, AxumPath(id): AxumPath<String>) -> Response {
     let Some(user) = auth_user(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -393,7 +393,7 @@ pub(crate) async fn info(State(state): State<AppState>, headers: HeaderMap, Axum
     axum::Json(body).into_response()
 }
 
-/// GET /api/clusters/albums — альбомов нет, пустой список.
+/// GET /api/clusters/albums — no albums, empty list.
 pub(crate) async fn clusters(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if auth_user(&state, &headers).is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -401,13 +401,13 @@ pub(crate) async fn clusters(State(state): State<AppState>, headers: HeaderMap) 
     axum::Json(serde_json::json!([])).into_response()
 }
 
-/// GET /api/folders/sub — список подпапок корня (для вкладки Folders).
+/// GET /api/folders/sub — list of subfolders of the root (for the Folders tab).
 pub(crate) async fn folders_sub(State(state): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     let Some(user) = auth_user(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let q = query.unwrap_or_default();
-    // folder=<fileid> — файловый id папки; корень если нет/0.
+    // folder=<fileid> — file id of the folder; root if missing/0.
     let fid: u64 = q
         .split('&')
         .find_map(|p| p.strip_prefix("folder="))
@@ -443,8 +443,8 @@ pub(crate) async fn folders_sub(State(state): State<AppState>, headers: HeaderMa
     axum::Json(out).into_response()
 }
 
-/// Любой /api/<path> — клиенты с закэшированным baseUrl=<сервер> стучатся
-/// в корень; маршрутизируем в те же обработчики.
+/// Any /api/<path> — clients with a cached baseUrl=<server> hit the root;
+/// route to the same handlers.
 pub(crate) async fn root_router(
     State(state): State<AppState>,
     headers: HeaderMap,

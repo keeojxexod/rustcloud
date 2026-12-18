@@ -1,4 +1,4 @@
-//! notify_push: WebSocket-уведомления клиентам.
+//! notify_push: WebSocket notifications to clients.
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
@@ -7,8 +7,8 @@ use axum::response::Response;
 use tokio::sync::broadcast;
 
 use crate::state::{AppState, PushPayload};
-/// GET /ws — notify_push: клиент шлёт две текстовые строки (username, password),
-/// получает "authenticated", дальше сервер пушит "notify_file" при изменениях.
+/// GET /ws — notify_push: the client sends two text lines (username, password),
+/// gets "authenticated", then the server pushes "notify_file" on changes.
 pub(crate) async fn ws_handler(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -20,7 +20,7 @@ pub(crate) async fn ws_handler(
 
 pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: std::net::IpAddr) {
     eprintln!("ws: клиент подключился с {peer}");
-    // Аутентификация: два текстовых сообщения — username, затем password.
+    // Authentication: two text messages — username, then password.
     let mut creds: Vec<String> = Vec::new();
     for _ in 0..2 {
         match tokio::time::timeout(std::time::Duration::from_secs(30), socket.recv()).await {
@@ -46,8 +46,8 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
         return;
     }
     eprintln!("ws: аутентифицирован как {}", creds[0]);
-    // Клиент после аутентификации шлёт "listen notify_file_id" — тогда шлём
-    // ему точечные списки id, остальным — "notify_file" (полный рескан).
+    // After authentication the client sends "listen notify_file_id" — then we
+    // send it targeted id lists; everyone else gets "notify_file" (full rescan).
     let mut opted_in = false;
     let mut rx = state.push_tx.subscribe();
     loop {
@@ -81,7 +81,7 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
                         opted_in = true;
                     }
                 }
-                Some(Ok(_)) => {} // ping/pong/close обрабатывает axum
+                Some(Ok(_)) => {} // ping/pong/close handled by axum
                 Some(Err(e)) => {
                     eprintln!("ws: ошибка соединения: {e}");
                     return;

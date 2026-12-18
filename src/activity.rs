@@ -1,5 +1,5 @@
-//! Лента активности (аналог apps/activity): события над файлами пишутся в
-//! таблицу activity и отдаются через OCS Activity API v2
+//! Activity feed (analog of apps/activity): file events are written to the
+//! activity table and served via the OCS Activity API v2
 //! (/ocs/v2.php/apps/activity/api/v2/activity/{filter}).
 use std::path::Path;
 
@@ -11,7 +11,7 @@ use crate::index::path_str;
 use crate::ocs::ocs_response;
 use crate::state::AppState;
 
-/// Записать событие. object_path — путь в ФС; object_id — fileid.
+/// Log an event. object_path — FS path; object_id — fileid.
 pub(crate) fn log(
     state: &AppState,
     user: &str,
@@ -37,7 +37,7 @@ pub(crate) fn log(
             chrono_now_secs(),
         ],
     );
-    // Не даём ленте расти бесконечно: оставляем последние 5000 событий на пользователя.
+    // Keep the feed from growing forever: keep the latest 5000 events per user.
     let _ = conn.execute(
         "DELETE FROM activity WHERE user = ?1 AND id NOT IN
          (SELECT id FROM activity WHERE user = ?1 ORDER BY id DESC LIMIT 5000)",
@@ -52,9 +52,9 @@ fn chrono_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// RFC3339 UTC из unix-секунд: "2026-12-17T06:00:00+00:00".
+/// RFC3339 UTC from unix seconds: "2026-12-17T06:00:00+00:00".
 fn rfc3339(secs: i64) -> String {
-    // Простой конвертер (дни с эпохи -> дата, алгоритм Говарда Хиннанта).
+    // Simple converter (days since epoch -> date, Howard Hinnant's algorithm).
     let days = secs.div_euclid(86400);
     let sod = secs.rem_euclid(86400);
     let (h, m, s) = (sod / 3600, (sod % 3600) / 60, sod % 60);
@@ -72,8 +72,8 @@ fn rfc3339(secs: i64) -> String {
 }
 
 /// GET /activity/api/v2/activity/{filter}?since=&limit=&object_id=&object_type=
-/// Возвращает JSON-массив событий, в заголовке X-Activity-Last-Given — id
-/// самого старого отданного события (клиент передаёт его как next since).
+/// Returns a JSON array of events; the X-Activity-Last-Given header carries the
+/// id of the oldest served event (the client passes it as the next since).
 pub(crate) async fn handler(
     State(state): State<AppState>,
     AxumPath(rest): AxumPath<String>,
@@ -84,7 +84,7 @@ pub(crate) async fn handler(
     let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
         return crate::auth::unauthorized();
     };
-    // filter: all/by/self/files/... — события у нас только файловые, не различаем.
+    // filter: all/by/self/files/... — we only have file events, no distinction.
     let _filter = rest.split('/').next().unwrap_or("all");
     let since: i64 = q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0);
     let limit: i64 = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
@@ -97,7 +97,7 @@ pub(crate) async fn handler(
     );
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(user.clone())];
     if since > 0 {
-        // since = id последнего отданного ранее события; отдаём более старые.
+        // since = id of the last event served earlier; serve older ones.
         sql.push_str(" AND id < ?2");
         params.push(Box::new(since));
     }
@@ -130,7 +130,7 @@ pub(crate) async fn handler(
     let items: Vec<serde_json::Value> = rows
         .iter()
         .map(|(id, r#type, subject, name, path, oid, ts)| {
-            // object_path — внутренний ФС-путь; клиенту отдаём относительный "/...".
+            // object_path is an internal FS path; the client gets a relative "/...".
             let rel = path
                 .split_once("\\data\\")
                 .map(|(_, s)| s)

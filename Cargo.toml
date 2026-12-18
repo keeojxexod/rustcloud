@@ -23,6 +23,6 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 [profile.release]
 opt-level = 2
 
-# Декодирование изображений и в debug-сборке должно быть быстрым
+# Image decoding must be fast even in debug builds
 [profile.dev.package.image]
 opt-level = 3

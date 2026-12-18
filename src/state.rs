@@ -1,12 +1,12 @@
-//! Состояние сервера (AppState) и типы push-уведомлений.
+//! Server state (AppState) and push notification types.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
-/// Push-уведомление: полный рескан или точечный список id файлов/папок.
-/// (вариант All зарезервирован: полный рескан при восстановлении из бэкапа)
+/// Push notification: full rescan or a targeted list of file/folder ids.
+/// (the All variant is reserved: full rescan when restoring from a backup)
 #[allow(dead_code)]
 pub(crate) enum PushPayload {
     All,
@@ -16,44 +16,44 @@ pub(crate) enum PushPayload {
 #[derive(Clone)]
 
 pub(crate) struct AppState {
-    /// Каталог данных приложения (config.json, index.db, previews/, uploads/).
+    /// Application data directory (config.json, index.db, previews/, uploads/).
     /// Windows: %APPDATA%\rustcloud, Linux: $XDG_CONFIG_HOME/rustcloud (~/.config/rustcloud).
     pub(crate) data_dir: PathBuf,
-    /// Временные папки chunked upload (/remote.php/dav/uploads/...).
+    /// Temporary chunked upload folders (/remote.php/dav/uploads/...).
     pub(crate) uploads_root: PathBuf,
-    /// Пользователи: логин -> PBKDF2-хеш пароля (см. users.rs; источник — index.db).
+    /// Users: login -> PBKDF2 password hash (see users.rs; source is index.db).
     pub(crate) users: HashMap<String, String>,
-    /// Корневые папки пользователей: логин -> папка, которую ему раздаём.
-    /// У каждого пользователя своя произвольная папка (обязательно).
+    /// User root folders: login -> the folder served to that user.
+    /// Each user has their own arbitrary folder (required).
     pub(crate) user_roots: HashMap<String, PathBuf>,
-    /// Login Flow v2: token -> Some((loginName, appPassword)) после подтверждения в браузере.
+    /// Login Flow v2: token -> Some((loginName, appPassword)) after confirmation in the browser.
     pub(crate) login_flow: Arc<Mutex<HashMap<String, Option<(String, String)>>>>,
-    /// notify_push: канал уведомлений для WS-клиентов (notify_file / список id).
+    /// notify_push: notification channel for WS clients (notify_file / list of ids).
     pub(crate) push_tx: broadcast::Sender<Arc<PushPayload>>,
-    /// Индекс хранилища в SQLite (файлы + рекурсивные размеры папок).
-    /// Память ограничена педж-кэшем, не зависит от числа файлов.
+    /// SQLite storage index (files + recursive folder sizes).
+    /// Memory is bounded by the page cache and does not depend on the file count.
     pub(crate) db: Arc<Mutex<rusqlite::Connection>>,
-    /// Пул read-only соединений к тому же index.db (WAL): читатели (PROPFIND,
-    /// favorite, fileid) не ждут мьютекс писателя. См. index::read_conn.
+    /// Pool of read-only connections to the same index.db (WAL): readers
+    /// (PROPFIND, favorite, fileid) do not wait for the writer mutex. See index::read_conn.
     pub(crate) db_read: Arc<Mutex<Vec<rusqlite::Connection>>>,
-    /// Активные WebDAV-блокировки (LOCK): путь -> описание лока. В памяти:
-    /// локи транзиентны, после рестарта сервера действующие локи не сохраняются.
+    /// Active WebDAV locks (LOCK): path -> lock description. In memory:
+    /// locks are transient; after a server restart active locks are not preserved.
     pub(crate) locks: Arc<Mutex<HashMap<PathBuf, crate::dav::LockInfo>>>,
 }
 
 pub(crate) const SYSTEM_DIR: &str = ".rustcloud";
 
 impl AppState {
-    /// Корень файлов пользователя: его индивидуальная папка.
-    /// Системная папка пользователя (.rustcloud): версии, корзина, превью.
-    /// Находится внутри корня пользователя и скрыта из всех листингов
-    /// (любое имя с ведущей точкой исключается из DAV и индекса).
+    /// User's file root: their individual folder.
+    /// The user's system folder (.rustcloud): versions, trash, previews.
+    /// It lives inside the user's root and is hidden from all listings
+    /// (any name with a leading dot is excluded from DAV and the index).
     pub(crate) fn system_dir(&self, user: &str) -> PathBuf {
         self.user_root(user).join(SYSTEM_DIR)
     }
 
-    /// Системная папка по пути файла (для кэша превью): берём корень
-    /// пользователя, в котором лежит файл, и добавляем .rustcloud.
+    /// System folder for a file path (for the preview cache): take the root
+    /// of the user who owns the file and append .rustcloud.
     pub(crate) fn system_dir_of(&self, path: &Path) -> Option<PathBuf> {
         let root = self.root_of(path);
         let rel = path.strip_prefix(&root).ok()?;
@@ -70,7 +70,7 @@ impl AppState {
             .unwrap_or_else(|| self.data_dir.join("data").join(user))
     }
 
-    /// Самый длинный корень пользователя, содержащий путь (для индекса и id файлов).
+    /// The longest user root containing the path (for the index and file ids).
     pub(crate) fn root_of(&self, path: &Path) -> PathBuf {
         self.user_roots
             .values()
@@ -80,13 +80,12 @@ impl AppState {
             .unwrap_or_else(|| path.to_path_buf())
     }
 
-    /// Все корни пользователей (для наблюдателя ФС и первичного скана).
+    /// All user roots (for the FS watcher and the initial scan).
     pub(crate) fn all_roots(&self) -> Vec<PathBuf> {
         self.user_roots.values().cloned().collect()
     }
 }
 
-/// Base URL сервера из заголовка Host (клиенту нужны абсолютные URL).
+/// Server base URL from the Host header (the client needs absolute URLs).
 
 pub(crate) const VERSION_STRING: &str = "32.0.0";
-

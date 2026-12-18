@@ -1,6 +1,6 @@
-//! Корзина (аналог files_trashbin): DELETE по WebDAV переносит файл в
-//! скрытую папку <root>/.rc-trashbin под именем <name>.d<timestamp> (как в NC),
-//! восстановление — MOVE из DAV-коллекции /remote.php/dav/trashbin/trashbin/<user>/.
+//! Trash bin (analogous to files_trashbin): a WebDAV DELETE moves the file to
+//! the hidden folder <root>/.rc-trashbin under the name <name>.d<timestamp> (as in NC),
+//! restore — MOVE from the DAV collection /remote.php/dav/trashbin/trashbin/<user>/.
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -21,14 +21,14 @@ pub(crate) fn trash_root(state: &AppState, user: &str) -> PathBuf {
     state.user_root(user).join(TRASH_DIR)
 }
 
-/// Скрытая папка (dotfile) — не индексируется и не видна в листингах.
+/// Hidden folder (dotfile) — not indexed and not visible in listings.
 pub(crate) fn is_hidden(path: &Path) -> bool {
     path.file_name()
         .map(|n| n.to_string_lossy().starts_with('.'))
         .unwrap_or(false)
 }
 
-/// Перенести файл/папку в корзину пользователя. Возвращает путь в корзине.
+/// Move a file/folder to the user's trash bin. Returns the path in the trash bin.
 pub(crate) fn move_to_trash(state: &AppState, user: &str, target: &Path) -> std::io::Result<PathBuf> {
     let troot = trash_root(state, user);
     let _ = fs::create_dir_all(&troot);
@@ -47,7 +47,7 @@ pub(crate) fn move_to_trash(state: &AppState, user: &str, target: &Path) -> std:
         tpath = troot.join(format!("{name}.d{ts}-{n}"));
     }
     fs::rename(target, &tpath)?;
-    // Запись для восстановления: путь в корзине -> исходное место.
+    // Record for restoration: path in the trash bin -> original location.
     let orig = target.to_string_lossy().into_owned();
     {
         let conn = state.db.lock().unwrap();
@@ -55,7 +55,7 @@ pub(crate) fn move_to_trash(state: &AppState, user: &str, target: &Path) -> std:
             "INSERT OR REPLACE INTO trashbin(tpath, orig, name, deleted_at) VALUES (?1, ?2, ?3, ?4)",
             rusqlite::params![path_str(&tpath), orig, name, ts as i64],
         );
-        // Чистим избранное удалённых путей.
+        // Remove favorites of the deleted paths.
         let prefix = target.to_string_lossy().into_owned();
         let pattern = format!(
             "{}\\\\%",
@@ -64,12 +64,12 @@ pub(crate) fn move_to_trash(state: &AppState, user: &str, target: &Path) -> std:
         let _ = conn.execute("DELETE FROM favorites WHERE path = ?1", [prefix]);
         let _ = conn.execute("DELETE FROM favorites WHERE path LIKE ?1 ESCAPE '\\'", [&pattern]);
     }
-    // Убираем из файлового индекса (в корзине файлы не индексируются).
+    // Remove from the file index (files in the trash bin are not indexed).
     crate::index::db_remove_prefix(state, target);
     Ok(tpath)
 }
 
-/// Удалить запись из таблицы корзины (при восстановлении/стертии).
+/// Delete an entry from the trash table (on restore/erase).
 fn trash_row_remove(state: &AppState, tpath: &Path) {
     let conn = state.db.lock().unwrap();
     let _ = conn.execute("DELETE FROM trashbin WHERE tpath = ?1", [path_str(tpath)]);
@@ -105,7 +105,7 @@ fn xml_escape(s: &str) -> String {
 }
 
 fn href_escape(s: &str) -> String {
-    // Кодируем всё, кроме unreserved и '/'.
+    // Encode everything except unreserved characters and '/'.
     let mut out = String::new();
     for b in s.bytes() {
         match b {
@@ -162,7 +162,7 @@ fn multistatus(responses: String) -> Response {
     resp
 }
 
-/// DAV-хендлер корзины: /remote.php/dav/trashbin[/{*rest}].
+/// Trash bin DAV handler: /remote.php/dav/trashbin[/{*rest}].
 pub(crate) async fn handler(
     State(state): State<AppState>,
     method: Method,
@@ -179,9 +179,9 @@ pub(crate) async fn handler(
         .filter(|s| !s.is_empty())
         .map(url_decode)
         .collect();
-    // /trashbin/<user>/trash[/<entry>] — как у настоящего сервера (клиенты
-    // (Nextcloud Android) листят /trashbin/<user>/trash/).
-    // Допускаем и /trashbin/trashbin/<user>[/<entry>] (старые клиенты).
+    // /trashbin/<user>/trash[/<entry>] — as on the real server (clients
+    // (Nextcloud Android) list /trashbin/<user>/trash/).
+    // Also allow /trashbin/trashbin/<user>[/<entry>] (older clients).
     let segs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
     let (entry, owner) = match segs.as_slice() {
         ["trashbin", u, "trash"] => (None, *u),
@@ -202,7 +202,7 @@ pub(crate) async fn handler(
     let troot = trash_root(&state, &user);
 
     match (m, entry) {
-        // PROPFIND корня/записи
+        // PROPFIND of the root/entry
         ("PROPFIND", None) => {
             let _ = fs::create_dir_all(&troot);
             let mut responses = format!(
@@ -232,7 +232,7 @@ pub(crate) async fn handler(
                 None => StatusCode::NOT_FOUND.into_response(),
             }
         }
-        // GET/HEAD — скачать файл из корзины.
+        // GET/HEAD — download a file from the trash bin.
         ("GET" | "HEAD", Some(e)) => {
             let tpath = troot.join(e);
             if !tpath.is_file() {
@@ -249,13 +249,13 @@ pub(crate) async fn handler(
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             }
         }
-        // DELETE записи — стереть навсегда; DELETE корня — очистить корзину.
+        // DELETE of an entry — erase permanently; DELETE of the root — empty the trash bin.
         ("DELETE", Some(e)) => {
             let tpath = troot.join(e);
             if !tpath.exists() {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            // При окончательном стирании сносим и версии файла (по original-location).
+            // On permanent erase, also remove the file's versions (by original-location).
             if let Some((orig, _, _)) = trash_row(&state, &tpath) {
                 crate::versions::purge(&state, &user, Path::new(&orig));
             }
@@ -274,7 +274,7 @@ pub(crate) async fn handler(
             }
             StatusCode::NO_CONTENT.into_response()
         }
-        // MOVE записи — восстановление. Destination: /dav/files/<user>/<path>.
+        // MOVE of an entry — restore. Destination: /dav/files/<user>/<path>.
         ("MOVE", Some(e)) => {
             let tpath = troot.join(e);
             if !tpath.exists() {
@@ -287,14 +287,14 @@ pub(crate) async fn handler(
                 .get("Destination")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            // Destination: /remote.php/dav/files/<user>/<path> (или полный URL).
+            // Destination: /remote.php/dav/files/<user>/<path> (or a full URL).
             let dest_path = crate::dav::parse_destination_path(dest_raw);
             let dest = dest_path
                 .strip_prefix("/remote.php/dav/files/")
                 .and_then(|rest| rest.split_once('/'))
                 .filter(|(u, _)| *u == user)
                 .map(|(_, sub)| state.user_root(&user).join(url_decode(sub)))
-                // Нет Destination — восстанавливаем по original-location.
+                // No Destination — restore to the original-location.
                 .unwrap_or_else(|| PathBuf::from(&orig));
             if let Some(parent) = dest.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -338,18 +338,18 @@ fn trash_row(state: &AppState, tpath: &Path) -> Option<(String, String, i64)> {
     .ok()
 }
 
-/// Миграция: переносим содержимое старых .trashbin в .rc-trashbin
-/// (выполняется один раз на старте сервера).
+/// Migration: move the contents of old .trashbin into .rc-trashbin
+/// (performed once at server startup).
 pub(crate) fn migrate_old_trash(state: &AppState) {
     for root in state.all_roots() {
-        // Промежуточная миграция .rc-trashbin -> .rustcloud/trashbin.
+        // Intermediate migration .rc-trashbin -> .rustcloud/trashbin.
         let new = root.join(TRASH_DIR);
         let mid = root.join(OLD_TRASH_DIR);
         if mid.exists() && !new.exists() {
             let _ = fs::create_dir_all(new.parent().unwrap_or(&new));
             match fs::rename(&mid, &new) {
                 Ok(()) => {
-                // Пути в БД ссылаются на старый каталог — переписываем.
+                // DB paths refer to the old directory — rewrite them.
                 let old_s = path_str(&mid);
                 let new_s = path_str(&new);
                 let conn = state.db.lock().unwrap();

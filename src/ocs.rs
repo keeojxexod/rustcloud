@@ -1,4 +1,4 @@
-//! OCS-эндпоинты: capabilities, user, поиск, навигация.
+//! OCS endpoints: capabilities, user, search, navigation.
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,9 +18,9 @@ pub(crate) fn ocs_response(data: serde_json::Value, headers: &HeaderMap, uri: &U
     let body = serde_json::json!({
         "ocs": { "meta": meta, "data": data }
     });
-    // Настоящий сервер по умолчанию отвечает XML; JSON — только при
-    // format=json в query или Accept: json. Android для shares/sharees шлёт
-    // запрос без format=json и разбирает XML.
+    // The real server responds XML by default; JSON only with format=json in
+    // the query or Accept: json. The Android client sends shares/sharees
+    // requests without format=json and parses XML.
     let accept = headers
         .get("accept")
         .and_then(|v| v.to_str().ok())
@@ -42,7 +42,7 @@ pub(crate) fn ocs_response(data: serde_json::Value, headers: &HeaderMap, uri: &U
         .into_response()
 }
 
-/// Рендер значения OCS в XML: объекты — вложенные теги, массивы — <element>.
+/// Render an OCS value to XML: objects as nested tags, arrays as <element>.
 
 pub(crate) fn json_to_xml(tag: &str, value: &serde_json::Value, indent: usize, out: &mut String) {
     let pad = "  ".repeat(indent);
@@ -83,13 +83,13 @@ pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
                 "webdav-root": "remote.php/webdav",
                 "status": {"version": VERSION_STRING, "edition": ""}
             },
-            // bulkupload НЕ заявляем: клиент тогда льёт файлы обычным PUT.
-            // (POST /remote.php/dav/bulk мы не реализуем.)
+            // We do NOT advertise bulkupload: the client then uploads files with plain PUT.
+            // (We don't implement POST /remote.php/dav/bulk.)
             "dav": {"chunking": "1.0", "trashbin": "1.0"},
-            // Notes API: клиент выбирает максимальную поддерживаемую версию.
+            // Notes API: the client picks the maximum supported version.
             "notes": {"api_version": ["1.3", "1.4"]},
-            // undelete=true — files_trashbin включён, клиент показывает «Удалённые файлы».
-            // versioning=true — files_versions включён (клиент показывает версии).
+            // undelete=true — files_trashbin enabled, the client shows "Deleted files".
+            // versioning=true — files_versions enabled (the client shows versions).
             "files": {"bigfilechunking": false, "versioning": true,
                       "undelete": true, "favorites": true},
             "activity": {"apiv2": ["filters", "filters-api", "previews", "rich-strings"]},
@@ -119,8 +119,8 @@ pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
             },
             "notifications": {"ocs-endpoints": ["list", "get", "delete"]},
             "notify_push": {
-                // Схема по X-Forwarded-Proto (за reverse-proxy) или по схеме запроса;
-                // иначе клиенты https получат ws:// и упрутся в 301-редирект прокси.
+                // Scheme from X-Forwarded-Proto (behind a reverse proxy) or from the request scheme;
+                // otherwise https clients would get ws:// and hit the proxy's 301 redirect.
                 "endpoints": {"websocket": format!(
                     "{}://{}/ws",
                     if headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|v| v == "https").unwrap_or(false)
@@ -136,7 +136,7 @@ pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
 
 pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
-        // Отладка 401 от Yaga: логируем схему заголовка (без секрета).
+        // Debugging the Yaga 401: log the header scheme (without the secret).
         match headers.get("Authorization").and_then(|v| v.to_str().ok()) {
             Some(a) => {
                 let scheme = a.split(' ').next().unwrap_or("");
@@ -146,7 +146,7 @@ pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap, 
         }
         return unauthorized();
     };
-    // Реальная квота: занято файлами пользователя / свободно на диске.
+    // Real quota: used by the user's files / free on disk.
     let (used, free) = quota(&state, &user);
     let total = used + free;
     let relative = if total > 0 { (used as f64 / total as f64 * 100.0).round() as u64 } else { 0 };
@@ -154,8 +154,8 @@ pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap, 
         "id": user,
         "display-name": user,
         "email": format!("{user}@fake.local"),
-        // "quota" — лимит пользователя (как у настоящего сервера; клиенты
-        // вроде Android ждут это поле в ответе cloud/user).
+        // "quota" — the user's limit (like on the real server; clients
+        // such as Android expect this field in the cloud/user response).
         "quota": {"free": free, "used": used, "total": total,
                   "relative": relative, "quota": total, "definition": "default"},
         "displayname": user,
@@ -165,10 +165,10 @@ pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap, 
         "groups": [],
         "language": "ru",
         "two_factor_auth_enabled": false,
-        // Полный набор UserDetails (provisioning_api): клиенты вроде Yaga/Neon
-        // парсят ответ строгой моделью и падают без обязательных полей.
-        // Внимание: часть ключей в wire-формате snake_case (additional_mail,
-        // notify_email, profile_enabled), displayName читается из "display-name".
+        // Full UserDetails set (provisioning_api): clients like Yaga/Neon
+        // parse the response with a strict model and fail without required fields.
+        // Note: some keys use snake_case in the wire format (additional_mail,
+        // notify_email, profile_enabled); displayName is read from "display-name".
         "additional_mail": [],
         "address": "",
         "backend": "Database",
@@ -192,25 +192,25 @@ pub(crate) async fn ocs_user(State(state): State<AppState>, headers: HeaderMap, 
     }), &headers, &uri)
 }
 
-/// GET /ocs/v*.php/apps/notifications/api/v2/notifications — пустой список (заявлены в capabilities).
+/// GET /ocs/v*.php/apps/notifications/api/v2/notifications — empty list (advertised in capabilities).
 
 pub(crate) async fn notifications_empty(headers: HeaderMap, uri: Uri) -> Response {
     ocs_response(serde_json::json!([]), &headers, &uri)
 }
 
-/// Заглушка predefined_statuses для Android-клиента.
+/// predefined_statuses stub for the Android client.
 
 pub(crate) async fn predefined_statuses(headers: HeaderMap, uri: Uri) -> Response {
     ocs_response(serde_json::json!([]), &headers, &uri)
 }
 
-/// Простая SVG-иконка для /apps/files/img/app.svg.
+/// Simple SVG icon for /apps/files/img/app.svg.
 
-/// GET /ocs/v2.php/core/navigation/apps — навигация «голого» сервера: только Files.
+/// GET /ocs/v2.php/core/navigation/apps — navigation of a bare server: only Files.
 pub(crate) async fn navigation_apps(headers: HeaderMap, uri: Uri) -> Response {
     let base = base_url(&headers);
-    // Формат NavigationEntry (core.openapi): поля type/active/classes/unread
-    // обязательны — без них клиенты Neon/Yaga не могут распарсить список.
+    // NavigationEntry format (core.openapi): the type/active/classes/unread
+    // fields are mandatory — without them Neon/Yaga clients can't parse the list.
     ocs_response(serde_json::json!([
         {
             "id": "files",
@@ -241,7 +241,7 @@ pub(crate) async fn navigation_apps(headers: HeaderMap, uri: Uri) -> Response {
     ]), &headers, &uri)
 }
 
-/// GET /ocs/v2.php/search/providers — список провайдеров поиска (только Files).
+/// GET /ocs/v2.php/search/providers — list of search providers (only Files).
 
 pub(crate) async fn search_providers(headers: HeaderMap, uri: Uri) -> Response {
     ocs_response(serde_json::json!([
@@ -258,7 +258,7 @@ pub(crate) async fn search_providers(headers: HeaderMap, uri: Uri) -> Response {
     ]), &headers, &uri)
 }
 
-/// GET /ocs/v2.php/search/providers/files/search?term=... — поиск по именам файлов.
+/// GET /ocs/v2.php/search/providers/files/search?term=... — search by file names.
 
 pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
@@ -301,7 +301,7 @@ pub(crate) fn search_collect(
         }
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if name.to_lowercase().contains(term_lc) {
-            // Каталог файла относительно корня пользователя.
+            // Directory of the file relative to the user's root.
             let subline = p
                 .parent()
                 .and_then(|pp| pp.strip_prefix(user_root).ok())
@@ -323,7 +323,7 @@ pub(crate) fn search_collect(
 }
 
 
-/// GET /ocs/v{1,2}.php/apps/files_sharing/api/v1/shares — список шарингов пользователя (пустой).
+/// GET /ocs/v{1,2}.php/apps/files_sharing/api/v1/shares — the user's share list (empty).
 
 pub(crate) async fn shares_empty(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(_) = check_basic_auth(&headers, &state) else {
@@ -332,7 +332,7 @@ pub(crate) async fn shares_empty(State(state): State<AppState>, headers: HeaderM
     ocs_response(serde_json::json!([]), &headers, &uri)
 }
 
-/// GET .../apps/files_sharing/api/v1/sharees — поиск получателей шаринга (пустой).
+/// GET .../apps/files_sharing/api/v1/sharees — search for share recipients (empty).
 
 pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
@@ -340,8 +340,8 @@ pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: Header
     };
     ocs_response(
         serde_json::json!({
-            // Полный набор ключей, как у настоящего сервера: клиенты
-            // разбирают все массивы и падают на отсутствующих.
+            // Full set of keys as on the real server: clients
+            // parse all arrays and fail on missing ones.
             "exact": {"users": [], "groups": [], "remotes": [],
                       "remote_groups": [], "emails": [], "circles": [], "rooms": []},
             "users": [{
@@ -360,7 +360,7 @@ pub(crate) async fn sharees_empty(State(state): State<AppState>, headers: Header
     )
 }
 
-/// GET /ocs/v2.php/apps/user_status/api/v1/user_status — текущий статус пользователя.
+/// GET /ocs/v2.php/apps/user_status/api/v1/user_status — the user's current status.
 
 pub(crate) async fn user_status(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
@@ -381,8 +381,8 @@ pub(crate) async fn user_status(State(state): State<AppState>, headers: HeaderMa
     )
 }
 
-/// GET/POST /ocs/v2.php/apps/activity/api/v2/activity/filter — лента активности.
-/// У нас нет событий, отдаём пустой список (экран "Избранное" клиента).
+/// GET/POST /ocs/v2.php/apps/activity/api/v2/activity/filter — activity feed.
+/// We have no events, so we return an empty list (the client's "Favorites" screen).
 
 pub(crate) async fn activity_empty(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(_) = check_basic_auth(&headers, &state) else {
@@ -391,7 +391,7 @@ pub(crate) async fn activity_empty(State(state): State<AppState>, headers: Heade
     ocs_response(serde_json::json!([]), &headers, &uri)
 }
 
-/// DELETE /ocs/v2.php/core/apppassword — клиент отзывает пароль приложения при выходе.
+/// DELETE /ocs/v2.php/core/apppassword — the client revokes its app password on logout.
 
 pub(crate) async fn apppassword_delete(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(_) = check_basic_auth(&headers, &state) else {
@@ -400,9 +400,9 @@ pub(crate) async fn apppassword_delete(State(state): State<AppState>, headers: H
     ocs_response(serde_json::json!({}), &headers, &uri)
 }
 
-/// POST /ocs/v2.php/apps/notifications/api/v2/push — регистрация push-токена.
-/// Мы не умеем слать push, но успешный 200 останавливает бесконечные ретраи
-/// клиента (которые он показывает как всплывающую ошибку).
+/// POST /ocs/v2.php/apps/notifications/api/v2/push — push token registration.
+/// We can't send push, but a successful 200 stops the client's endless retries
+/// (which it shows as a popup error).
 
 pub(crate) async fn push_register(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(_) = check_basic_auth(&headers, &state) else {

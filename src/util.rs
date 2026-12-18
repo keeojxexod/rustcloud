@@ -1,4 +1,4 @@
-//! Вспомогательные функции: даты, etag, кодирование, mime, файловые операции.
+//! Helper functions: dates, etag, encoding, mime, file operations.
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -8,13 +8,13 @@ use std::time::UNIX_EPOCH;
 use axum::http::HeaderMap;
 
 pub(crate) fn base_url(headers: &HeaderMap) -> String {
-    // За обратным прокси реальный адрес приходит в X-Forwarded-Host / X-Forwarded-Proto.
+    // Behind a reverse proxy the real address arrives in X-Forwarded-Host / X-Forwarded-Proto.
     let host = headers
         .get("X-Forwarded-Host")
         .or_else(|| headers.get("Host"))
         .and_then(|v| v.to_str().ok())
         .unwrap_or("127.0.0.1:8080");
-    // X-Forwarded-Host может быть списком "client, proxy" — берём первый.
+    // X-Forwarded-Host can be a list "client, proxy" — take the first.
     let host = host.split(',').next().unwrap_or(host).trim();
     let proto = headers
         .get("X-Forwarded-Proto")
@@ -32,17 +32,17 @@ pub(crate) fn etag_of(path: &Path) -> String {
     format!("\"{:016x}\"", h.finish())
 }
 
-/// Числовой id, стабильный между запусками: хеш пути относительно корня
-/// хранилища (все слэши '/'). Полный абсолютный путь нельзя — каноникализация
-/// и префиксы \\?\ меняют строку, и все fileId «плывут» между перезапусками.
+/// Numeric id stable across runs: hash of the path relative to the storage
+/// root (all slashes '/'). A full absolute path won't do — canonicalization
+/// and \\?\ prefixes change the string, and all fileIds "drift" between restarts.
 pub(crate) fn file_id_of(state: &crate::state::AppState, path: &Path) -> u64 {
     let rel = path.strip_prefix(state.root_of(path)).unwrap_or(path);
     let norm = rel.to_string_lossy().replace('\\', "/");
     let mut h = DefaultHasher::new();
     norm.hash(&mut h);
     let fallback = h.finish() % 10_000_000_000;
-    // Стабильность: путь помнит свой fileid в таблице fileids, поэтому
-    // переименования не меняют идентификатор (клиенты не считают файл удалённым).
+    // Stability: the path remembers its fileid in the fileids table, so
+    // renames do not change the identifier (clients don't consider the file deleted).
     crate::index::fileid_get_or_create(state, path, fallback)
 }
 
@@ -99,7 +99,7 @@ pub(crate) fn base64_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// URL-encode компонента пути/имени файла.
+/// URL-encode a path component / file name.
 pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -111,14 +111,14 @@ pub(crate) fn url_encode(s: &str) -> String {
     out
 }
 
-/// URL-decode без внешних крейтов (достаточно для путей).
+/// URL-decode without external crates (sufficient for paths).
 
 pub(crate) fn url_decode(s: &str) -> String {
     url_decode_ex(s, true)
 }
 
-/// Декодер для путей URL: '+' остаётся '+' (в пути это литеральный плюс,
-/// а не пробел — иначе имена вроде "Threes+v3.1_(arm7+++arm64).apk" ломаются).
+/// Decoder for URL paths: '+' stays '+' (in a path it is a literal plus,
+/// not a space — otherwise names like "Threes+v3.1_(arm7+++arm64).apk" break).
 pub(crate) fn url_decode_path(s: &str) -> String {
     url_decode_ex(s, false)
 }
@@ -152,7 +152,7 @@ fn url_decode_ex(s: &str, plus_as_space: bool) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Отрезает query, декодирует.
+/// Strips the query and decodes.
 
 pub(crate) fn parse_range(v: &str, total: u64) -> Option<(u64, u64)> {
     if total == 0 {
@@ -161,10 +161,10 @@ pub(crate) fn parse_range(v: &str, total: u64) -> Option<(u64, u64)> {
     let spec = v.strip_prefix("bytes=")?;
     let (a, b) = spec.split_once('-')?;
     if a.is_empty() {
-        // последние N байт
+        // last N bytes
         let n: u64 = b.parse().ok()?;
         if n == 0 {
-            return None; // невалидный, игнорируем (отдадим 200 целиком)
+            return None; // invalid, ignore (respond with a full 200)
         }
         let start = total.saturating_sub(n);
         return Some((start, total - 1));
@@ -201,9 +201,9 @@ pub(crate) fn encode_href(path: &str) -> String {
     out
 }
 
-/// Реальная квота: занято файлами пользователя, свободно на диске.
+/// Real quota: used by the user's files, free on disk.
 
-/// Устанавливает время модификации файла (unix-секунды).
+/// Sets the file's modification time (unix seconds).
 pub(crate) fn set_mtime(path: &Path, secs: u64) -> std::io::Result<()> {
     let time = UNIX_EPOCH + std::time::Duration::from_secs(secs);
     let file = fs::OpenOptions::new().write(true).open(path)?;
@@ -217,7 +217,7 @@ pub(crate) fn remove_recursive(path: &Path) -> std::io::Result<()> {    if path.
     }
 }
 
-/// Копирование файла или папки рекурсивно (аналог shutil.copy2/copytree).
+/// Copy a file or folder recursively (analogous to shutil.copy2/copytree).
 
 pub(crate) fn fs_extra_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
     if src.is_dir() {
@@ -237,21 +237,21 @@ pub(crate) fn fs_extra_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
-// ---------------------------------------------------------------- публичные эндпоинты
+// ---------------------------------------------------------------- public endpoints
 
 pub(crate) fn chrono_like_now() -> String {
     let d = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let secs = d.as_secs();
-    // UTC: для отладки достаточно, месяц/день считаем упрощённо через civil date.
+    // UTC: good enough for debugging; month/day are computed simply via civil date.
     let days = secs / 86400;
     let (y, m, dd) = civil_from_days(days as i64);
     let rest = secs % 86400;
     format!("{y:04}-{m:02}-{dd:02} {:02}:{:02}:{:02}", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
-/// Алгоритм Говарда Анта (civil date из числа дней).
+/// Howard Hinnant's algorithm (civil date from a day number).
 
 pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719468;
@@ -266,15 +266,15 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Рекурсивный сбор файлов (путь, размер, mtime_ms) — используется только при старте.
+/// Recursive collection of files (path, size, mtime_ms) — used only at startup.
 
 pub(crate) static ETAG_SALT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
-/// Загрузить/создать постоянный salt etag'ов из файла рядом с index.db.
+/// Load/create a persistent etag salt from a file next to index.db.
 ///
-/// Salt должен переживать рестарты: иначе etag всех папок меняется при каждом
-/// запуске сервера и клиенты считают все файлы изменёнными (у Android это
-/// даёт массовые ложные конфликты).
+/// The salt must survive restarts: otherwise the etag of every folder changes
+/// on each server start and clients consider all files modified (on Android
+/// this causes mass false conflicts).
 pub(crate) fn init_etag_salt(state: &crate::state::AppState) {
     let salt_path = state.data_dir.join(".etag-salt");
     let salt = std::fs::read_to_string(&salt_path)
@@ -297,12 +297,12 @@ pub(crate) fn init_etag_salt(state: &crate::state::AppState) {
 
 pub(crate) fn etag_salt() -> u64 {
     *ETAG_SALT.get_or_init(|| {
-        // Фолбэк, если init_etag_salt не вызван (например, в тестах).
+        // Fallback if init_etag_salt was not called (e.g. in tests).
         0
     })
 }
 
-/// Стабильный etag: меняется при каждом изменении содержимого (mtime_ns + size).
+/// Stable etag: changes on every content change (mtime_ns + size).
 pub(crate) fn etag_from_stats(size: u64, nfiles: u64, maxmtime: i64) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -322,9 +322,9 @@ pub(crate) fn xml_escape(s: &str) -> String {
 
 // ---------------------------------------------------------------- PROPFIND
 
-/// remoteId в формате Nextcloud: {fileId:0>8}oc{instance}. Клиенты (Android,
-/// iOS) вычисляют fileId, отрезая часть до первого "oc" — без разделителя
-/// они получают fileId = -1 и помечают загрузку как упавшую.
+/// remoteId in the Nextcloud format: {fileId:0>8}oc{instance}. Clients (Android,
+/// iOS) compute fileId by cutting off everything from the first "oc" — without
+/// the separator they get fileId = -1 and mark the upload as failed.
 pub(crate) fn nc_remote_id(fid: u64) -> String {
     format!("{fid:08}ocrustcloud")
 }
@@ -336,7 +336,7 @@ mod remote_id_tests {
     #[test]
     fn nc_remote_id_format_matches_nextcloud() {
         assert_eq!(nc_remote_id(42), "00000042ocrustcloud");
-        // fileId вычисляется клиентом как часть до первого "oc"
+        // fileId is computed by the client as the part before the first "oc"
         let id = nc_remote_id(1234567);
         let pos = id.find("oc").unwrap();
         assert_eq!(&id[..pos], "01234567");
