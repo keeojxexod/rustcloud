@@ -339,6 +339,22 @@ pub(crate) async fn shares_create(
             )
             .with_status(StatusCode::NOT_FOUND);
         }
+        // Unique file_target for the recipient (like real Nextcloud): if they
+        // already have an own item or another share with the same name, the
+        // share is mounted as "name (2)", "name (3)", ...
+        let recip_root = state.user_root(&share_with);
+        let taken = |t: &str| {
+            recip_root.join(t.trim_start_matches('/')).exists()
+                || shares_for_user(&state, &share_with)
+                    .iter()
+                    .any(|s| s.file_target == t)
+        };
+        let mut file_target = format!("/{name}");
+        let mut n = 2;
+        while taken(&file_target) {
+            file_target = format!("/{name} ({n})");
+            n += 1;
+        }
         let conn = state.db.lock().unwrap();
         let res = conn.execute(
             "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, share_with)
@@ -347,7 +363,7 @@ pub(crate) async fn shares_create(
                 user,
                 item_type,
                 rel,
-                format!("/{name}"),
+                file_target,
                 permissions,
                 now_secs(),
                 share_with

@@ -235,14 +235,21 @@ if [ "$(code -u $BOB -X PROPFIND -H 'Depth: 0' "$BASE/remote.php/dav/files/bob/"
     -d "path=/smoke/multi-evt-$$.txt&shareType=0&shareWith=bob&permissions=19" \
     "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json")
   check "multi: user share created" yes "$(echo "$SHARE" | grep -q '"share_with":"bob"' && echo yes || echo no)"
+  # duplicate name: sharing another file with the same basename mounts it as "name (2)"
+  curl -s -o /dev/null -u $AUTH -T - $DAV/smoke/sub/multi-evt-$$.txt <<< "dup"
+  SHARE2=$(MSYS_NO_PATHCONV=1 curl -s -u $AUTH -X POST -H 'OCS-APIRequest: true'     -d "path=/smoke/sub/multi-evt-$$.txt&shareType=0&shareWith=bob&permissions=19"     "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json")
+  check "multi: duplicate name uniquified" yes "$(echo "$SHARE2" | grep -q 'file_target.*multi-evt-.* (2)' && echo yes || echo no)"
+  check "multi: recipient sees uniquified copy" "dup" "$(curl -s -u $BOB "$BASE/remote.php/dav/files/bob/multi-evt-$$.txt%20(2)")"
+  curl -s -o /dev/null -u $BOB -X DELETE "$BASE/remote.php/dav/files/bob/multi-evt-$$.txt%20(2)"
+  curl -s -o /dev/null -u $AUTH -X DELETE $DAV/smoke/sub/multi-evt-$$.txt
   check "multi: share in initiator list" yes "$(curl -s -u $AUTH "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json" | grep -q multi-evt-$$.txt && echo yes || echo no)"
 
   # --- receiving the share as recipient ---
   check "multi: bob shared_with_me" yes "$(curl -s -u $BOB "$BASE/ocs/v2.php/apps/files_sharing/api/v1/shares?shared_with_me=true&format=json" | grep -q multi-evt-$$.txt && echo yes || echo no)"
-  check "multi: bob sees Shared/" 207 "$(code -u $BOB -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/files/bob/Shared/")"
-  check "multi: bob lists shared file" yes "$(curl -s -u $BOB -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/files/bob/Shared/" | grep -q multi-evt-$$.txt && echo yes || echo no)"
-  check "multi: bob reads shared file" "demo event" "$(curl -s -u $BOB "$BASE/remote.php/dav/files/bob/Shared/multi-evt-$$.txt")"
-  check "multi: bob writes via share" 204 "$(printf 'bob edit' | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - "$BASE/remote.php/dav/files/bob/Shared/multi-evt-$$.txt")"
+  check "multi: bob lists shares at root" 207 "$(code -u $BOB -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/files/bob/")"
+  check "multi: bob lists shared file" yes "$(curl -s -u $BOB -X PROPFIND -H 'Depth: 1' "$BASE/remote.php/dav/files/bob/" | grep -q multi-evt-$$.txt && echo yes || echo no)"
+  check "multi: bob reads shared file" "demo event" "$(curl -s -u $BOB "$BASE/remote.php/dav/files/bob/multi-evt-$$.txt")"
+  check "multi: bob writes via share" 204 "$(printf 'bob edit' | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - "$BASE/remote.php/dav/files/bob/multi-evt-$$.txt")"
   check "multi: bob edit visible to owner" "bob edit" "$(curl -s -u $AUTH $DAV/smoke/multi-evt-$$.txt)"
   check "multi: bob activity got share event" yes "$(curl -s -u $BOB "$BASE/ocs/v2.php/apps/activity/api/v2/activity/all?format=json" | grep -q multi-evt-$$.txt && echo yes || echo no)"
 
@@ -253,11 +260,11 @@ if [ "$(code -u $BOB -X PROPFIND -H 'Depth: 0' "$BASE/remote.php/dav/files/bob/"
   LOCKTOK=$(echo "$LOCKRESP" | grep -io '<opaquelocktoken:[^>]*' | head -1 | tr -d '<')
   check "lock: LOCK 200" 200 "$(echo "$LOCKRESP" | head -1 | grep -o 200)"
   check "lock: token issued" yes "$([ -n "$LOCKTOK" ] && echo yes || echo no)"
-  check "lock: other user write rejected" 423 "$(printf x | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - "$BASE/remote.php/dav/files/bob/Shared/multi-evt-$$.txt")"
+  check "lock: other user write rejected" 423 "$(printf x | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - "$BASE/remote.php/dav/files/bob/multi-evt-$$.txt")"
   check "lock: owner write allowed" 204 "$(printf 'bob edit2' | curl -s -o /dev/null -w '%{http_code}' -u $AUTH -T - $DAV/smoke/multi-evt-$$.txt)"
-  check "lock: other user with token allowed" 204 "$(printf 'bob edit3' | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - -H "If: (<$LOCKTOK>)" "$BASE/remote.php/dav/files/bob/Shared/multi-evt-$$.txt")"
+  check "lock: other user with token allowed" 204 "$(printf 'bob edit3' | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - -H "If: (<$LOCKTOK>)" "$BASE/remote.php/dav/files/bob/multi-evt-$$.txt")"
   check "lock: UNLOCK" 204 "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH -X UNLOCK -H "Lock-Token: <$LOCKTOK>" $DAV/smoke/multi-evt-$$.txt)"
-  check "lock: write after unlock" 204 "$(printf 'bob edit4' | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - "$BASE/remote.php/dav/files/bob/Shared/multi-evt-$$.txt")"
+  check "lock: write after unlock" 204 "$(printf 'bob edit4' | curl -s -o /dev/null -w '%{http_code}' -u $BOB -T - "$BASE/remote.php/dav/files/bob/multi-evt-$$.txt")"
   check "lock: UNLOCK without lock" 409 "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH -X UNLOCK -H "Lock-Token: <$LOCKTOK>" $DAV/smoke/multi-evt-$$.txt)"
 
   curl -s -o /dev/null -u $AUTH -X DELETE $DAV/smoke/multi-evt-$$.txt

@@ -1,6 +1,4 @@
 //! WebDAV: /remote.php/dav/files/...
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -111,9 +109,6 @@ pub(crate) fn resolve_safe(_state: &AppState, base: &Path, parts: &[&str]) -> Op
 
 /// Returns Err(()) on path traversal, None if the path is not DAV.
 
-/// Virtual folder for incoming shares between users (like Nextcloud).
-pub(crate) const SHARED_DIR: &str = "Shared";
-
 /// Access context via a share: hrefs are built in the recipient's space,
 /// physical paths live under the owner's root.
 #[derive(Clone, Copy)]
@@ -123,8 +118,9 @@ pub(crate) struct SharedCtx<'a> {
     pub base: &'a Path,
 }
 
-/// Resolves /files/<recipient>/Shared/<share_name>/<rest> into a physical path
-/// inside the share owner's root. None — if the path is not "someone else's via a share".
+/// Incoming shares are mounted at the recipient's root level (like real
+/// Nextcloud): /files/<recipient>/<share_target>/... maps into the share
+/// owner's root. None — if the path is not "someone else's via a share".
 fn resolve_shared(
     state: &AppState,
     recipient: &str,
@@ -136,9 +132,6 @@ fn resolve_shared(
         return None;
     }
     let mut it = sub.split('/').filter(|s| !s.is_empty());
-    if it.next()? != SHARED_DIR {
-        return None;
-    }
     let name = it.next()?;
     let share = crate::shares::shares_for_user(state, recipient)
         .into_iter()
@@ -194,57 +187,6 @@ pub(crate) fn dav_href(state: &AppState, user: &str, target: &Path) -> String {
 
 /// outside the unreserved set is encoded (including Cyrillic — like the real server).
 
-/// Full props of the virtual /Shared directory entry in the root listing.
-/// Clients require a stable etag/fileid for discovery to create the folder
-/// locally; a bare resourcetype is not enough (the entry is skipped).
-fn shared_dir_fragment(state: &AppState, user: &str) -> String {
-    let shares = crate::shares::shares_for_user(state, user);
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    let mut latest: i64 = 0;
-    for s in &shares {
-        s.id.hash(&mut h);
-        latest = latest.max(s.stime);
-        // Fold in the current etag of each shared item so that changes made
-        // by the owner inside the shared folder also change the /Shared etag —
-        // otherwise the recipient's client (which syncs what the root listing
-        // shows, depth 1) never notices modifications.
-        let base = state.user_root(&s.uid_initiator).join(&s.item_source);
-        if base.exists() {
-            if let Ok(md) = fs::metadata(&base) {
-                md.modified().ok().map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)).hash(&mut h);
-                md.len().hash(&mut h);
-            }
-        }
-    }
-    let etag = format!("\"{:016x}\"", h.finish());
-    let fid = {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("Shared:{user}").hash(&mut h);
-        h.finish() % 10_000_000_000
-    };
-    let rid = crate::util::nc_remote_id(fid);
-    format!(
-        "<d:response><d:href>{DAV_BASE}/{user}/{SHARED_DIR}/</d:href>\
-         <d:propstat><d:prop>\
-         <d:getlastmodified>{}</d:getlastmodified>\
-         <d:resourcetype><d:collection/></d:resourcetype>\
-         <d:quota-used-bytes>0</d:quota-used-bytes>\
-         <d:quota-available-bytes>128952897536</d:quota-available-bytes>\
-         <d:getetag>{}</d:getetag>\
-         <oc:permissions>GNPCKR</oc:permissions>\
-         <oc:favorite>0</oc:favorite>\
-         <oc:id>{}</oc:id><oc:fileid>{}</oc:fileid>\
-         <oc:size>0</oc:size>\
-         <nc:is-encrypted>0</nc:is-encrypted>\
-         <nc:has-preview>false</nc:has-preview><nc:sharees/>\
-         <oc:owner-id>{user}</oc:owner-id><oc:owner-display-name>{user}</oc:owner-display-name>\
-         <oc:share-types><oc:share-type>0</oc:share-type></oc:share-types>\
-         </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
-        httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(latest.max(1) as u64)),
-        etag, rid, rid
-    )
-}
-
 pub(crate) fn propfind_response(
     state: &AppState,
     user: &str,
@@ -279,55 +221,27 @@ pub(crate) fn propfind_response(
     }
 
     let mut xml = entries_multistatus_xml(state, user, &entries, shared);
-    // The user's root: append the virtual /Shared folder so clients (which sync
-    // what the root listing shows) can discover the incoming shares.
+    // The user's root: append incoming shares mounted at the root level (like
+    // real Nextcloud), with the full propset of the owner's item so discovery
+    // picks them up and etag changes propagate.
     if has_incoming && target == state.user_root(user) && depth != "0" {
-        xml.push_str(&shared_dir_fragment(state, user));
+        for s in crate::shares::shares_for_user(state, user) {
+            let base = state.user_root(&s.uid_initiator).join(&s.item_source);
+            if !base.exists() {
+                continue;
+            }
+            let ctx = SharedCtx {
+                recipient: user,
+                share_name: s.file_target.trim_start_matches('/'),
+                base: &base,
+            };
+            xml.push_str(&entries_multistatus_xml(state, user, std::slice::from_ref(&base), Some(&ctx)));
+        }
     }
     let body = multistatus_wrap(&xml);
     let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
     resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
     resp
-}
-
-/// PROPFIND of the recipient's virtual /Shared folder: the folder itself + share items.
-fn shared_root_listing(state: &AppState, recipient: &str, path: &str, depth: &str) -> Option<Response> {
-    let rest = path.strip_prefix(DAV_BASE)?.strip_prefix('/')?;
-    let (path_user, sub) = rest.split_once('/')?;
-    if path_user != recipient || !sub.trim_matches('/').is_empty() && sub.trim_matches('/') != SHARED_DIR {
-        return None;
-    }
-    let shares = crate::shares::shares_for_user(state, recipient);
-    if shares.is_empty() {
-        return None; // no shares — no folder, so return 404
-    }
-    let mut body = format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">{}",
-        // The /Shared folder itself must expose the same full propset (etag,
-        // fileid) as in the root listing, otherwise the client sees an etag
-        // mismatch between the two PROPFINDs and re-syncs endlessly.
-        shared_dir_fragment(state, recipient)
-    );
-    // Strip the href wrap: shared_dir_fragment emits one <d:response>...</d:response>,
-    // it is used as-is here.
-    for s in &shares {
-        let base = state.user_root(&s.uid_initiator).join(&s.item_source);
-        if !base.exists() {
-            continue;
-        }
-        let name = s.file_target.trim_start_matches('/');
-        // No bare duplicate for the share item: entries_multistatus_xml below
-        // already emits it with the full propset (etag/fileid), which must not
-        // differ from the root listing, or the client re-syncs endlessly.
-        if depth != "0" {
-            let ctx = SharedCtx { recipient, share_name: name, base: &base };
-            body.push_str(&entries_multistatus_xml(state, recipient, &[base.clone()], Some(&ctx)));
-        }
-    }
-    body.push_str("</d:multistatus>");
-    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
-    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
-    Some(resp)
 }
 
 pub(crate) fn xml_error_multistatus(href: &str) -> Response {
@@ -494,36 +408,26 @@ pub(crate) async fn dav_handler(
         Err(()) => return StatusCode::BAD_REQUEST.into_response(),
     };
     // User isolation: the path /files/<user>/... is only allowed for the user
-    // themselves — either their own files, or via their share
-    // /files/<user>/Shared/<name>/... (physically — under the share owner's root).
+    // themselves — either their own files, or an incoming share mounted at
+    // the root level (physically under the share owner's root).
     let mut shared: Option<(crate::shares::Share, String)> = None;
     let target = {
         let p = path_of(&uri);
-        // The recipient's share space: /files/<user>/Shared/<name>/...
-        let sub = p
-            .strip_prefix(DAV_BASE)
-            .and_then(|r| r.strip_prefix('/'))
-            .and_then(|r| r.split_once('/'))
-            .map(|(_, sub)| sub);
-        let in_shared = sub
-            .map(|s| s.split('/').next() == Some(SHARED_DIR))
-            .unwrap_or(false);
-        if in_shared {
+        if path_user != user {
+            // Someone else's root without a share — 404, like real Nextcloud.
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let is_root = p.trim_end_matches('/')
+            == format!("{DAV_BASE}/{user}");
+        if !is_root && !target.exists() {
+            // A missing own path may be a share mounted in the root.
             match resolve_shared(&state, &user, &p) {
                 Some((share, name, phys)) => {
                     shared = Some((share, name));
                     phys
                 }
-                None if sub.map(|s| s.trim_matches('/') == SHARED_DIR).unwrap_or(false) => {
-                    // The /Shared root itself (no share with that name) — a virtual
-                    // folder served by shared_root_listing in PROPFIND.
-                    target
-                }
-                None => return StatusCode::NOT_FOUND.into_response(),
+                None => target,
             }
-        } else if path_user != user {
-            // Someone else's root without a share — 404, like real Nextcloud.
-            return StatusCode::NOT_FOUND.into_response();
         } else {
             target
         }
@@ -545,6 +449,17 @@ pub(crate) async fn dav_handler(
     let user = owner;
 
     let m = method.as_str();
+
+    // Share permissions: writing (update/create) requires the update or
+    // create bit (2|4); a read-only share answers 403 on modifying methods.
+    if shared
+        .as_ref()
+        .map(|(s, _)| s.permissions & 6 == 0)
+        .unwrap_or(false)
+        && matches!(m, "PUT" | "DELETE" | "MKCOL" | "PROPPATCH" | "MOVE")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
 
     if m == "OPTIONS" {
         let mut resp = StatusCode::OK.into_response();
@@ -595,11 +510,6 @@ pub(crate) async fn dav_handler(
     if m == "PROPFIND" {
         let depth = headers.get("Depth").and_then(|v| v.to_str().ok()).unwrap_or("0");
         if !target.exists() {
-            if shared.is_none() && path_user == user {
-                if let Some(r) = shared_root_listing(&state, &user, &path_of(&uri), depth) {
-                    return r;
-                }
-            }
             return StatusCode::NOT_FOUND.into_response();
         }
         return propfind_response(&state, &user, &target, depth, shared_ref.as_ref());
@@ -861,16 +771,17 @@ pub(crate) async fn dav_handler(
         };
         let (dest_user, dest_sub) = rel.split_once('/').unwrap_or((rel, ""));
         let dest_sub_parts: Vec<&str> = dest_sub.split('/').filter(|s| !s.is_empty()).collect();
-        // Destination is the user's own root or their /Shared/<name>/...
-        let dest = if dest_user != user && dest_sub_parts.first() != Some(&SHARED_DIR) {
+        // Destination is the user's own root or an incoming share mounted in it.
+        if dest_user != user {
             return StatusCode::NOT_FOUND.into_response();
-        } else if dest_sub_parts.first() == Some(&SHARED_DIR) {
-            match resolve_shared(&state, &user, &format!("{DAV_BASE}/{user}/{dest_sub}")) {
-                Some((_, _, p)) => p,
-                None => return StatusCode::BAD_REQUEST.into_response(),
-            }
+        }
+        let own = resolve_safe(&state, &state.user_root(dest_user), &dest_sub_parts);
+        let dest = if own.as_ref().map(|p| p.exists()).unwrap_or(false) {
+            own.expect("own path exists")
+        } else if let Some((_, _, p)) = resolve_shared(&state, &user, &format!("{DAV_BASE}/{user}/{dest_sub}")) {
+            p
         } else {
-            match resolve_safe(&state, &state.user_root(dest_user), &dest_sub_parts) {
+            match own {
                 Some(p) => p,
                 None => return StatusCode::BAD_REQUEST.into_response(),
             }
@@ -1068,7 +979,7 @@ fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&Shared
             let suffix = if entry.is_dir() { "/" } else { "" };
             let rel_trim = rel.trim_matches('/');
             if rel_trim.is_empty() {
-                format!("{DAV_BASE}/{}/{SHARED_DIR}/{}/", sc.recipient, sc.share_name)
+                format!("{DAV_BASE}/{}/{}{suffix}", sc.recipient, sc.share_name)
             } else {
                 format!("{DAV_BASE}/{}/{}{}", sc.recipient, encoded, suffix)
             }
