@@ -291,17 +291,23 @@ fn shared_root_listing(state: &AppState, recipient: &str, path: &str, depth: &st
         return None; // no shares — no folder, so return 404
     }
     let mut body = format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">         <d:response><d:href>{DAV_BASE}/{recipient}/{SHARED_DIR}/</d:href>         <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>         </d:prop>         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>");
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">{}",
+        // The /Shared folder itself must expose the same full propset (etag,
+        // fileid) as in the root listing, otherwise the client sees an etag
+        // mismatch between the two PROPFINDs and re-syncs endlessly.
+        shared_dir_fragment(state, recipient)
+    );
+    // Strip the href wrap: shared_dir_fragment emits one <d:response>...</d:response>,
+    // it is used as-is here.
     for s in &shares {
         let base = state.user_root(&s.uid_initiator).join(&s.item_source);
         if !base.exists() {
             continue;
         }
         let name = s.file_target.trim_start_matches('/');
-        let self_resp = format!(
-            "<d:response><d:href>{DAV_BASE}/{recipient}/{SHARED_DIR}/{}/</d:href>             <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
-            encode_href(name));
-        body.push_str(&self_resp);
+        // No bare duplicate for the share item: entries_multistatus_xml below
+        // already emits it with the full propset (etag/fileid), which must not
+        // differ from the root listing, or the client re-syncs endlessly.
         if depth != "0" {
             let ctx = SharedCtx { recipient, share_name: name, base: &base };
             body.push_str(&entries_multistatus_xml(state, recipient, &[base.clone()], Some(&ctx)));
@@ -1051,7 +1057,7 @@ fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&Shared
             let suffix = if entry.is_dir() { "/" } else { "" };
             let rel_trim = rel.trim_matches('/');
             if rel_trim.is_empty() {
-                format!("{DAV_BASE}/{}/{}/", sc.recipient, sc.share_name)
+                format!("{DAV_BASE}/{}/{SHARED_DIR}/{}/", sc.recipient, sc.share_name)
             } else {
                 format!("{DAV_BASE}/{}/{}{}", sc.recipient, encoded, suffix)
             }
