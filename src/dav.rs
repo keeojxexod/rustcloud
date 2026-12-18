@@ -116,6 +116,8 @@ pub(crate) struct SharedCtx<'a> {
     pub recipient: &'a str,
     pub share_name: &'a str,
     pub base: &'a Path,
+    /// Share permission bits (NC: 1 read, 2 update, 4 create, 8 delete, 16 share).
+    pub permissions: i64,
 }
 
 /// Incoming shares are mounted at the recipient's root level (like real
@@ -234,6 +236,7 @@ pub(crate) fn propfind_response(
                 recipient: user,
                 share_name: s.file_target.trim_start_matches('/'),
                 base: &base,
+                permissions: s.permissions,
             };
             xml.push_str(&entries_multistatus_xml(state, user, std::slice::from_ref(&base), Some(&ctx)));
         }
@@ -445,6 +448,7 @@ pub(crate) async fn dav_handler(
         recipient: &user,
         share_name: name,
         base: shared_base.as_ref().unwrap().as_path(),
+        permissions: s.permissions,
     });
     let user = owner;
 
@@ -999,6 +1003,37 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
     entries_multistatus_ctx(state, user, entries, None)
 }
 
+/// oc:permissions for an entry: through a share the bits come from the share
+/// permissions (so a read-only share reports no W/C/K/D and the client does
+/// not even try to upload), otherwise full own-space permissions.
+fn perms_xml(shared: Option<&SharedCtx>, is_dir: bool) -> String {
+    match shared {
+        None if is_dir => "GWDNCKR".to_string(),
+        None => "GWDNVWR".to_string(),
+        Some(sc) => {
+            let p = sc.permissions;
+            let mut s = String::from("G");
+            if p & 2 != 0 {
+                s.push('W');
+                s.push('N');
+            }
+            if p & 4 != 0 {
+                s.push('C');
+                if is_dir {
+                    s.push('K');
+                }
+            }
+            if p & 8 != 0 {
+                s.push('D');
+            }
+            if p & 16 != 0 {
+                s.push('R');
+            }
+            s
+        }
+    }
+}
+
 pub(crate) fn entries_multistatus_ctx(
     state: &AppState,
     user: &str,
@@ -1045,9 +1080,10 @@ fn entries_multistatus_xml(
                  <d:quota-used-bytes>{used}</d:quota-used-bytes>\
                  <d:quota-available-bytes>{free}</d:quota-available-bytes>\
                  <d:getetag>{}</d:getetag>\
-                 <oc:permissions>GWDNCKR</oc:permissions>",
+                 <oc:permissions>{}</oc:permissions>",
                 http_date(entry),
-                etag_from_stats(dir_size_cached, dir_nfiles, dir_maxmtime)
+                etag_from_stats(dir_size_cached, dir_nfiles, dir_maxmtime),
+                perms_xml(shared, true)
             )
         } else {
             let size = fs::metadata(entry).map(|m| m.len()).unwrap_or(0);
@@ -1058,10 +1094,11 @@ fn entries_multistatus_xml(
                  <d:getcontentlength>{size}</d:getcontentlength>\
                  <d:getetag>{}</d:getetag>\
                  <d:getcontenttype>{}</d:getcontenttype>\
-                 <oc:permissions>GWDNVWR</oc:permissions>",
+                 <oc:permissions>{}</oc:permissions>",
                 http_date(entry),
                 etag_of(entry),
                 guess_mime(&name),
+                perms_xml(shared, false),
             )
         };
         let props = format!(
