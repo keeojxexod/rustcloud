@@ -204,6 +204,17 @@ fn shared_dir_fragment(state: &AppState, user: &str) -> String {
     for s in &shares {
         s.id.hash(&mut h);
         latest = latest.max(s.stime);
+        // Fold in the current etag of each shared item so that changes made
+        // by the owner inside the shared folder also change the /Shared etag —
+        // otherwise the recipient's client (which syncs what the root listing
+        // shows, depth 1) never notices modifications.
+        let base = state.user_root(&s.uid_initiator).join(&s.item_source);
+        if base.exists() {
+            if let Ok(md) = fs::metadata(&base) {
+                md.modified().ok().map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)).hash(&mut h);
+                md.len().hash(&mut h);
+            }
+        }
     }
     let etag = format!("\"{:016x}\"", h.finish());
     let fid = {
