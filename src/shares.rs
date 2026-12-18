@@ -10,6 +10,7 @@
 //! with the token as the login (for rclone and similar tools).
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
@@ -438,6 +439,8 @@ pub(crate) async fn shares_create(
             &format!("{} shared {} with you", user, name),
             Path::new(rel), 0,
         );
+        // Tell the recipient's client to rescan: it will discover the new mount.
+        let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::All));
         return ocs_json(share_json(&state, &s, &host), &headers, &uri);
     }
 
@@ -483,6 +486,7 @@ pub(crate) async fn shares_create(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     crate::activity::log(&state, &user, "link_created", &name, Path::new(rel), 0);
+    let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::All));
     ocs_json(share_json(&state, &s, &host), &headers, &uri)
 }
 
@@ -583,6 +587,8 @@ pub(crate) async fn shares_update(
     // Separately: a permission change recalculates can_edit/can_delete at response time.
     drop(conn);
     let s = share_by_id(&state, id).unwrap_or(s);
+    // Permission/expiry change affects the recipient: tell clients to rescan.
+    let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::All));
     let host = host_of(&uri);
     ocs_json(share_json(&state, &s, &host), &headers, &uri)
 }
@@ -612,6 +618,8 @@ pub(crate) async fn shares_delete(
                 Path::new(&s.item_source),
                 0,
             );
+            // The mount disappears for the recipient: tell clients to rescan.
+            let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::All));
             ocs_json(serde_json::json!({}), &headers, &uri)
         }
         _ => StatusCode::NOT_FOUND.into_response(),
