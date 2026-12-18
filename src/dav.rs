@@ -1112,3 +1112,34 @@ fn entries_multistatus_xml(
     responses
 }
 
+/// Early guard: rejects writes into a read-only share before the request body
+/// is read. Without it the client uploads the whole (possibly huge) file and
+/// only then gets 403 from dav_handler, wasting the transfer time.
+pub(crate) async fn share_write_guard(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::extract::Request;
+    const WRITE: [&str; 6] = ["PUT", "DELETE", "MKCOL", "PROPPATCH", "MOVE", "COPY"];
+    let (parts, body) = req.into_parts();
+    let reject = |path: &str| {
+        WRITE.contains(&parts.method.as_str())
+            && check_basic_auth(&parts.headers, &state)
+                .map(|u| resolve_shared(&state, &u, path))
+                .unwrap_or(None)
+                .map(|(s, _, _)| s.permissions & 6 == 0)
+                .unwrap_or(false)
+    };
+    let mut denied = reject(&path_of(&parts.uri));
+    if !denied && matches!(parts.method.as_str(), "MOVE" | "COPY") {
+        if let Some(d) = parts.headers.get("Destination").and_then(|v| v.to_str().ok()) {
+            denied = reject(&parse_destination_path(d));
+        }
+    }
+    if denied {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let req = Request::from_parts(parts, body);
+    next.run(req).await
+}

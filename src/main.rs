@@ -45,7 +45,7 @@ use axum::Router;
 use tokio::sync::broadcast;
 
 use config::Config;
-use dav::{dav_favorites_root, dav_handler};
+use dav::{dav_favorites_root, dav_handler, share_write_guard};
 use dav::uploads::uploads_handler;
 use login::{login_flow_page, login_v2_poll, login_v2_start};
 use ocs::{capabilities, navigation_apps, notifications_empty, ocs_user, predefined_statuses,
@@ -449,7 +449,8 @@ async fn main() {
         .with_state(state.clone())
         // Large files: lift the default 2 MB body limit (otherwise PUT > 2 MB -> 413).
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024 * 1024))
-        .layer(axum::middleware::from_fn(log_requests));
+        .layer(axum::middleware::from_fn(log_requests))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), share_write_guard));
 
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
