@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
-use super::{DAV_BASE, parse_destination_path, path_of, resolve_safe};
+use super::{DAV_BASE, parse_destination_path, path_of, resolve_safe, resolve_shared};
 use crate::state::AppState;
 use crate::util::*;
 use crate::auth::*;
@@ -159,6 +159,18 @@ pub(crate) async fn uploads_handler(
         else {
             return StatusCode::BAD_REQUEST.into_response();
         };
+        // Share permissions apply to the chunked upload too: the final MOVE
+        // into a read-only share (no update/create bit) is rejected with 403.
+        {
+            let dest_dav_path = parse_destination_path(
+                headers.get("Destination").and_then(|v| v.to_str().ok()).unwrap_or_default(),
+            );
+            if let Some((share, _, _)) = crate::dav::resolve_shared(&state, &_user, &dest_dav_path) {
+                if share.permissions & 6 == 0 {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+            }
+        }
         // Assemble chunks alphabetically by name (the client sends them zero-padded).
         let mut chunks: Vec<PathBuf> = fs::read_dir(&folder)
             .map(|rd| {

@@ -121,7 +121,7 @@ pub(crate) struct SharedCtx<'a> {
 /// Incoming shares are mounted at the recipient's root level (like real
 /// Nextcloud): /files/<recipient>/<share_target>/... maps into the share
 /// owner's root. None — if the path is not "someone else's via a share".
-fn resolve_shared(
+pub(crate) fn resolve_shared(
     state: &AppState,
     recipient: &str,
     path: &str,
