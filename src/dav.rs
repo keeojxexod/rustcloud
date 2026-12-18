@@ -202,6 +202,8 @@ pub(crate) fn propfind_response(
     if !target.exists() {
         return StatusCode::NOT_FOUND.into_response();
     }
+    // Does the user have incoming shares (a virtual /Shared entry in the root listing)?
+    let has_incoming = !crate::shares::shares_for_user(state, user).is_empty();
 
     let mut entries = vec![target.to_path_buf()];
     if target.is_dir() && (depth == "1" || depth == "infinity") {
@@ -223,7 +225,18 @@ pub(crate) fn propfind_response(
         entries.extend(children);
     }
 
-    entries_multistatus_ctx(state, user, &entries, shared)
+    let mut xml = entries_multistatus_xml(state, user, &entries, shared);
+    // The user's root: append the virtual /Shared folder so clients (which sync
+    // what the root listing shows) can discover the incoming shares.
+    if has_incoming && target == state.user_root(user) && depth != "0" {
+        xml.push_str(&format!(
+            "<d:response><d:href>{DAV_BASE}/{user}/{SHARED_DIR}/</d:href>             <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>             <oc:share-types><oc:share-type>0</oc:share-type></oc:share-types></d:prop>             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        ));
+    }
+    let body = multistatus_wrap(&xml);
+    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
+    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+    resp
 }
 
 /// PROPFIND of the recipient's virtual /Shared folder: the folder itself + share items.
