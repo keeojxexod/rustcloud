@@ -172,7 +172,7 @@ pub(crate) async fn uploads_handler(
                     .strip_prefix(state.user_root(&share.uid_initiator))
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_default();
-                if crate::shares::effective_perms(&state, &_user, &rel) & 6 == 0 {
+                if crate::shares::effective_perms(&state, &_user, &rel) & 4 == 0 {
                     return StatusCode::FORBIDDEN.into_response();
                 }
             }

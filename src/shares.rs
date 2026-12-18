@@ -153,7 +153,7 @@ pub(crate) fn shares_of(state: &AppState, user: &str) -> Vec<Share> {
         Err(_) => return vec![],
     };
     stmt.query_map([user], row_to_share)
-        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .map(|rows| rows.filter_map(|r| r.ok()).filter(|s| !share_expired(s)).collect())
         .unwrap_or_default()
 }
 
@@ -168,10 +168,31 @@ pub(crate) fn shares_for_user(state: &AppState, user: &str) -> Vec<Share> {
         Err(_) => return vec![],
     };
     stmt.query_map([user], row_to_share)
-        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .map(|rows| rows.filter_map(|r| r.ok()).filter(|s| !share_expired(s)).collect())
         .unwrap_or_default()
 }
 
+
+/// Permission bit mask required for a DAV method on a path (NC bits:
+/// 1 read, 2 update, 4 create, 8 delete). PUT on an existing item needs the
+/// update bit, on a new one — the create bit; MOVE/COPY from a share need
+/// the delete bit at the source and the create bit at the destination.
+pub(crate) fn required_mask(method: &str, exists: bool) -> i64 {
+    match method {
+        "PUT" => {
+            if exists {
+                2
+            } else {
+                4
+            }
+        }
+        "MKCOL" => 4,
+        "DELETE" => 8,
+        "PROPPATCH" => 2,
+        "MOVE" | "COPY" => 8,
+        _ => 0,
+    }
+}
 
 /// True if `inner` is `outer` itself or a path inside it (component-wise).
 fn covers(outer: &str, inner: &str) -> bool {
@@ -382,8 +403,8 @@ pub(crate) async fn shares_create(
         }
         let conn = state.db.lock().unwrap();
         let res = conn.execute(
-            "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, share_with)
-             VALUES (0, ?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7)",
+            "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, share_with, note, hide_download, expiration)
+             VALUES (0, ?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 user,
                 item_type,
@@ -391,7 +412,10 @@ pub(crate) async fn shares_create(
                 file_target,
                 permissions,
                 now_secs(),
-                share_with
+                share_with,
+                get("note").filter(|v: &String| !v.is_empty()),
+                i64::from(get("hideDownload").map(|v| v == "true" || v == "1").unwrap_or(false)),
+                get("expireDate").filter(|v: &String| !v.is_empty())
             ],
         );
         if res.is_err() {
@@ -430,9 +454,20 @@ pub(crate) async fn shares_create(
     let token = format!("{:012x}", rand_token());
     let conn = state.db.lock().unwrap();
     let res = conn.execute(
-        "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime)
-         VALUES (3, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![user, item_type, rel, format!("/{name}"), permissions, token, now_secs()],
+        "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, hide_download, expiration)
+         VALUES (3, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        rusqlite::params![
+            user,
+            item_type,
+            rel,
+            format!("/{name}"),
+            permissions,
+            token,
+            now_secs(),
+            get("note").filter(|v: &String| !v.is_empty()),
+            i64::from(get("hideDownload").map(|v| v == "true" || v == "1").unwrap_or(false)),
+            get("expireDate").filter(|v: &String| !v.is_empty())
+        ],
     );
     if res.is_err() {
         return ocs_json(
@@ -848,6 +883,15 @@ pub(crate) async fn public_page(
         .trim_start_matches('/')
         .to_string();
 
+    // hideDownload: no download button on the public page.
+    let zip_btn = if share.hide_download != 0 {
+        String::new()
+    } else {
+        format!(
+            "<div class=\"btnrow\"><a class=\"btn\" href=\"{zip_href}\">&#11015;&#65039; Download all as ZIP</a></div>"
+        )
+    };
+
     (
         [("Content-Type", "text/html; charset=utf-8")],
         format!(
@@ -888,7 +932,7 @@ pub(crate) async fn public_page(
     <h1>&#128279; {title}</h1>
     <div class="crumbs">{crumbs}</div>
     <table>{rows}</table>
-    <div class="btnrow"><a class="btn" href="{zip_href}">&#11015;&#65039; Download all as ZIP</a></div>
+    {zip_btn}
     <div class="foot">Shared via Rustcloud</div>
   </div>
 </div>

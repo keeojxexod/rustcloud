@@ -481,7 +481,9 @@ pub(crate) async fn dav_handler(
             } else {
                 format!("{}/{}", s.item_source.trim_end_matches('/'), rel)
             };
-            crate::shares::effective_perms(&state, &auth_user, &full) & 6 == 0
+            crate::shares::effective_perms(&state, &auth_user, &full)
+                & crate::shares::required_mask(m, target.exists())
+                == 0
         })
         .unwrap_or(false);
     if share_write_denied && matches!(m, "PUT" | "DELETE" | "MKCOL" | "PROPPATCH" | "MOVE") {
@@ -1193,7 +1195,7 @@ pub(crate) async fn share_write_guard(
     use axum::extract::Request;
     const WRITE: [&str; 6] = ["PUT", "DELETE", "MKCOL", "PROPPATCH", "MOVE", "COPY"];
     let (parts, body) = req.into_parts();
-    let reject = |path: &str| {
+    let reject = |path: &str, is_dest: bool| {
         WRITE.contains(&parts.method.as_str())
             && check_basic_auth(&parts.headers, &state)
                 .map(|u| {
@@ -1205,16 +1207,21 @@ pub(crate) async fn share_write_guard(
                                 .strip_prefix(state.user_root(&s.uid_initiator))
                                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                                 .unwrap_or_default();
-                            crate::shares::effective_perms(&state, &u, &rel) & 6 == 0
+                            let mask = if is_dest {
+                                4 // creating/moving into the share
+                            } else {
+                                crate::shares::required_mask(parts.method.as_str(), phys.exists())
+                            };
+                            crate::shares::effective_perms(&state, &u, &rel) & mask == 0
                         })
                         .unwrap_or(false)
                 })
                 .unwrap_or(false)
     };
-    let mut denied = reject(&path_of(&parts.uri));
+    let mut denied = reject(&path_of(&parts.uri), false);
     if !denied && matches!(parts.method.as_str(), "MOVE" | "COPY") {
         if let Some(d) = parts.headers.get("Destination").and_then(|v| v.to_str().ok()) {
-            denied = reject(&parse_destination_path(d));
+            denied = reject(&parse_destination_path(d), true);
         }
     }
     if denied {
