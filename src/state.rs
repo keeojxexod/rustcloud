@@ -36,6 +36,9 @@ pub(crate) struct AppState {
     /// Пул read-only соединений к тому же index.db (WAL): читатели (PROPFIND,
     /// favorite, fileid) не ждут мьютекс писателя. См. index::read_conn.
     pub(crate) db_read: Arc<Mutex<Vec<rusqlite::Connection>>>,
+    /// Активные WebDAV-блокировки (LOCK): путь -> описание лока. В памяти:
+    /// локи транзиентны, после рестарта сервера действующие локи не сохраняются.
+    pub(crate) locks: Arc<Mutex<HashMap<PathBuf, crate::dav::LockInfo>>>,
 }
 
 pub(crate) const SYSTEM_DIR: &str = ".rustcloud";

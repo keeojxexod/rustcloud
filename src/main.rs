@@ -303,6 +303,7 @@ async fn main() {
         )),
         // Пул читателей наполняется в db_init (после готовности схемы на диске).
         db_read: Arc::new(Mutex::new(Vec::new())),
+        locks: Arc::new(Mutex::new(HashMap::new())),
     };
     let _ = fs::create_dir_all(&state.uploads_root);
 

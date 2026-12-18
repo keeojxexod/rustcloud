@@ -109,6 +109,44 @@ pub(crate) fn resolve_safe(_state: &AppState, base: &Path, parts: &[&str]) -> Op
 
 /// Возвращает Err(()) на path traversal, None если путь не DAV.
 
+/// Виртуальная папка получателя межпользовательских шар (как у Nextcloud).
+pub(crate) const SHARED_DIR: &str = "Shared";
+
+/// Контекст доступа через шару: href строятся в пространстве получателя,
+/// физические пути лежат в корне владельца.
+#[derive(Clone, Copy)]
+pub(crate) struct SharedCtx<'a> {
+    pub recipient: &'a str,
+    pub share_name: &'a str,
+    pub base: &'a Path,
+}
+
+/// Разбор /files/<recipient>/Shared/<share_name>/<rest> в физический путь
+/// внутри корня владельца шары. None — если путь не «чужой через шару».
+fn resolve_shared(
+    state: &AppState,
+    recipient: &str,
+    path: &str,
+) -> Option<(crate::shares::Share, String, PathBuf)> {
+    let rest = path.strip_prefix(DAV_BASE)?.strip_prefix('/')?;
+    let (path_user, sub) = rest.split_once('/')?;
+    if path_user != recipient {
+        return None;
+    }
+    let mut it = sub.split('/').filter(|s| !s.is_empty());
+    if it.next()? != SHARED_DIR {
+        return None;
+    }
+    let name = it.next()?;
+    let share = crate::shares::shares_for_user(state, recipient)
+        .into_iter()
+        .find(|s| s.file_target.trim_start_matches('/') == name)?;
+    let base = state.user_root(&share.uid_initiator).join(&share.item_source);
+    let parts: Vec<&str> = it.collect();
+    let phys = resolve_safe(state, &base, &parts)?;
+    Some((share, name.to_string(), phys))
+}
+
 pub(crate) fn dav_user_and_path(state: &AppState, uri: &Uri) -> Result<Option<(String, PathBuf)>, ()> {
     let rest = path_of(uri);
     let rel = match rest.strip_prefix(DAV_BASE) {
@@ -154,7 +192,13 @@ pub(crate) fn dav_href(state: &AppState, user: &str, target: &Path) -> String {
 
 /// вне unreserved-набора кодируется (включая кириллицу — как у настоящего сервера).
 
-pub(crate) fn propfind_response(state: &AppState, user: &str, target: &Path, depth: &str) -> Response {
+pub(crate) fn propfind_response(
+    state: &AppState,
+    user: &str,
+    target: &Path,
+    depth: &str,
+    shared: Option<&SharedCtx>,
+) -> Response {
     if !target.exists() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -179,8 +223,43 @@ pub(crate) fn propfind_response(state: &AppState, user: &str, target: &Path, dep
         entries.extend(children);
     }
 
-    entries_multistatus(state, user, &entries)
+    entries_multistatus_ctx(state, user, &entries, shared)
 }
+
+/// PROPFIND виртуальной папки /Shared получателя: сама папка + элементы шар.
+fn shared_root_listing(state: &AppState, recipient: &str, path: &str, depth: &str) -> Option<Response> {
+    let rest = path.strip_prefix(DAV_BASE)?.strip_prefix('/')?;
+    let (path_user, sub) = rest.split_once('/')?;
+    if path_user != recipient || !sub.trim_matches('/').is_empty() && sub.trim_matches('/') != SHARED_DIR {
+        return None;
+    }
+    let shares = crate::shares::shares_for_user(state, recipient);
+    if shares.is_empty() {
+        return None; // нет шар — папки как бы нет, отдадим 404
+    }
+    let mut body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">         <d:response><d:href>{DAV_BASE}/{recipient}/{SHARED_DIR}/</d:href>         <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>         </d:prop>         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>");
+    for s in &shares {
+        let base = state.user_root(&s.uid_initiator).join(&s.item_source);
+        if !base.exists() {
+            continue;
+        }
+        let name = s.file_target.trim_start_matches('/');
+        let self_resp = format!(
+            "<d:response><d:href>{DAV_BASE}/{recipient}/{SHARED_DIR}/{}/</d:href>             <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+            encode_href(name));
+        body.push_str(&self_resp);
+        if depth != "0" {
+            let ctx = SharedCtx { recipient, share_name: name, base: &base };
+            body.push_str(&entries_multistatus_xml(state, recipient, &[base.clone()], Some(&ctx)));
+        }
+    }
+    body.push_str("</d:multistatus>");
+    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
+    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+    Some(resp)
+}
+
 pub(crate) fn xml_error_multistatus(href: &str) -> Response {
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
@@ -206,6 +285,113 @@ fn bump_dir_tree(state: &AppState, path: &Path) {
     crate::index::adjust_dirs(&conn, &state.root_of(path), path, 0, 0, now);
 }
 
+
+// ---------------------------------------------------------------- LOCK/UNLOCK
+
+/// Активная WebDAV-блокировка.
+#[derive(Clone, Debug)]
+pub(crate) struct LockInfo {
+    pub token: String,
+    pub owner: String,
+    pub depth_infinity: bool,
+    pub expires_at: u64,
+    pub owner_xml: String,
+}
+
+const LOCK_DEFAULT_SECS: u64 = 600;
+const LOCK_MAX_SECS: u64 = 3600;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn rand_token() -> u64 {
+    let mut b = [0u8; 8];
+    let _ = getrandom(&mut b);
+    u64::from_le_bytes(b)
+}
+
+fn getrandom(buf: &mut [u8]) -> std::io::Result<()> {
+    // Лёгкий источник энтропии без внешних крейтов: /dev/urandom не нужен —
+    // достаточно process-уникальности, токен не криптографический секрет.
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    let mut x = n ^ (std::process::id() as u64) << 32;
+    for chunk in buf.chunks_mut(8) {
+        // xorshift64*
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        let v = x.wrapping_mul(0x2545F4914F6CDD1D);
+        for (i, c) in chunk.iter_mut().enumerate() {
+            *c = (v >> (i * 8)) as u8;
+        }
+    }
+    Ok(())
+}
+
+/// Убрать истёкшие локи (вызывается при каждой проверке).
+fn locks_purge(state: &AppState) {
+    let now = now_secs();
+    state.locks.lock().unwrap().retain(|_, l| l.expires_at > now);
+}
+
+/// Лок, действующий на путь: на сам путь или на предка с depth infinity.
+fn lock_on(state: &AppState, path: &Path) -> Option<LockInfo> {
+    locks_purge(state);
+    let locks = state.locks.lock().unwrap();
+    if let Some(l) = locks.get(path) {
+        return Some(l.clone());
+    }
+    let mut p = path.parent().map(Path::to_path_buf);
+    while let Some(a) = p {
+        if let Some(l) = locks.get(&a) {
+            if l.depth_infinity {
+                return Some(l.clone());
+            }
+        }
+        p = a.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+/// Разрешена ли запись пользователя user в path (нет чужого лока, либо
+/// в запросе передан токен лока через If).
+fn lock_check_allowed(state: &AppState, user: &str, path: &Path, headers: &HeaderMap) -> bool {
+    let Some(l) = lock_on(state, path) else { return true };
+    if l.owner == user {
+        return true;
+    }
+    let if_hdr = headers
+        .get("If")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if_hdr.contains(&l.token)
+}
+
+/// Из заголовка Timeout -> секунды.
+fn lock_timeout(headers: &HeaderMap) -> u64 {
+    headers
+        .get("Timeout")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|t| t.split(',').find_map(|p| p.trim().strip_prefix("Second-")?.parse::<u64>().ok()))
+        .map(|s| s.clamp(1, LOCK_MAX_SECS))
+        .unwrap_or(LOCK_DEFAULT_SECS)
+}
+
+fn lock_xml(state: &AppState, user: &str, path: &Path, l: &LockInfo, secs: u64) -> String {
+    let href = dav_href(state, user, path);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:prop xmlns:d=\"DAV:\"><d:lockdiscovery><d:activelock>         <d:locktype><d:write/></d:locktype><d:lockscope><d:exclusive/></d:lockscope>         <d:depth>{}</d:depth>{}         <d:timeout>Second-{secs}</d:timeout>         <d:locktoken><d:href>{}</d:href></d:locktoken>         <d:lockroot><d:href>{href}</d:href></d:lockroot>         </d:activelock></d:lockdiscovery></d:prop>",
+        if l.depth_infinity { "infinity" } else { "0" },
+        l.owner_xml,
+        l.token
+    )
+}
+
 pub(crate) async fn dav_handler(
     State(state): State<AppState>,
     method: Method,
@@ -213,10 +399,11 @@ pub(crate) async fn dav_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let user = match check_basic_auth(&headers, &state) {
+    let auth_user = match check_basic_auth(&headers, &state) {
         Some(u) => u,
         None => return unauthorized(),
     };
+    let user = auth_user.clone();
     // Алиас /remote.php/webdav/<path> == /remote.php/dav/files/<user>/<path>.
     let path = path_of(&uri);
     let uri = if let Some(rest) = path.strip_prefix("/remote.php/webdav") {
@@ -237,11 +424,55 @@ pub(crate) async fn dav_handler(
         Err(()) => return StatusCode::BAD_REQUEST.into_response(),
     };
     // Изоляция пользователей: путь /files/<user>/... разрешён только самому
-    // user. Чужой корень — 404, как у настоящего Nextcloud (не раскрываем).
-    if path_user != user {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let user = path_user;
+    // user — либо как его собственные файлы, либо через его шару
+    // /files/<user>/Shared/<имя>/... (физически — в корне владельца шары).
+    let mut shared: Option<(crate::shares::Share, String)> = None;
+    let target = {
+        let p = path_of(&uri);
+        // Пространство шары получателя: /files/<user>/Shared/<имя>/...
+        let sub = p
+            .strip_prefix(DAV_BASE)
+            .and_then(|r| r.strip_prefix('/'))
+            .and_then(|r| r.split_once('/'))
+            .map(|(_, sub)| sub);
+        let in_shared = sub
+            .map(|s| s.split('/').next() == Some(SHARED_DIR))
+            .unwrap_or(false);
+        if in_shared {
+            match resolve_shared(&state, &user, &p) {
+                Some((share, name, phys)) => {
+                    shared = Some((share, name));
+                    phys
+                }
+                None if sub.map(|s| s.trim_matches('/') == SHARED_DIR).unwrap_or(false) => {
+                    // Сам корень /Shared (нет шары с таким именем) — виртуальная
+                    // папка, отдаётся листингом shared_root_listing в PROPFIND.
+                    target
+                }
+                None => return StatusCode::NOT_FOUND.into_response(),
+            }
+        } else if path_user != user {
+            // Чужой корень без шары — 404, как у настоящего Nextcloud.
+            return StatusCode::NOT_FOUND.into_response();
+        } else {
+            target
+        }
+    };
+    // Операции выполняются от имени владельца физического файла: корзина,
+    // версии, fileid и активити живут в его пространстве.
+    let owner = shared
+        .as_ref()
+        .map(|(s, _)| s.uid_initiator.clone())
+        .unwrap_or_else(|| path_user.clone());
+    let shared_base = shared
+        .as_ref()
+        .map(|(s, _)| state.user_root(&s.uid_initiator).join(&s.item_source));
+    let shared_ref = shared.as_ref().map(|(s, name)| SharedCtx {
+        recipient: &user,
+        share_name: name,
+        base: shared_base.as_ref().unwrap().as_path(),
+    });
+    let user = owner;
 
     let m = method.as_str();
 
@@ -293,7 +524,77 @@ pub(crate) async fn dav_handler(
 
     if m == "PROPFIND" {
         let depth = headers.get("Depth").and_then(|v| v.to_str().ok()).unwrap_or("0");
-        return propfind_response(&state, &user, &target, depth);
+        if !target.exists() {
+            if shared.is_none() && path_user == user {
+                if let Some(r) = shared_root_listing(&state, &user, &path_of(&uri), depth) {
+                    return r;
+                }
+            }
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return propfind_response(&state, &user, &target, depth, shared_ref.as_ref());
+    }
+
+    if m == "LOCK" {
+        // Лок на существующий файл/папку; на несуществующий — создаём пустой
+        // файл (lock-null упрощённо, как ожидают офисные редакторы).
+        if !target.exists() {
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&target, b"");
+        }
+        if let Some(l) = lock_on(&state, &target) {
+            if l.owner == auth_user {
+                // Продление: обновляем таймаут, отдаём тот же токен.
+                let secs = lock_timeout(&headers);
+                let token = l.token.clone();
+                let depth_inf = headers.get("Depth").and_then(|v| v.to_str().ok()) == Some("infinity");
+                let mut locks = state.locks.lock().unwrap();
+                let l2 = locks.get_mut(&target).unwrap();
+                l2.expires_at = now_secs() + secs;
+                l2.depth_infinity = depth_inf;
+                let l3 = l2.clone();
+                drop(locks);
+                let mut resp = (StatusCode::OK, lock_xml(&state, &user, &target, &l3, secs)).into_response();
+                resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+                return resp;
+            }
+            return StatusCode::LOCKED.into_response();
+        }
+        let secs = lock_timeout(&headers);
+        let token = format!("opaquelocktoken:{}-{:04x}-{:04x}-{:06x}", rand_token(), rand_token() & 0xffff, rand_token() & 0xffff, rand_token() & 0xffffff);
+        let depth_inf = headers.get("Depth").and_then(|v| v.to_str().ok()).unwrap_or("infinity") != "0";
+        let owner_xml = {
+            let b = String::from_utf8_lossy(&body);
+            match (b.find("<d:owner"), b.find("</d:owner>")) {
+                (Some(a), Some(b2)) => format!("<d:owner>{}</d:owner>", &b[a..b2 + "</d:owner>".len()].split_once('>').map(|(_, r)| r).unwrap_or("")),
+                _ => String::new(),
+            }
+        };
+        let l = LockInfo { token: token.clone(), owner: auth_user.clone(), depth_infinity: depth_inf, expires_at: now_secs() + secs, owner_xml };
+        let xml = lock_xml(&state, &user, &target, &l, secs);
+        state.locks.lock().unwrap().insert(target.clone(), l);
+        let mut resp = (StatusCode::OK, xml).into_response();
+        resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+        resp.headers_mut().insert("Lock-Token", format!("<{token}>").parse().unwrap());
+        return resp;
+    }
+
+    if m == "UNLOCK" {
+        let token = headers
+            .get("Lock-Token")
+            .and_then(|v| v.to_str().ok())
+            .map(|t| t.trim().trim_start_matches('<').trim_end_matches('>').to_string())
+            .unwrap_or_default();
+        let Some(l) = lock_on(&state, &target) else {
+            return StatusCode::CONFLICT.into_response();
+        };
+        if l.owner != auth_user {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        state.locks.lock().unwrap().remove(&target);
+        return StatusCode::NO_CONTENT.into_response();
     }
 
     if m == "GET" || m == "HEAD" {
@@ -366,7 +667,10 @@ pub(crate) async fn dav_handler(
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
     } else if m == "PUT" {
-        // Как в Python-эталоне: недостающие родители создаются, 409 только
+        if !lock_check_allowed(&state, &auth_user, &target, &headers) {
+        return StatusCode::LOCKED.into_response();
+    }
+            // Как в Python-эталоне: недостающие родители создаются, 409 только
         // если на месте родителя лежит файл.
         if let Some(parent) = target.parent() {
             if parent.exists() && !parent.is_dir() {
@@ -437,7 +741,10 @@ pub(crate) async fn dav_handler(
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
     } else if m == "MKCOL" {
-        if target.exists() {
+        if !lock_check_allowed(&state, &auth_user, &target, &headers) {
+        return StatusCode::LOCKED.into_response();
+    }
+            if target.exists() {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
         // Родитель должен существовать (RFC 4918), Python-версия создаёт рекурсивно —
@@ -484,13 +791,28 @@ pub(crate) async fn dav_handler(
         };
         let (dest_user, dest_sub) = rel.split_once('/').unwrap_or((rel, ""));
         let dest_sub_parts: Vec<&str> = dest_sub.split('/').filter(|s| !s.is_empty()).collect();
-        let dest = match resolve_safe(&state, &state.user_root(dest_user), &dest_sub_parts) {
-            Some(p) => p,
-            None => return StatusCode::BAD_REQUEST.into_response(),
+        // Назначение — в корне самого пользователя или в его /Shared/<имя>/...
+        let dest = if dest_user != user && dest_sub_parts.first() != Some(&SHARED_DIR) {
+            return StatusCode::NOT_FOUND.into_response();
+        } else if dest_sub_parts.first() == Some(&SHARED_DIR) {
+            match resolve_shared(&state, &user, &format!("{DAV_BASE}/{user}/{dest_sub}")) {
+                Some((_, _, p)) => p,
+                None => return StatusCode::BAD_REQUEST.into_response(),
+            }
+        } else {
+            match resolve_safe(&state, &state.user_root(dest_user), &dest_sub_parts) {
+                Some(p) => p,
+                None => return StatusCode::BAD_REQUEST.into_response(),
+            }
         };
         let overwrite = headers.get("Overwrite").and_then(|v| v.to_str().ok()).unwrap_or("T");
         if dest.exists() && overwrite == "F" {
             return StatusCode::PRECONDITION_FAILED.into_response();
+        }
+        if !lock_check_allowed(&state, &auth_user, &target, &headers)
+            || !lock_check_allowed(&state, &auth_user, &dest, &headers)
+        {
+            return StatusCode::LOCKED.into_response();
         }
         if m == "MOVE" {
             // При Overwrite: T (по умолчанию) существующая цель затирается.
@@ -544,7 +866,10 @@ pub(crate) async fn dav_handler(
             }
         }
     } else if m == "DELETE" {
-        if !target.exists() {
+        if !lock_check_allowed(&state, &auth_user, &target, &headers) {
+        return StatusCode::LOCKED.into_response();
+    }
+            if !target.exists() {
             return StatusCode::NOT_FOUND.into_response();
         }
         // Файлы пользователя удаляются в корзину (files_trashbin-совместимо):
@@ -572,7 +897,10 @@ pub(crate) async fn dav_handler(
             }
         }
     } else if m == "PROPPATCH" {
-        // Клиенты ставят избранное через <oc:favorite>1|0</oc:favorite>.
+        if !lock_check_allowed(&state, &auth_user, &target, &headers) {
+        return StatusCode::LOCKED.into_response();
+    }
+            // Клиенты ставят избранное через <oc:favorite>1|0</oc:favorite>.
         // Прочие свойства игнорируем. В ответе эхом возвращаем установленный
         // <oc:favorite> со значением — как у настоящего сервера (иначе клиенты
         // считают свойство не установленным).
@@ -658,7 +986,57 @@ mod tests {
 }
 
 /// Multistatus для списка путей (PROPFIND и REPORT filter-files).
+/// href с учётом доступа через шару: в пространстве получателя, а не владельца.
+fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&SharedCtx>) -> String {
+    match shared {
+        Some(sc) => {
+            let rel = entry
+                .strip_prefix(sc.base)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let encoded = encode_href(&format!("{}/{}", sc.share_name, rel));
+            let suffix = if entry.is_dir() { "/" } else { "" };
+            let rel_trim = rel.trim_matches('/');
+            if rel_trim.is_empty() {
+                format!("{DAV_BASE}/{}/{}/", sc.recipient, sc.share_name)
+            } else {
+                format!("{DAV_BASE}/{}/{}{}", sc.recipient, encoded, suffix)
+            }
+        }
+        None => dav_href(state, user, entry),
+    }
+}
+
+/// Обёртка фрагментов <d:response> в полный multistatus-документ.
+fn multistatus_wrap(responses: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"          xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\">         {responses}</d:multistatus>"
+    )
+}
+
 pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathBuf]) -> Response {
+    entries_multistatus_ctx(state, user, entries, None)
+}
+
+pub(crate) fn entries_multistatus_ctx(
+    state: &AppState,
+    user: &str,
+    entries: &[PathBuf],
+    shared: Option<&SharedCtx>,
+) -> Response {
+    let body = multistatus_wrap(&entries_multistatus_xml(state, user, entries, shared));
+    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
+    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+    resp
+}
+
+/// Собирает фрагменты <d:response> для списка путей (без обёртки multistatus).
+fn entries_multistatus_xml(
+    state: &AppState,
+    user: &str,
+    entries: &[PathBuf],
+    shared: Option<&SharedCtx>,
+) -> String {
     let t_start = std::time::Instant::now();
     let mut slow_quota = 0u128;
     let mut slow_stats = 0u128;
@@ -668,7 +1046,7 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
     // Квота считается один раз на весь ответ, а не на каждую папку.
     let mut quota_once: Option<(u64, u64)> = None;
     for entry in entries.iter() {
-        let href = dav_href(state, user, entry);
+        let href = entry_href(state, user, entry, shared);
         let is_dir = entry.is_dir();
         // Статистика папки (размер/файлы/mtime из кэша dirs) — один запрос
         // вместо трёх (quota + folder_etag + folder_size), как было раньше.
@@ -743,11 +1121,6 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
         ));
     }
 
-    let body = format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"          xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\">         {responses}</d:multistatus>"
-    );
-    let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
-    resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
     let ms = t_start.elapsed().as_millis();
     if ms > 300 {
         eprintln!(
@@ -755,6 +1128,6 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
             ms, entries.len(), slow_stats, slow_quota, slow_fav, slow_fid
         );
     }
-    resp
+    responses
 }
 

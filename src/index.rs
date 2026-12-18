@@ -686,6 +686,7 @@ mod tests {
                 rusqlite::Connection::open_in_memory().unwrap(),
             )),
             db_read: Arc::new(std::sync::Mutex::new(Vec::new())),
+            locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         };
         (state, dir)
     }

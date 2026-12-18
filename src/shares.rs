@@ -159,10 +159,17 @@ pub(crate) fn shares_of(state: &AppState, user: &str) -> Vec<Share> {
 
 /// Шары, расшаренные данному пользователю (share_type = 0, shareWith = user).
 pub(crate) fn shares_for_user(state: &AppState, user: &str) -> Vec<Share> {
-    // Пока межпользовательские шары хранятся с получателем в file_target
-    // после приёма; полноценное принятие — следующий этап.
-    let _ = (state, user);
-    vec![]
+    // Шары, расшаренные НА этого пользователя (share_type=0, share_with=user).
+    let conn = state.db.lock().unwrap();
+    let mut stmt = match conn.prepare(&format!(
+        "SELECT {SHARE_COLS} FROM shares WHERE share_type = 0 AND share_with = ?1 ORDER BY id DESC"
+    )) {
+        Ok(s) => s,
+        Err(_) => return vec![],
+    };
+    stmt.query_map([user], row_to_share)
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
 }
 
 /// Физический путь элемента шара (или его подпути) в корне владельца.
@@ -247,11 +254,17 @@ pub(crate) async fn shares_list(
     };
     let host = host_of(&uri);
     let q = uri.query().unwrap_or_default();
+    let shared_with_me = q.contains("shared_with_me=true");
     let path_filter = q
         .split('&')
         .find_map(|kv| kv.strip_prefix("path="))
         .map(url_decode);
-    let list: Vec<serde_json::Value> = shares_of(&state, &user)
+    let shares = if shared_with_me {
+        shares_for_user(&state, &user)
+    } else {
+        shares_of(&state, &user)
+    };
+    let list: Vec<serde_json::Value> = shares
         .iter()
         .filter(|s| match &path_filter {
             Some(f) => format!("/{}", s.item_source.replace('\\', "/")).ends_with(f.as_str()),
@@ -354,6 +367,12 @@ pub(crate) async fn shares_create(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
         crate::activity::log(&state, &user, "share_created", &name, Path::new(rel), 0);
+        // Событие получателю: «пользователь X поделился с вами».
+        crate::activity::log(
+            &state, &share_with, "file_shared",
+            &format!("{} shared {} with you", user, name),
+            Path::new(rel), 0,
+        );
         return ocs_json(share_json(&state, &s, &host), &headers, &uri);
     }
 
