@@ -172,6 +172,31 @@ pub(crate) fn shares_for_user(state: &AppState, user: &str) -> Vec<Share> {
         .unwrap_or_default()
 }
 
+
+/// True if `inner` is `outer` itself or a path inside it (component-wise).
+fn covers(outer: &str, inner: &str) -> bool {
+    outer == inner || inner.starts_with(&format!("{}/", outer.trim_end_matches('/')))
+}
+
+/// Effective permissions for a shared item, Nextcloud-style: the union (OR)
+/// of the bits of every incoming share that covers this path. A more
+/// restrictive nested share cannot take rights away, a more permissive one
+/// grants them.
+pub(crate) fn effective_perms(state: &AppState, recipient: &str, item_source: &str) -> i64 {
+    shares_for_user(state, recipient)
+        .iter()
+        .filter(|s| covers(&s.item_source, item_source))
+        .fold(1, |acc, s| acc | s.permissions)
+}
+
+/// True if this share's item is already accessible to the recipient through
+/// another (parent) share — such a share must not create a second mount.
+pub(crate) fn nested_in_other_share(state: &AppState, recipient: &str, share: &Share) -> bool {
+    shares_for_user(state, recipient)
+        .iter()
+        .any(|o| o.id != share.id && covers(&o.item_source, &share.item_source))
+}
+
 /// Physical path of the share's item (or a subpath of it) in the owner's root.
 pub(crate) fn share_fs_path(state: &AppState, share: &Share, rel: Option<&str>) -> Option<PathBuf> {
     let root = state.user_root(&share.uid_initiator);

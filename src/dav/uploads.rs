@@ -165,8 +165,14 @@ pub(crate) async fn uploads_handler(
             let dest_dav_path = parse_destination_path(
                 headers.get("Destination").and_then(|v| v.to_str().ok()).unwrap_or_default(),
             );
-            if let Some((share, _, _)) = crate::dav::resolve_shared(&state, &_user, &dest_dav_path) {
-                if share.permissions & 6 == 0 {
+            if let Some((share, _, phys)) = crate::dav::resolve_shared(&state, &_user, &dest_dav_path) {
+                // Effective permissions for the exact destination path (a
+                // nested share may grant the write).
+                let rel = phys
+                    .strip_prefix(state.user_root(&share.uid_initiator))
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                if crate::shares::effective_perms(&state, &_user, &rel) & 6 == 0 {
                     return StatusCode::FORBIDDEN.into_response();
                 }
             }

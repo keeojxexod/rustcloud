@@ -116,8 +116,9 @@ pub(crate) struct SharedCtx<'a> {
     pub recipient: &'a str,
     pub share_name: &'a str,
     pub base: &'a Path,
-    /// Share permission bits (NC: 1 read, 2 update, 4 create, 8 delete, 16 share).
-    pub permissions: i64,
+    /// The share's item path relative to the owner's root (for per-entry
+    /// effective permission computation).
+    pub item_source: &'a str,
 }
 
 /// Incoming shares are mounted at the recipient's root level (like real
@@ -232,11 +233,21 @@ pub(crate) fn propfind_response(
             if !base.exists() {
                 continue;
             }
+            // A share nested inside another share is already accessible
+            // through the parent mount — no second mount (like real NC).
+            if crate::shares::nested_in_other_share(state, user, &s) {
+                continue;
+            }
+            // A legacy target colliding with the recipient's own item is
+            // shadowed by it — do not list a duplicate.
+            if target.join(s.file_target.trim_start_matches('/')).exists() {
+                continue;
+            }
             let ctx = SharedCtx {
                 recipient: user,
                 share_name: s.file_target.trim_start_matches('/'),
                 base: &base,
-                permissions: s.permissions,
+                item_source: &s.item_source,
             };
             xml.push_str(&entries_multistatus_xml(state, user, std::slice::from_ref(&base), Some(&ctx)));
         }
@@ -448,20 +459,32 @@ pub(crate) async fn dav_handler(
         recipient: &user,
         share_name: name,
         base: shared_base.as_ref().unwrap().as_path(),
-        permissions: s.permissions,
+        item_source: &s.item_source,
     });
     let user = owner;
 
     let m = method.as_str();
 
     // Share permissions: writing (update/create) requires the update or
-    // create bit (2|4); a read-only share answers 403 on modifying methods.
-    if shared
+    // create bit (2|4) of the effective permissions for this exact path; a
+    // read-only share answers 403 on modifying methods.
+    let share_write_denied = shared
         .as_ref()
-        .map(|(s, _)| s.permissions & 6 == 0)
-        .unwrap_or(false)
-        && matches!(m, "PUT" | "DELETE" | "MKCOL" | "PROPPATCH" | "MOVE")
-    {
+        .map(|(s, _)| {
+            let base = shared_base.as_ref().unwrap().as_path();
+            let rel = target
+                .strip_prefix(base)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let full = if rel.is_empty() {
+                s.item_source.clone()
+            } else {
+                format!("{}/{}", s.item_source.trim_end_matches('/'), rel)
+            };
+            crate::shares::effective_perms(&state, &auth_user, &full) & 6 == 0
+        })
+        .unwrap_or(false);
+    if share_write_denied && matches!(m, "PUT" | "DELETE" | "MKCOL" | "PROPPATCH" | "MOVE") {
         return StatusCode::FORBIDDEN.into_response();
     }
 
@@ -1003,15 +1026,25 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
     entries_multistatus_ctx(state, user, entries, None)
 }
 
-/// oc:permissions for an entry: through a share the bits come from the share
-/// permissions (so a read-only share reports no W/C/K/D and the client does
-/// not even try to upload), otherwise full own-space permissions.
-fn perms_xml(shared: Option<&SharedCtx>, is_dir: bool) -> String {
+/// oc:permissions for an entry: through a share the bits are the effective
+/// permissions for this exact path (union of all covering shares, so a
+/// nested more permissive share grants extra rights and a read-only share
+/// reports no W/C/K/D), otherwise full own-space permissions.
+fn perms_xml(state: &AppState, shared: Option<&SharedCtx>, entry: &Path, is_dir: bool) -> String {
     match shared {
         None if is_dir => "GWDNCKR".to_string(),
         None => "GWDNVWR".to_string(),
         Some(sc) => {
-            let p = sc.permissions;
+            let rel = entry
+                .strip_prefix(sc.base)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let full = if rel.is_empty() {
+                sc.item_source.to_string()
+            } else {
+                format!("{}/{}", sc.item_source.trim_end_matches('/'), rel)
+            };
+            let p = crate::shares::effective_perms(state, sc.recipient, &full);
             let mut s = String::from("G");
             if p & 2 != 0 {
                 s.push('W');
@@ -1083,7 +1116,7 @@ fn entries_multistatus_xml(
                  <oc:permissions>{}</oc:permissions>",
                 http_date(entry),
                 etag_from_stats(dir_size_cached, dir_nfiles, dir_maxmtime),
-                perms_xml(shared, true)
+                perms_xml(state, shared, entry, true)
             )
         } else {
             let size = fs::metadata(entry).map(|m| m.len()).unwrap_or(0);
@@ -1098,7 +1131,7 @@ fn entries_multistatus_xml(
                 http_date(entry),
                 etag_of(entry),
                 guess_mime(&name),
-                perms_xml(shared, false),
+                perms_xml(state, shared, entry, false),
             )
         };
         let props = format!(
@@ -1163,9 +1196,19 @@ pub(crate) async fn share_write_guard(
     let reject = |path: &str| {
         WRITE.contains(&parts.method.as_str())
             && check_basic_auth(&parts.headers, &state)
-                .map(|u| resolve_shared(&state, &u, path))
-                .unwrap_or(None)
-                .map(|(s, _, _)| s.permissions & 6 == 0)
+                .map(|u| {
+                    resolve_shared(&state, &u, path)
+                        .map(|(s, _, phys)| {
+                            // Effective permissions for the exact path (a
+                            // nested share may grant the write).
+                            let rel = phys
+                                .strip_prefix(state.user_root(&s.uid_initiator))
+                                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_default();
+                            crate::shares::effective_perms(&state, &u, &rel) & 6 == 0
+                        })
+                        .unwrap_or(false)
+                })
                 .unwrap_or(false)
     };
     let mut denied = reject(&path_of(&parts.uri));
