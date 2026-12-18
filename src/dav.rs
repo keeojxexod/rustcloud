@@ -1,4 +1,6 @@
 //! WebDAV: /remote.php/dav/files/...
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -192,6 +194,46 @@ pub(crate) fn dav_href(state: &AppState, user: &str, target: &Path) -> String {
 
 /// outside the unreserved set is encoded (including Cyrillic — like the real server).
 
+/// Full props of the virtual /Shared directory entry in the root listing.
+/// Clients require a stable etag/fileid for discovery to create the folder
+/// locally; a bare resourcetype is not enough (the entry is skipped).
+fn shared_dir_fragment(state: &AppState, user: &str) -> String {
+    let shares = crate::shares::shares_for_user(state, user);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut latest: i64 = 0;
+    for s in &shares {
+        s.id.hash(&mut h);
+        latest = latest.max(s.stime);
+    }
+    let etag = format!("\"{:016x}\"", h.finish());
+    let fid = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("Shared:{user}").hash(&mut h);
+        h.finish() % 10_000_000_000
+    };
+    let rid = crate::util::nc_remote_id(fid);
+    format!(
+        "<d:response><d:href>{DAV_BASE}/{user}/{SHARED_DIR}/</d:href>\
+         <d:propstat><d:prop>\
+         <d:getlastmodified>{}</d:getlastmodified>\
+         <d:resourcetype><d:collection/></d:resourcetype>\
+         <d:quota-used-bytes>0</d:quota-used-bytes>\
+         <d:quota-available-bytes>128952897536</d:quota-available-bytes>\
+         <d:getetag>{}</d:getetag>\
+         <oc:permissions>GNPCKR</oc:permissions>\
+         <oc:favorite>0</oc:favorite>\
+         <oc:id>{}</oc:id><oc:fileid>{}</oc:fileid>\
+         <oc:size>0</oc:size>\
+         <nc:is-encrypted>0</nc:is-encrypted>\
+         <nc:has-preview>false</nc:has-preview><nc:sharees/>\
+         <oc:owner-id>{user}</oc:owner-id><oc:owner-display-name>{user}</oc:owner-display-name>\
+         <oc:share-types><oc:share-type>0</oc:share-type></oc:share-types>\
+         </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+        httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(latest.max(1) as u64)),
+        etag, rid, rid
+    )
+}
+
 pub(crate) fn propfind_response(
     state: &AppState,
     user: &str,
@@ -229,9 +271,7 @@ pub(crate) fn propfind_response(
     // The user's root: append the virtual /Shared folder so clients (which sync
     // what the root listing shows) can discover the incoming shares.
     if has_incoming && target == state.user_root(user) && depth != "0" {
-        xml.push_str(&format!(
-            "<d:response><d:href>{DAV_BASE}/{user}/{SHARED_DIR}/</d:href>             <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>             <oc:share-types><oc:share-type>0</oc:share-type></oc:share-types></d:prop>             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
-        ));
+        xml.push_str(&shared_dir_fragment(state, user));
     }
     let body = multistatus_wrap(&xml);
     let mut resp = (StatusCode::MULTI_STATUS, body).into_response();

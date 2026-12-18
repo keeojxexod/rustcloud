@@ -3,7 +3,7 @@
 //! (/ocs/v2.php/apps/activity/api/v2/activity/{filter}).
 use std::path::Path;
 
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, Uri};
 use axum::response::Response;
 
@@ -76,16 +76,18 @@ fn rfc3339(secs: i64) -> String {
 /// id of the oldest served event (the client passes it as the next since).
 pub(crate) async fn handler(
     State(state): State<AppState>,
-    AxumPath(rest): AxumPath<String>,
     Query(q): Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
+    // The filter segment may be missing (plain GET /activity), so the path
+    // is taken from the URI instead of a Path extractor.
+    let rest = uri.path().rsplit('/').next().unwrap_or("all");
     let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
         return crate::auth::unauthorized();
     };
     // filter: all/by/self/files/... — we only have file events, no distinction.
-    let _filter = rest.split('/').next().unwrap_or("all");
+    let _filter = rest.split('?').next().unwrap_or("all");
     let since: i64 = q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0);
     let limit: i64 = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
     let object_filter = q.get("object_id").and_then(|v| v.parse::<i64>().ok());
