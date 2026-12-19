@@ -12,3 +12,4 @@ uploads/
 previews/
 config.json
 stderr.out*
+web/node_modules/

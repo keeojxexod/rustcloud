@@ -268,6 +268,34 @@ pub(crate) fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<
 pub(crate) async fn index() -> Response {
     (
         [("Content-Type", "text/html; charset=utf-8")],
+        include_str!("../web/dist/index.html"),
+    )
+        .into_response()
+}
+
+pub(crate) async fn web_asset(axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    let clean = file.trim_start_matches('/').replace("..", "");
+    let path = PathBuf::from("web/dist/assets").join(&clean);
+    match fs::read(&path) {
+        Ok(bytes) => {
+            let ct = if clean.ends_with(".js") {
+                "application/javascript; charset=utf-8"
+            } else if clean.ends_with(".css") {
+                "text/css; charset=utf-8"
+            } else if clean.ends_with(".svg") {
+                "image/svg+xml"
+            } else {
+                "application/octet-stream"
+            };
+            ([(axum::http::header::CONTENT_TYPE, ct)], bytes).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub(crate) async fn index_legacy_unused() -> Response {
+    (
+        [("Content-Type", "text/html; charset=utf-8")],
         r##"<!doctype html>
 <html lang="en">
 <head>

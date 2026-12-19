@@ -1,0 +1,295 @@
+<script>
+  import { Folder, Star, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-svelte';
+  import { formatSizeParts, formatDate } from '../lib/api.js';
+  import FileTypeIcon from './FileTypeIcon.svelte';
+
+  let {
+    items = [],
+    selectedItem = null,
+    checkedPaths = new Set(),
+    shiftHeld = false,
+    creatingFolder = false,
+    renamingPath = '',
+    previewCache = {},
+    sortBy = 'name',
+    sortDir = 'asc',
+    onEnsurePreview,
+    onCommitNewFolder,
+    onCommitRename,
+    onCancelRename,
+    onToggleSort,
+    onToggleCheck,
+    onToggleAll,
+    onClearChecks,
+    onBulkDelete,
+    onBulkCut,
+    onOpenFolder,
+    onSelectItem,
+    onDoubleClickFile,
+    onContextMenu,
+    isImage,
+  } = $props();
+
+  const BATCH_SIZE = 150;
+  let visibleCount = $state(BATCH_SIZE);
+  let newFolderName = $state('New folder');
+  let newFolderInput = $state(null);
+  let folderCommitted = false;
+
+  let renameVal = $state('');
+  let renameEl = $state(null);
+  let renameDone = false;
+
+  $effect(() => {
+    if (renamingPath) {
+      const target = items.find((i) => i.path === renamingPath);
+      renameVal = target ? target.name : '';
+      renameDone = false;
+      setTimeout(() => {
+        renameEl?.focus();
+        renameEl?.select();
+      }, 0);
+    }
+  });
+
+  function finishRename(item) {
+    if (renameDone || !renamingPath) return;
+    renameDone = true;
+    const trimmed = renameVal.trim();
+    if (trimmed && trimmed !== item.name) onCommitRename?.(item, trimmed);
+    else onCancelRename?.();
+  }
+
+  $effect(() => {
+    if (creatingFolder) {
+      newFolderName = 'New folder';
+      folderCommitted = false;
+      setTimeout(() => {
+        newFolderInput?.focus();
+        newFolderInput?.select();
+      }, 0);
+    }
+  });
+
+  function commitFolder() {
+    if (folderCommitted || !creatingFolder) return;
+    folderCommitted = true;
+    onCommitNewFolder?.(newFolderName.trim() || 'New folder');
+  }
+
+  $effect(() => {
+    items;
+    visibleCount = BATCH_SIZE;
+  });
+
+  let visibleItems = $derived(items.slice(0, visibleCount));
+  let showChecks = $derived(shiftHeld || checkedPaths.size > 0);
+  let allChecked = $derived(items.length > 0 && checkedPaths.size === items.length);
+
+  function sentinel(node) {
+    const observer = new IntersectionObserver((entries) => {
+      if (entries[0].isIntersecting && visibleCount < items.length) {
+        visibleCount = Math.min(items.length, visibleCount + BATCH_SIZE);
+      }
+    }, { rootMargin: '200px' });
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+
+  function lazyLoadPreview(node, item) {
+    if (item.isDir || !isImage(item) || previewCache[item.path]) return {};
+    const observer = new IntersectionObserver((entries) => {
+      if (entries[0].isIntersecting) {
+        onEnsurePreview?.(item);
+        observer.disconnect();
+      }
+    }, { rootMargin: '150px' });
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+</script>
+
+<div class="w-full select-none">
+  {#if visibleItems.length >= 0}
+  <!-- Column header bar -->
+  <div class="sticky top-0 z-10 h-[32px] px-4 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)] select-none">
+    <div class="overflow-hidden shrink-0 flex items-center transition-[width,opacity] duration-150 {showChecks ? 'w-7 opacity-100' : 'w-0 opacity-0'}">
+      <input
+        type="checkbox"
+        checked={allChecked}
+        onchange={onToggleAll}
+        class="w-3.5 h-3.5 rounded border-[var(--border-color)] accent-[var(--accent)] cursor-pointer"
+        aria-label="Select all"
+      />
+    </div>
+    <div class="flex-1 min-w-0">
+      <button onclick={() => onToggleSort('name')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+        <span>Name</span>
+        {#if sortBy === 'name'}
+          {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
+        {:else}
+          <ArrowUpDown size={10} class="opacity-40" />
+        {/if}
+      </button>
+    </div>
+    <div class="hidden md:flex w-32 items-center justify-end pr-3 whitespace-nowrap shrink-0">
+      <span>Shared</span>
+    </div>
+    <div class="hidden sm:block w-28 text-right whitespace-nowrap shrink-0">
+      <button onclick={() => onToggleSort('date')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+        <span>Modified</span>
+        {#if sortBy === 'date'}
+          {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
+        {:else}
+          <ArrowUpDown size={10} class="opacity-40" />
+        {/if}
+      </button>
+    </div>
+    <div class="w-24 sm:w-28 text-right pr-[28px] whitespace-nowrap shrink-0">
+      <button onclick={() => onToggleSort('size')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+        <span>Size</span>
+        {#if sortBy === 'size'}
+          {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
+        {:else}
+          <ArrowUpDown size={10} class="opacity-40" />
+        {/if}
+      </button>
+    </div>
+  </div>
+
+  <!-- Inline New Folder row -->
+  {#if creatingFolder}
+    <div class="w-full h-[38px] px-4 border-b border-[var(--border-subtle)] flex items-center bg-[var(--accent-soft)]/50">
+      <div class="flex-1 min-w-0 flex items-center gap-2.5 pr-3">
+        <Folder size={15} strokeWidth={1.15} class="text-[var(--accent)] shrink-0" fill="currentColor" fill-opacity="0.12" />
+        <input
+          bind:this={newFolderInput}
+          type="text"
+          bind:value={newFolderName}
+          onblur={commitFolder}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' || e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              commitFolder();
+            }
+          }}
+          class="flex-1 max-w-xs h-[26px] px-2 text-[13px] font-medium rounded border border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+        />
+      </div>
+    </div>
+  {/if}
+
+  <!-- Flat rows (no border-color transition -> instant theme switch!) -->
+  {#each visibleItems as item, idx (item.path)}
+    {@const isChecked = checkedPaths.has(item.path)}
+    {@const isFocused = selectedItem?.path === item.path}
+    {@const sz = formatSizeParts(item.size, item.isDir)}
+    <div
+      role="button"
+      tabindex="0"
+      data-path={item.path}
+      onclick={(e) => {
+        if (e.shiftKey) {
+          onToggleCheck(item.path, idx, true);
+        } else if (e.ctrlKey || e.metaKey) {
+          onToggleCheck(item.path, idx, false);
+        } else {
+          onSelectItem(item);
+        }
+      }}
+      ondblclick={() => (item.isDir ? onOpenFolder(item) : onDoubleClickFile(item))}
+      oncontextmenu={(e) => { e.preventDefault(); onContextMenu?.(e, item); }}
+      onkeydown={(e) => e.key === 'Enter' && (item.isDir ? onOpenFolder(item) : onDoubleClickFile(item))}
+      class="w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] cursor-pointer {isFocused && renamingPath !== item.path
+        ? 'bg-[var(--bg-selected)]/70 shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--accent)_55%,transparent)]'
+        : isFocused
+          ? 'bg-[var(--bg-selected)]/40'
+          : isChecked
+            ? 'bg-[var(--bg-selected)]'
+            : 'hover:bg-[var(--bg-hover)]'}"
+    >
+      <div
+        class="overflow-hidden shrink-0 flex items-center transition-[width,opacity] duration-150 {showChecks ? 'w-7 opacity-100' : 'w-0 opacity-0'}"
+        role="presentation"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => e.stopPropagation()}
+      >
+        <input
+          type="checkbox"
+          checked={isChecked}
+          onclick={(e) => onToggleCheck(item.path, idx, e.shiftKey)}
+          onchange={() => {}}
+          class="w-3.5 h-3.5 rounded border-[var(--border-color)] accent-[var(--accent)] cursor-pointer"
+          aria-label="Select {item.name}"
+        />
+      </div>
+      <div class="flex-1 min-w-0 flex items-center gap-2.5 pr-3">
+        {#if !item.isDir && isImage(item)}
+          <div use:lazyLoadPreview={item} class="w-5 h-5 shrink-0 flex items-center justify-center rounded overflow-hidden">
+            {#if previewCache[item.path]}
+              <img src={previewCache[item.path]} alt="" class="w-5 h-5 object-cover rounded" />
+            {:else}
+              <FileTypeIcon {item} size={15} {isImage} />
+            {/if}
+          </div>
+        {:else}
+          <div class="w-5 h-5 shrink-0 flex items-center justify-center">
+            <FileTypeIcon {item} size={15} {isImage} />
+          </div>
+        {/if}
+        {#if renamingPath === item.path}
+          <input
+            bind:this={renameEl}
+            type="text"
+            bind:value={renameVal}
+            onclick={(e) => e.stopPropagation()}
+            onblur={() => finishRename(item)}
+            onkeydown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') { e.preventDefault(); finishRename(item); }
+              else if (e.key === 'Escape') { e.preventDefault(); renameDone = true; onCancelRename?.(); }
+            }}
+            class="flex-1 max-w-sm h-[22px] leading-[22px] px-1 -ml-1 py-0 text-[13px] rounded-none border-0 shadow-[inset_0_0_0_1px_var(--accent)] bg-[var(--bg-surface)] text-[var(--text-primary)] select-text"
+          />
+        {:else}
+          <span class="truncate text-[var(--text-primary)] {item.isDir ? 'font-medium' : 'font-normal'}">{item.name}</span>
+        {/if}
+        {#if item.favorite}
+          <Star size={11} class="text-[var(--text-tertiary)]/35 shrink-0" fill="currentColor" />
+        {/if}
+      </div>
+      <div class="hidden md:flex w-32 items-center justify-end gap-1 pr-3 shrink-0">
+        {#if item.hasShareLink}
+          <span class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0">Link</span>
+        {/if}
+        {#if item.sharedWith?.length}
+          {#each item.sharedWith.slice(0, 3) as u}
+            <span title="Shared with {u}" class="w-4.5 h-4.5 rounded-full bg-[var(--bg-active)] text-[var(--text-primary)] text-[9.5px] font-semibold inline-flex items-center justify-center">
+              {u.slice(0, 2).toUpperCase()}
+            </span>
+          {/each}
+        {/if}
+        {#if item.sharedBy}
+          <span title="Shared by {item.sharedBy}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0 truncate max-w-[110px]">
+            {item.sharedBy}
+          </span>
+        {/if}
+      </div>
+      <div class="hidden sm:block w-28 text-right text-[12px] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">
+        {formatDate(item.lastModified)}
+      </div>
+      <div class="w-24 sm:w-28 grid grid-cols-[1fr_24px] items-baseline gap-1 text-[12px] tabular-nums whitespace-nowrap shrink-0">
+        <span class="text-right text-[var(--text-primary)]/90">{sz.num}</span>
+        <span class="text-left text-[11px] text-[var(--text-secondary)]">{sz.unit}</span>
+      </div>
+    </div>
+  {/each}
+
+  {#if visibleCount < items.length}
+    <div use:sentinel class="py-3 text-center text-[11.5px] text-[var(--text-tertiary)]">
+      Loading more ({visibleCount} / {items.length})...
+    </div>
+  {/if}
+  {/if}
+</div>

@@ -1,0 +1,271 @@
+@import "tailwindcss";
+
+:root,
+[data-skin="modern"][data-theme="light"],
+[data-skin="modern"] {
+  --bg-app: #ffffff;
+  --bg-sidebar: #f7f7f8;
+  --bg-header: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f4f4f5;
+  --bg-hover: #eeeef0;
+  --bg-active: #e2e2e6;
+  --bg-selected: #eef2ff;
+  --border-color: #e6e6e9;
+  --border-subtle: #efefef;
+  --text-primary: #18181b;
+  --text-secondary: #525965;
+  --text-tertiary: #68707c;
+  --text-active: #111113;
+  --text-header: #18181b;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --danger: #dc2626;
+  --font-sans: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+[data-skin="modern"][data-theme="dark"] {
+  --bg-app: #0f1012;
+  --bg-sidebar: #141518;
+  --bg-header: #111215;
+  --bg-surface: #111215;
+  --bg-subtle: #1a1c20;
+  --bg-hover: #22252b;
+  --bg-active: #2e323a;
+  --bg-selected: #1b2438;
+  --border-color: #26282e;
+  --border-subtle: #1e2025;
+  --text-primary: #eceef1;
+  --text-secondary: #adb5bd;
+  --text-tertiary: #8e96a0;
+  --text-active: #ffffff;
+  --text-header: #eceef1;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-soft: #172554;
+  --danger: #f87171;
+}
+
+[data-skin="classic"] {
+  --bg-app: #ffffff;
+  --bg-sidebar: #ebf3f9;
+  --bg-header: #0082c9;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f5f7f9;
+  --bg-hover: #e7eef4;
+  --bg-active: #d3e3f0;
+  --bg-selected: #e6f3fa;
+  --border-color: #e2e8f0;
+  --border-subtle: #edf2f7;
+  --text-primary: #222222;
+  --text-secondary: #5c6670;
+  --text-tertiary: #8c96a0;
+  --text-active: #006aa3;
+  --text-header: #ffffff;
+  --accent: #0082c9;
+  --accent-hover: #006aa3;
+  --accent-soft: #e6f3fa;
+  --danger: #d93025;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+}
+
+[data-skin="classic"][data-theme="dark"] {
+  --bg-app: #14171a;
+  --bg-sidebar: #1b2228;
+  --bg-header: #005b8e;
+  --bg-surface: #14171a;
+  --bg-subtle: #1c2024;
+  --bg-hover: #262c33;
+  --bg-active: #2f4254;
+  --bg-selected: #1e3346;
+  --border-color: #2a3036;
+  --border-subtle: #20252a;
+  --text-primary: #e8ecef;
+  --text-secondary: #9aa5b1;
+  --text-tertiary: #6e7a86;
+  --text-active: #ffffff;
+  --text-header: #ffffff;
+  --accent: #2ea0df;
+  --accent-hover: #0082c9;
+  --accent-soft: #172e40;
+  --danger: #f87171;
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    font-family: var(--font-sans);
+    background: var(--bg-app);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  *:focus,
+  *:focus-visible {
+    outline: none;
+  }
+
+  /* Guaranteed calm Linear-style hover for all menu items */
+  .rc-menu-item:hover {
+    background-color: var(--bg-active);
+  }
+}
+
+/* Accent color presets (high specificity so they override data-skin defaults) */
+html[data-skin][data-accent="blue"],
+html[data-accent="blue"] {
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --bg-selected: #eff6ff;
+}
+html[data-skin][data-theme="dark"][data-accent="blue"] {
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-soft: #172554;
+  --bg-selected: #172554;
+}
+html[data-skin][data-accent="indigo"],
+html[data-accent="indigo"] {
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: #eef2ff;
+  --bg-selected: #eef2ff;
+}
+html[data-skin][data-theme="dark"][data-accent="indigo"] {
+  --accent: #6366f1;
+  --accent-hover: #4f46e5;
+  --accent-soft: #1e1b4b;
+  --bg-selected: #1e1b4b;
+}
+html[data-skin][data-accent="violet"],
+html[data-accent="violet"] {
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
+  --accent-soft: #f5f3ff;
+  --bg-selected: #f5f3ff;
+}
+html[data-skin][data-theme="dark"][data-accent="violet"] {
+  --accent: #8b5cf6;
+  --accent-hover: #7c3aed;
+  --accent-soft: #2e1065;
+  --bg-selected: #2e1065;
+}
+html[data-skin][data-accent="emerald"],
+html[data-accent="emerald"] {
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-soft: #ecfdf5;
+  --bg-selected: #ecfdf5;
+}
+html[data-skin][data-theme="dark"][data-accent="emerald"] {
+  --accent: #10b981;
+  --accent-hover: #059669;
+  --accent-soft: #064e3b;
+  --bg-selected: #064e3b;
+}
+html[data-skin][data-accent="rose"],
+html[data-accent="rose"] {
+  --accent: #e11d48;
+  --accent-hover: #be123c;
+  --accent-soft: #fff1f2;
+  --bg-selected: #fff1f2;
+}
+html[data-skin][data-theme="dark"][data-accent="rose"] {
+  --accent: #f43f5e;
+  --accent-hover: #e11d48;
+  --accent-soft: #4c0519;
+  --bg-selected: #4c0519;
+}
+html[data-skin][data-accent="amber"],
+html[data-accent="amber"] {
+  --accent: #d97706;
+  --accent-hover: #b45309;
+  --accent-soft: #fffbeb;
+  --bg-selected: #fffbeb;
+}
+html[data-skin][data-theme="dark"][data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-hover: #d97706;
+  --accent-soft: #451a03;
+  --bg-selected: #451a03;
+}
+html[data-skin][data-accent="slate"],
+html[data-accent="slate"] {
+  --accent: #475569;
+  --accent-hover: #334155;
+  --accent-soft: #f1f5f9;
+  --bg-selected: #f1f5f9;
+}
+html[data-skin][data-theme="dark"][data-accent="slate"] {
+  --accent: #64748b;
+  --accent-hover: #475569;
+  --accent-soft: #1e293b;
+  --bg-selected: #1e293b;
+}
+
+/* Auto-hide scrollbar; show briefly only while actively scrolling, no arrow buttons */
+.rc-scroll-hover {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.rc-scroll-hover.rc-scrolling {
+  scrollbar-color: var(--text-tertiary) transparent;
+}
+.rc-scroll-hover::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.rc-scroll-hover::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.rc-scroll-hover::-webkit-scrollbar-track {
+  background: transparent;
+}
+.rc-scroll-hover::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 9999px;
+}
+.rc-scroll-hover.rc-scrolling::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-tertiary) 65%, transparent);
+}
+.rc-scroll-hover.rc-scrolling::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary);
+}
+
+/* Guaranteed crisp hover/active highlight on floating action bar buttons */
+.rc-bar-btn {
+  transition: background-color 120ms ease, transform 80ms ease;
+}
+.rc-bar-btn:hover {
+  background-color: rgba(255, 255, 255, 0.28);
+}
+.rc-bar-btn:active {
+  background-color: rgba(255, 255, 255, 0.4);
+  transform: scale(0.97);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-tertiary) 45%, transparent);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-tertiary) 70%, transparent);
+}

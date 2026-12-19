@@ -34,6 +34,7 @@ mod versions;
 mod watcher;
 mod shares;
 mod web;
+mod web_api;
 
 use std::collections::HashMap;
 use std::fs;
@@ -54,7 +55,7 @@ use push::ws_handler;
 use state::{AppState, PushPayload};
 use watcher::storage_watcher;
 use shares::{shares_create, shares_delete, shares_list};
-use web::{app_icon_svg, avatar, heartbeat, index, log_requests, photos_albums, preview, status_php};
+use web::{app_icon_svg, avatar, heartbeat, index, log_requests, photos_albums, preview, status_php, web_asset};
 use util::init_etag_salt;
 
 /// One-time migration from the old layout (files next to the binary / in the
@@ -327,6 +328,10 @@ async fn main() {
         .route("/ocs/v2.php/apps/activity/api/v2/activity/{*rest}", any(activity::handler))
         .route("/ocs/v1.php/apps/activity/api/v2/activity", any(activity::handler))
         .route("/ocs/v2.php/apps/activity/api/v2/activity", any(activity::handler))
+        // Web UI endpoints (ZIP download, server-wide Recent, SQLite-backed Tags).
+        .route("/api/download/zip", post(web_api::download_zip))
+        .route("/api/recent", get(web_api::recent_files))
+        .route("/api/tags", get(web_api::tags_get).post(web_api::tags_add).delete(web_api::tags_remove))
         // Root /api/* aliases for Memories (clients with cached baseUrl=<server>).
         .route("/api/{*rest}", any(memories::root_router))
         // Memories API (Memories Android clients): describe without authorization.
@@ -432,6 +437,7 @@ async fn main() {
         .route("/public.php/webdav/{*rest}", any(shares::public_webdav))
         .route("/", get(index))
         .route("/index.php", get(index))
+        .route("/assets/{file}", get(web_asset))
         // Important: the route must match both "/demo" and "/demo/" — no trailing-slash redirect.
         .route("/remote.php/dav/files/", any(dav_handler))
         .route("/remote.php/dav/files/{*rest}", any(dav_handler))
