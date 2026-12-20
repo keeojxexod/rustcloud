@@ -6,7 +6,7 @@
     user = '',
     theme = 'light',
     skin = 'modern',
-    accent = 'blue',
+    accent = 'bronze',
     viewMode = 'list',
     sortBy = 'name',
     alwaysShowChecks = false,
@@ -20,13 +20,18 @@
   } = $props();
 
   const accentPresets = [
-    { id: 'blue', label: 'Blue', hex: '#2563eb' },
-    { id: 'indigo', label: 'Indigo', hex: '#4f46e5' },
-    { id: 'violet', label: 'Violet', hex: '#7c3aed' },
-    { id: 'emerald', label: 'Emerald', hex: '#059669' },
-    { id: 'rose', label: 'Rose', hex: '#e11d48' },
-    { id: 'amber', label: 'Amber', hex: '#d97706' },
-    { id: 'slate', label: 'Slate', hex: '#475569' },
+    { id: 'bronze', label: 'Bronze', hex: '#B4540A' },
+    { id: 'honey', label: 'Honey', hex: '#9F6200' },
+    { id: 'terracotta', label: 'Terracotta', hex: '#B5382A' },
+    { id: 'rose', label: 'Rose', hex: '#B8326A' },
+    { id: 'plum', label: 'Plum', hex: '#7B3FB5' },
+    { id: 'indigo', label: 'Indigo', hex: '#4B4FD1' },
+    { id: 'blue', label: 'Blue', hex: '#1F5FBF' },
+    { id: 'cyan', label: 'Cyan', hex: '#0B6E8A' },
+    { id: 'teal', label: 'Teal', hex: '#0F766E' },
+    { id: 'emerald', label: 'Emerald', hex: '#1F6B4A' },
+    { id: 'olive', label: 'Olive', hex: '#5F6B1E' },
+    { id: 'graphite', label: 'Graphite', hex: '#2B2926' },
   ];
 
   let activeTab = $state('appearance');

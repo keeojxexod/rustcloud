@@ -7,6 +7,7 @@
     open = false,
     item = null,
     tags = [],
+    allTags = [],
     shares = [],
     activity = [],
     copiedId = null,
@@ -20,6 +21,11 @@
   } = $props();
 
   let newTag = $state('');
+  let tagSuggestions = $derived(
+    allTags
+      .filter((t) => !tags.includes(t) && (!newTag.trim() || t.toLowerCase().includes(newTag.trim().toLowerCase())))
+      .slice(0, 8)
+  );
   function submitTag(e) {
     e?.preventDefault();
     const t = newTag.trim();
@@ -75,16 +81,29 @@
               </span>
             {/each}
           </div>
-          <form onsubmit={submitTag} class="flex items-center gap-2">
-            <input
-              type="text"
-              placeholder="Add tag..."
-              bind:value={newTag}
-              class="flex-1 h-8 px-2.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[12px] text-[var(--text-primary)] select-text"
-            />
-            <button type="submit" disabled={!newTag.trim()} class="h-8 px-2.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50">
-              <Plus size={12} /> Add
-            </button>
+          <form onsubmit={submitTag} class="flex flex-col gap-1.5">
+            <div class="flex items-center gap-2">
+              <input
+                type="text"
+                placeholder="Add tag..."
+                bind:value={newTag}
+                class="flex-1 h-8 px-2.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[12px] text-[var(--text-primary)] select-text"
+              />
+              <button type="submit" disabled={!newTag.trim()} class="h-8 px-2.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50">
+                <Plus size={12} /> Add
+              </button>
+            </div>
+            {#if tagSuggestions.length > 0}
+              <div class="flex flex-wrap gap-1">
+                {#each tagSuggestions as sug}
+                  <button
+                    type="button"
+                    onclick={() => { onAddTag?.(item, sug); newTag = ''; }}
+                    class="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium hover:opacity-85 cursor-pointer"
+                  >#{sug}</button>
+                {/each}
+              </div>
+            {/if}
           </form>
         </div>
 

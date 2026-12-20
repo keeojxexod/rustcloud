@@ -1,5 +1,5 @@
 <script>
-  import { Star, Download, Copy, Check, Trash2, X, Plus, Share2 } from 'lucide-svelte';
+  import { Star, Download, Copy, Check, Trash2, X, Plus, Share2, FolderInput, MoreVertical } from 'lucide-svelte';
   import { formatBytes, formatDate } from '../lib/api.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
 
@@ -8,12 +8,15 @@
     checkedItems = [],
     previewCache = {},
     tagsMap = {},
+    allTags = [],
     targetShares = [],
     itemActivity = [],
     shareLoading = false,
     copiedId = null,
     isImage,
     fileUrl,
+    onDownloadZip,
+    onMove,
     onToggleFav,
     onRename,
     onAddTag,
@@ -32,8 +35,20 @@
   let newTagInput = $state('');
   let renameInputEl = $state(null);
   let tagInputEl = $state(null);
+  let actionMenuOpen = $state(false);
 
   let itemTags = $derived(selectedItem ? (tagsMap[selectedItem.path] || []) : []);
+  let tagSuggestions = $derived.by(() => {
+    const counts = new Map();
+    for (const arr of Object.values(tagsMap)) {
+      for (const t of arr || []) counts.set(t, (counts.get(t) || 0) + 1);
+    }
+    const q = newTagInput.trim().toLowerCase();
+    return [...allTags]
+      .filter((t) => !itemTags.includes(t) && (!q || t.toLowerCase().includes(q)))
+      .sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0) || a.localeCompare(b))
+      .slice(0, 7);
+  });
   let multiTotalSize = $derived(checkedItems.reduce((sum, i) => sum + (Number(i.size) || 0), 0));
   let multiFolderCount = $derived(checkedItems.filter((i) => i.isDir).length);
   let multiFileCount = $derived(checkedItems.filter((i) => !i.isDir).length);
@@ -85,7 +100,9 @@
   class="fixed inset-0 z-40 bg-black/40 lg:hidden"
 ></div>
 
-<aside class="fixed inset-y-0 right-0 z-50 w-[272px] max-w-[90vw] h-full bg-[var(--bg-surface)] border-l border-[var(--border-color)] flex flex-col overflow-hidden text-left select-none shadow-2xl lg:static lg:z-auto lg:shadow-none shrink-0">
+<svelte:window onclick={() => (actionMenuOpen = false)} />
+
+<aside class="fixed inset-y-0 right-0 z-50 w-[272px] max-w-[90vw] h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]/55 flex flex-col overflow-hidden text-left select-none shadow-2xl lg:static lg:z-auto lg:shadow-none shrink-0">
   {#if checkedItems.length > 1}
     <div class="p-4 flex flex-col gap-4">
       <div class="flex items-center justify-between">
@@ -176,16 +193,24 @@
         </div>
       {/if}
 
-      <!-- Primary Download button placed below preview -->
+      <!-- Primary accent Download button placed below preview -->
       {#if !selectedItem.isDir}
         <a
           href={fileUrl(selectedItem)}
           download={selectedItem.name}
-          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-medium"
+          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[12.5px] font-medium active:scale-[0.98] transition-all"
         >
-          <Download size={14} />
+          <Download size={14} strokeWidth={1.5} />
           <span>Download</span>
         </a>
+      {:else}
+        <button
+          onclick={() => onDownloadZip?.(selectedItem)}
+          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[12.5px] font-medium active:scale-[0.98] transition-all cursor-pointer"
+        >
+          <Download size={14} strokeWidth={1.5} />
+          <span>Download ZIP</span>
+        </button>
       {/if}
 
       <!-- Linear-style Property Rows -->
@@ -218,26 +243,44 @@
               </span>
             {/each}
             {#if addingTag}
-              <input
-                bind:this={tagInputEl}
-                type="text"
-                placeholder="Tag..."
-                bind:value={newTagInput}
-                onblur={() => { addingTag = false; newTagInput = ''; }}
-                onkeydown={(e) => {
-                  e.stopPropagation();
-                  if (e.key === 'Enter' && newTagInput.trim()) {
-                    e.preventDefault();
-                    onAddTag(selectedItem, newTagInput.trim());
-                    newTagInput = '';
-                    addingTag = false;
-                  } else if (e.key === 'Escape') {
-                    addingTag = false;
-                    newTagInput = '';
-                  }
-                }}
-                class="w-20 h-5 px-1.5 text-[11px] rounded bg-[var(--bg-subtle)] text-[var(--text-primary)] select-text"
-              />
+              <div class="relative flex flex-col gap-1 w-full mt-0.5">
+                <input
+                  bind:this={tagInputEl}
+                  type="text"
+                  placeholder="Tag..."
+                  bind:value={newTagInput}
+                  onblur={() => setTimeout(() => { addingTag = false; newTagInput = ''; }, 120)}
+                  onkeydown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter' && newTagInput.trim()) {
+                      e.preventDefault();
+                      onAddTag(selectedItem, newTagInput.trim());
+                      newTagInput = '';
+                      addingTag = false;
+                    } else if (e.key === 'Escape') {
+                      addingTag = false;
+                      newTagInput = '';
+                    }
+                  }}
+                  class="w-full h-6 px-2 text-[11px] rounded bg-[var(--bg-subtle)] border border-[var(--border-color)] text-[var(--text-primary)] select-text"
+                />
+                {#if tagSuggestions.length > 0}
+                  <div class="absolute left-0 right-0 top-[28px] z-30 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg max-h-44 overflow-y-auto">
+                    {#each tagSuggestions as sug}
+                      <button
+                        type="button"
+                        onmousedown={(e) => {
+                          e.preventDefault();
+                          onAddTag(selectedItem, sug);
+                          newTagInput = '';
+                          addingTag = false;
+                        }}
+                        class="w-full px-2.5 py-1 text-left text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer truncate"
+                      >#{sug}</button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
             {:else}
               <button
                 onclick={openAddTag}
@@ -251,17 +294,55 @@
         </div>
       </div>
 
+      <!-- Command bar below Tags: Move + More (Delete) -->
+      <div class="flex items-center gap-1.5 pt-1">
+        <button
+          type="button"
+          onclick={() => onMove?.(selectedItem)}
+          title="Move"
+          class="h-7 px-2.5 inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-[12px] font-medium cursor-pointer"
+        >
+          <FolderInput size={13} strokeWidth={1.5} />
+          <span>Move</span>
+        </button>
+        <div class="relative">
+          <button
+            type="button"
+            onclick={(e) => { e.stopPropagation(); actionMenuOpen = !actionMenuOpen; }}
+            title="More actions"
+            class="h-7 w-7 inline-flex items-center justify-center rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <MoreVertical size={13} strokeWidth={1.75} />
+          </button>
+          {#if actionMenuOpen}
+            <div class="absolute left-0 top-[30px] z-30 min-w-[130px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg">
+              <button
+                type="button"
+                onclick={() => {
+                  actionMenuOpen = false;
+                  onDelete(selectedItem);
+                }}
+                class="w-full px-3 py-1.5 text-left text-[12.5px] font-medium text-[var(--danger)] hover:bg-[var(--danger-hover-bg)] inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Trash2 size={13} strokeWidth={1.5} />
+                <span>Delete</span>
+              </button>
+            </div>
+          {/if}
+        </div>
+      </div>
+
       <!-- Public links with + Create button -->
-      <div class="border-t border-[var(--border-subtle)] pt-3 flex flex-col gap-1.5">
+      <div class="border-t border-[var(--border-subtle)] mt-2 pt-5 flex flex-col gap-2">
         <div class="flex items-center justify-between">
-          <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)] uppercase tracking-wide">
-            <Share2 size={12} />
+          <span class="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">
+            <Share2 size={12} strokeWidth={1.5} />
             <span>Links</span>
           </span>
           <button
             onclick={onCreateShare}
             disabled={shareLoading}
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-primary)] cursor-pointer"
+            class="h-7 px-2.5 inline-flex items-center gap-1 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
           >
             <Plus size={11} />
             <span>Create</span>
@@ -287,7 +368,7 @@
       <!-- Activity (hidden completely when empty, ISO dates) -->
       {#if itemActivity.length > 0}
         <div class="border-t border-[var(--border-subtle)] pt-3 flex flex-col gap-1.5">
-          <span class="text-[11px] font-semibold text-[var(--text-secondary)] uppercase tracking-wide">Activity</span>
+          <span class="text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">Activity</span>
           {#each itemActivity.slice(0, 4) as act}
             <div class="flex flex-col text-[11.5px]">
               <span class="text-[var(--text-primary)] truncate">{act.subject || act.message || 'Event'}</span>
@@ -298,17 +379,6 @@
           {/each}
         </div>
       {/if}
-    </div>
-
-    <!-- Bottom bar: only a small, safe Delete icon button -->
-    <div class="px-3 py-2 border-t border-[var(--border-subtle)] flex items-center justify-end shrink-0">
-      <button
-        onclick={() => onDelete(selectedItem)}
-        title="Delete"
-        class="p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--danger)] hover:bg-red-500/10 cursor-pointer"
-      >
-        <Trash2 size={15} />
-      </button>
     </div>
   {/if}
 </aside>

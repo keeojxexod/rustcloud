@@ -184,13 +184,33 @@ export async function toggleFavorite(user, auth, itemPath, fav) {
   if (!res.ok && res.status !== 207) throw new Error(`PROPPATCH failed: ${res.status}`);
 }
 
-export async function searchFiles(auth, term) {
-  const res = await fetch(`/ocs/v2.php/search/providers/files/search?term=${encodeURIComponent(term)}&format=json`, {
-    headers: { Authorization: auth, 'OCS-APIRequest': 'true' },
-  });
+export async function searchFiles(auth, term, limit = 30, cursor = 0) {
+  const res = await fetch(
+    `/ocs/v2.php/search/providers/files/search?term=${encodeURIComponent(term)}&limit=${limit}&cursor=${cursor}&format=json`,
+    { headers: { Authorization: auth, 'OCS-APIRequest': 'true' } }
+  );
   if (!res.ok) return [];
   const data = await res.json();
   return data?.ocs?.data?.entries || [];
+}
+
+export async function searchFilesAll(auth, term) {
+  const all = [];
+  let cursor = 0;
+  for (let page = 0; page < 50; page++) {
+    const res = await fetch(
+      `/ocs/v2.php/search/providers/files/search?term=${encodeURIComponent(term)}&limit=100&cursor=${cursor}&format=json`,
+      { headers: { Authorization: auth, 'OCS-APIRequest': 'true' } }
+    );
+    if (!res.ok) break;
+    const data = await res.json();
+    const payload = data?.ocs?.data;
+    const entries = payload?.entries || [];
+    all.push(...entries);
+    if (!payload?.isPaginated || payload?.cursor == null || entries.length === 0) break;
+    cursor = payload.cursor;
+  }
+  return all;
 }
 
 export async function listShares(auth, path = '') {
@@ -331,7 +351,6 @@ export function formatBytes(bytes) {
 }
 
 export function formatSizeParts(bytes, isDir = false) {
-  if (isDir && !bytes) return { num: '—', unit: '' };
   if (!bytes || bytes < 1024) return { num: '0', unit: 'KB' };
   const kb = bytes / 1024;
   if (kb < 1000) return { num: String(Math.round(kb)), unit: 'KB' };
@@ -372,6 +391,120 @@ export async function fetchPreviewBlob(auth, url) {
   return URL.createObjectURL(blob);
 }
 
+function encodeDavPath(path) {
+  return path.split('/').map((part) => encodeURIComponent(part)).join('/');
+}
+
+function hasEncodedPathTraversal(value) {
+  try {
+    const decoded = decodeURIComponent(value);
+    return decoded.includes('/') || decoded.includes('\\') || decoded === '.' || decoded === '..' ||
+      decoded.split('/').some((part) => part === '.' || part === '..');
+  } catch {
+    // A literal percent sign is valid in a filename; encodeURIComponent will
+    // escape it before the request is sent.
+    return false;
+  }
+}
+
+/** Trash entries are direct children of the collection, never paths. */
+export function assertSafeTrashEntryName(entryName) {
+  const name = String(entryName || '');
+  if (
+    !name || name === '.' || name === '..' ||
+    name.includes('/') || name.includes('\\') || name.includes('\0') ||
+    hasEncodedPathTraversal(name)
+  ) {
+    throw new Error('Invalid Trash entry name');
+  }
+  return name;
+}
+
+/** A restore destination is always a relative path below the user's DAV root. */
+export function assertSafeUserPath(path) {
+  const value = String(path || '');
+  if (
+    !value || value.startsWith('/') || value.includes('\\') ||
+    value.includes(':') || value.includes('\0')
+  ) {
+    throw new Error('Invalid restore destination');
+  }
+  const parts = value.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..' || hasEncodedPathTraversal(part)) || parts[0] === '.rustcloud') {
+    throw new Error('Invalid restore destination');
+  }
+  return value;
+}
+
+/**
+ * Convert the server's original-location metadata to a safe DAV-relative path.
+ * Rustcloud currently stores a filesystem path there, while Nextcloud often
+ * stores a DAV path. Both forms are accepted; Windows absolute paths without
+ * a recognizable user root are rejected instead of being sent as Destination.
+ */
+export function originalLocationToPath(originalLocation, user) {
+  let value = String(originalLocation || '').trim().replaceAll('\\', '/');
+  if (!value) return null;
+
+  const davMarker = `/remote.php/dav/files/${user}/`;
+  const davIndex = value.indexOf(davMarker);
+  if (davIndex >= 0) {
+    value = value.slice(davIndex + davMarker.length);
+  } else {
+    // The Rustcloud metadata contains the user root. Use its last matching
+    // path segment so similarly named parent directories do not confuse it.
+    const userMarker = `/${user}/`;
+    const userIndex = value.lastIndexOf(userMarker);
+    if (userIndex >= 0) value = value.slice(userIndex + userMarker.length);
+    else if (value.startsWith(`${user}/`)) value = value.slice(user.length + 1);
+    else if (/^[A-Za-z]:\//.test(value)) return null;
+    // A leading slash is the usual Nextcloud original-location form. It is
+    // made relative here; `..`, backslashes and drive paths are still rejected.
+    value = value.replace(/^\/+/, '');
+  }
+
+  value = value.replace(/^\/+/, '');
+  try {
+    return assertSafeUserPath(value);
+  } catch {
+    return null;
+  }
+}
+
+export function trashEntryNameFromHref(href, user) {
+  try {
+    const url = new URL(href, 'http://localhost');
+    const pathname = decodeURIComponent(url.pathname);
+    const prefix = `/remote.php/dav/trashbin/${user}/trash/`;
+    if (!pathname.startsWith(prefix)) return null;
+    let entry = pathname.slice(prefix.length);
+    // Some servers include a trailing slash on collection entries.
+    if (entry.endsWith('/')) entry = entry.slice(0, -1);
+    if (!entry || entry.includes('/')) return null;
+    return assertSafeTrashEntryName(entry);
+  } catch {
+    return null;
+  }
+}
+
+export function trashEntryUrl(user, entryName) {
+  const name = assertSafeTrashEntryName(entryName);
+  return `/remote.php/dav/trashbin/${encodeURIComponent(user)}/trash/${encodeURIComponent(name)}`;
+}
+
+export function trashRestoreDestination(user, item, origin = window.location.origin) {
+  const entryName = assertSafeTrashEntryName(item?.trashEntry || item?.path);
+  const originalPath = item?.originalPath || originalLocationToPath(item?.originalLocation, user);
+  const safePath = assertSafeUserPath(originalPath);
+  const destination = `${origin}/remote.php/dav/files/${encodeURIComponent(user)}/${encodeDavPath(safePath)}`;
+  // Validate the constructed URL as well as the source metadata. This keeps
+  // encoded separators and traversal segments from crossing the DAV root.
+  const parsed = new URL(destination);
+  const expectedPrefix = `/remote.php/dav/files/${encodeURIComponent(user)}/`;
+  if (!parsed.pathname.startsWith(expectedPrefix)) throw new Error('Invalid restore destination');
+  return { entryName, originalPath: safePath, destination: parsed.toString() };
+}
+
 export async function listTrash(user, auth) {
   const res = await fetch(`/remote.php/dav/trashbin/${encodeURIComponent(user)}/trash/`, {
     method: 'PROPFIND',
@@ -393,33 +526,84 @@ export async function listTrash(user, auth) {
   </d:prop>
 </d:propfind>`,
   });
-  if (!res.ok && res.status !== 207) return [];
+  if (!res.ok && res.status !== 207) throw new Error(`Trash listing failed: ${res.status}`);
   const xmlText = await res.text();
   const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
   const responses = Array.from(doc.getElementsByTagNameNS('DAV:', 'response'));
   const items = [];
   for (const resp of responses) {
     const href = resp.getElementsByTagNameNS('DAV:', 'href')[0]?.textContent || '';
-    if (href.endsWith('/trash/') || href.endsWith('/trash')) continue;
+    const entryName = trashEntryNameFromHref(href, user);
+    // Skip the collection itself and any malformed/traversing entry.
+    if (!entryName) continue;
     const prop = resp.getElementsByTagNameNS('DAV:', 'prop')[0];
     if (!prop) continue;
     const isDir = prop.getElementsByTagNameNS('DAV:', 'collection').length > 0;
     const name =
       prop.getElementsByTagNameNS('http://nextcloud.org/ns', 'trashbin-filename')[0]?.textContent ||
       prop.getElementsByTagNameNS('DAV:', 'displayname')[0]?.textContent ||
-      decodeURIComponent(href.split('/').filter(Boolean).pop() || '');
+      entryName;
     const orig =
       prop.getElementsByTagNameNS('http://nextcloud.org/ns', 'trashbin-original-location')[0]?.textContent || '';
     const size = parseInt(prop.getElementsByTagNameNS('DAV:', 'getcontentlength')[0]?.textContent || '0', 10) || 0;
     const delTime = parseInt(prop.getElementsByTagNameNS('http://nextcloud.org/ns', 'trashbin-deletion-time')[0]?.textContent || '0', 10) || 0;
     items.push({
+      // `path` is the unique Trash entry key used by the existing selection
+      // and list/grid components. It is never used as a files DAV path.
       name,
+      path: entryName,
+      trashEntry: entryName,
       href,
+      originalPath: originalLocationToPath(orig, user),
       originalLocation: orig,
       isDir,
       size,
       deletedAt: delTime ? new Date(delTime * 1000) : null,
+      lastModified: null,
+      contentType: '',
+      fileId: '',
+      favorite: false,
     });
   }
   return items;
+}
+
+export async function restoreTrashItem(user, auth, item) {
+  const { entryName, destination } = trashRestoreDestination(user, item);
+  const res = await fetch(trashEntryUrl(user, entryName), {
+    method: 'MOVE',
+    headers: {
+      Authorization: auth,
+      Destination: destination,
+      // Never silently overwrite a file that was created after deletion.
+      Overwrite: 'F',
+    },
+  });
+  if (res.status !== 201 && res.status !== 204) {
+    throw new Error(res.status === 412
+      ? `Cannot restore “${item.name}”: the destination already exists`
+      : `Restore failed: ${res.status}`);
+  }
+}
+
+export async function deleteTrashItem(user, auth, item) {
+  const entryName = assertSafeTrashEntryName(item?.trashEntry || item?.path);
+  const url = trashEntryUrl(user, entryName);
+  const sendDelete = (target) => fetch(target, {
+    method: 'DELETE',
+    headers: { Authorization: auth },
+  });
+  let res = await sendDelete(url);
+  // Some DAV servers expose collections only with a trailing slash. Retry
+  // only for routing errors; a successful delete is never repeated.
+  if (res.status === 404 || res.status === 405) res = await sendDelete(`${url}/`);
+  if (res.status !== 204 && res.status !== 200) throw new Error(`Permanent delete failed: ${res.status}`);
+}
+
+export async function emptyTrash(user, auth) {
+  const res = await fetch(`/remote.php/dav/trashbin/${encodeURIComponent(user)}/trash/`, {
+    method: 'DELETE',
+    headers: { Authorization: auth },
+  });
+  if (res.status !== 204 && res.status !== 200) throw new Error(`Empty Trash failed: ${res.status}`);
 }

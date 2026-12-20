@@ -5,10 +5,12 @@
     ChevronDown,
     List,
     LayoutGrid,
-    PanelRight,
+    Info,
+    MoreVertical,
     Copy,
     Check,
     Trash2,
+    RotateCcw,
     Activity,
     Download,
     FolderInput,
@@ -24,6 +26,9 @@
     SlidersHorizontal,
     WifiOff,
     Tag,
+    Clock,
+    Star,
+    Users,
   } from 'lucide-svelte';
   import './lib/skins.css';
   import {
@@ -35,6 +40,7 @@
     moveItem,
     toggleFavorite,
     searchFiles,
+    searchFilesAll,
     listShares,
     listSharedWithMe,
     searchSharees,
@@ -43,6 +49,9 @@
     fetchActivity,
     fetchPreviewBlob,
     listTrash,
+    restoreTrashItem,
+    deleteTrashItem,
+    emptyTrash,
     fetchRecentFiles,
     downloadZip,
     fetchServerTags,
@@ -50,6 +59,7 @@
     removeServerTag,
     formatDate,
   } from './lib/api.js';
+  import { sortItems } from './lib/sort.js';
   import Login from './components/Login.svelte';
   import Topbar from './components/Topbar.svelte';
   import Sidebar from './components/Sidebar.svelte';
@@ -63,10 +73,12 @@
   import SettingsModal from './components/SettingsModal.svelte';
   import ShareModal from './components/ShareModal.svelte';
   import DetailsModal from './components/DetailsModal.svelte';
+  import ConfirmDialog from './components/ConfirmDialog.svelte';
+  import TrashInspector from './components/TrashInspector.svelte';
 
   let skin = $state(localStorage.getItem('rc_skin') || 'modern');
   let theme = $state(localStorage.getItem('rc_theme') || 'light');
-  let accent = $state(localStorage.getItem('rc_accent') || 'blue');
+  let accent = $state(localStorage.getItem('rc_accent') || 'bronze');
   let alwaysShowChecks = $state(localStorage.getItem('rc_always_checks') === '1');
   let wsOffline = $state(false);
   let isScrolling = $state(false);
@@ -75,43 +87,252 @@
     isScrolling = true;
     clearTimeout(scrollHideTimer);
     scrollHideTimer = setTimeout(() => { isScrolling = false; }, 900);
+    if (marqueeSession?.active) queueMarqueeSelectionUpdate();
   }
 
-  // Rubber-band (marquee) selection box
-  let marquee = $state(null); // { startX, startY, curX, curY, active }
-  function onMarqueeDown(e) {
-    if (e.pointerType !== 'mouse' || e.button !== 0 || section === 'activity' || section === 'trash') return;
-    const t = e.target;
-    if (t.closest('input, button, a, select, textarea, .rc-bar-btn')) return;
-    marquee = { startX: e.clientX, startY: e.clientY, curX: e.clientX, curY: e.clientY, active: false };
-    window.addEventListener('pointermove', onMarqueeMove);
-    window.addEventListener('pointerup', onMarqueeUp, { once: true });
+  // Rubber-band (marquee) selection box. The session keeps content coordinates
+  // so virtualized rows can be selected again as the list auto-scrolls.
+  const MARQUEE_DRAG_THRESHOLD = 6;
+  const MARQUEE_SCROLL_EDGE = 36;
+  let marquee = $state(null); // { active, rect } — rect is in viewport coordinates
+  let marqueeSession = null;
+  let marqueeAutoScrollFrame = 0;
+  let marqueeUpdateFrame = 0;
+
+  function clampMarquee(value, min, max) {
+    return Math.min(max, Math.max(min, value));
   }
-  function onMarqueeMove(e) {
-    if (!marquee) return;
-    const dx = Math.abs(e.clientX - marquee.startX);
-    const dy = Math.abs(e.clientY - marquee.startY);
-    const active = marquee.active || dx > 6 || dy > 6;
-    marquee = { ...marquee, curX: e.clientX, curY: e.clientY, active };
-    if (!active) return;
-    const left = Math.min(marquee.startX, e.clientX);
-    const right = Math.max(marquee.startX, e.clientX);
-    const top = Math.min(marquee.startY, e.clientY);
-    const bottom = Math.max(marquee.startY, e.clientY);
-    const next = new Set();
-    const els = scrollContainerEl?.querySelectorAll('[data-path]') || [];
-    for (const el of els) {
-      const r = el.getBoundingClientRect();
-      if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
-        const p = el.getAttribute('data-path');
-        if (p) next.add(p);
-      }
+
+  function pointInMarqueeList(x, y, rect) {
+    return !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
+  function marqueeGeometry(session, listRect) {
+    const scroller = scrollContainerEl;
+    const scrollTop = scroller?.scrollTop || 0;
+    const anchorX = session.anchorX ?? session.pointerX;
+    const pointerContentY = session.pointerY - listRect.top + scrollTop;
+    const content = {
+      left: clampMarquee(Math.min(anchorX, session.pointerX), listRect.left, listRect.right),
+      right: clampMarquee(Math.max(anchorX, session.pointerX), listRect.left, listRect.right),
+      top: Math.min(session.anchorContentY, pointerContentY),
+      bottom: Math.max(session.anchorContentY, pointerContentY),
+    };
+    const toViewportY = (y) => y + listRect.top - scrollTop;
+    const rect = {
+      left: content.left,
+      right: content.right,
+      top: clampMarquee(toViewportY(content.top), listRect.top, listRect.bottom),
+      bottom: clampMarquee(toViewportY(content.bottom), listRect.top, listRect.bottom),
+    };
+    return { content, rect };
+  }
+
+  function syncMarqueeVisual() {
+    const session = marqueeSession;
+    const listRect = scrollContainerEl?.getBoundingClientRect();
+    if (!session || !listRect) {
+      marquee = null;
+      return;
     }
-    checkedPaths = next;
+    // Once the rectangle has been drawn, keep it visible outside the list.
+    // marqueeGeometry clamps the visible rectangle to the list bounds.
+    const active = session.active && session.initialized;
+    const geometry = active ? marqueeGeometry(session, listRect) : null;
+    session.contentRect = geometry?.content || null;
+    session.rect = geometry?.rect || null;
+    marquee = geometry ? { active: true, rect: geometry.rect } : null;
   }
+
+  function onMarqueeDown(e) {
+    if (e.pointerType !== 'mouse' || e.button !== 0 || section === 'activity') return;
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    // Controls and file rows keep their normal click/drag behavior. Empty
+    // areas everywhere else can start a selection, including the side panels.
+    if (t.closest('input, button, a, select, textarea, [role="button"], [role="link"], [contenteditable="true"], [data-path]')) return;
+    if (searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || contextMenu.item || previewIndex >= 0) return;
+    const listRect = scrollContainerEl?.getBoundingClientRect();
+    const inside = pointInMarqueeList(e.clientX, e.clientY, listRect);
+    marqueeSession = {
+      startX: e.clientX,
+      startY: e.clientY,
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      anchorX: inside ? e.clientX : null,
+      anchorContentY: inside && listRect ? e.clientY - listRect.top + (scrollContainerEl?.scrollTop || 0) : null,
+      active: false,
+      inside,
+      initialized: false,
+      geometry: new Map(),
+      contentRect: null,
+      rect: null,
+      autoScroll: 0,
+    };
+    marquee = null;
+    window.addEventListener('pointermove', onMarqueeMove);
+    window.addEventListener('pointerup', onMarqueeUp);
+    window.addEventListener('pointercancel', onMarqueeUp);
+  }
+
+  function onMarqueeMove(e) {
+    const session = marqueeSession;
+    const listRect = scrollContainerEl?.getBoundingClientRect();
+    if (!session || !listRect) return;
+    session.pointerX = e.clientX;
+    session.pointerY = e.clientY;
+    session.inside = pointInMarqueeList(e.clientX, e.clientY, listRect);
+    if (!session.active && (
+      Math.abs(e.clientX - session.startX) > MARQUEE_DRAG_THRESHOLD
+      || Math.abs(e.clientY - session.startY) > MARQUEE_DRAG_THRESHOLD
+    )) session.active = true;
+    // If the drag started outside the list, selection begins at the point
+    // where the pointer enters the list rather than at the outside anchor.
+    if (session.inside && session.anchorX == null) {
+      session.anchorX = e.clientX;
+      session.anchorContentY = e.clientY - listRect.top + (scrollContainerEl?.scrollTop || 0);
+    }
+    if (session.active && session.inside && !session.initialized) {
+      session.initialized = true;
+      session.geometry.clear();
+      checkedPaths = new Set();
+    }
+    syncMarqueeVisual();
+    if (!session.active || !session.inside || !session.contentRect) {
+      stopMarqueeAutoScroll();
+      return;
+    }
+    updateMarqueeSelection(session.contentRect);
+    updateMarqueeAutoScroll();
+  }
+
   function onMarqueeUp() {
     window.removeEventListener('pointermove', onMarqueeMove);
+    window.removeEventListener('pointerup', onMarqueeUp);
+    window.removeEventListener('pointercancel', onMarqueeUp);
+    stopMarqueeAutoScroll();
+    if (marqueeUpdateFrame) cancelAnimationFrame(marqueeUpdateFrame);
+    marqueeUpdateFrame = 0;
+    marqueeSession = null;
     marquee = null;
+  }
+
+  function sameMarqueePaths(left, right) {
+    if (left.size !== right.size) return false;
+    for (const path of left) if (!right.has(path)) return false;
+    return true;
+  }
+
+  function updateMarqueeSelection(contentRect) {
+    const session = marqueeSession;
+    const scroller = scrollContainerEl;
+    if (!session?.active || !session.inside || !contentRect || !scroller) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const scrollTop = scroller.scrollTop;
+    const currentPaths = displayedPathSet;
+    const next = new Set();
+    const intersects = (geometry) => (
+      geometry.right >= contentRect.left
+      && geometry.left <= contentRect.right
+      && geometry.bottom >= contentRect.top
+      && geometry.top <= contentRect.bottom
+    );
+
+    // Keep geometry for selected rows that virtualization has unmounted. This
+    // lets scrolling extend the selection without losing earlier rows, and
+    // still allows moving the rectangle back to deselect them.
+    for (const [path, geometry] of session.geometry) {
+      if (!currentPaths.has(path)) session.geometry.delete(path);
+      else if (intersects(geometry)) next.add(path);
+      else session.geometry.delete(path);
+    }
+
+    const elements = scroller.querySelectorAll('[data-path]');
+    for (const el of elements) {
+      const path = el.getAttribute('data-path');
+      if (!path || !currentPaths.has(path)) continue;
+      const bounds = el.getBoundingClientRect();
+      const geometry = {
+        left: bounds.left,
+        right: bounds.right,
+        top: bounds.top - scrollerRect.top + scrollTop,
+        bottom: bounds.bottom - scrollerRect.top + scrollTop,
+      };
+      if (intersects(geometry)) {
+        next.add(path);
+        session.geometry.set(path, geometry);
+      } else if (session.geometry.has(path)) {
+        session.geometry.delete(path);
+        next.delete(path);
+      }
+    }
+    if (!sameMarqueePaths(next, checkedPaths)) checkedPaths = next;
+  }
+
+  function queueMarqueeSelectionUpdate() {
+    if (marqueeUpdateFrame) return;
+    marqueeUpdateFrame = requestAnimationFrame(() => {
+      marqueeUpdateFrame = 0;
+      const session = marqueeSession;
+      if (!session?.active || !session.inside) return;
+      tick().then(() => {
+        if (marqueeSession !== session || !session.active || !session.inside) return;
+        syncMarqueeVisual();
+        if (session.contentRect) updateMarqueeSelection(session.contentRect);
+      });
+    });
+  }
+
+  function stopMarqueeAutoScroll() {
+    if (marqueeAutoScrollFrame) cancelAnimationFrame(marqueeAutoScrollFrame);
+    marqueeAutoScrollFrame = 0;
+    if (marqueeSession) marqueeSession.autoScroll = 0;
+  }
+
+  function updateMarqueeAutoScroll() {
+    const session = marqueeSession;
+    const scroller = scrollContainerEl;
+    if (!session?.active || !session.inside || !scroller) {
+      stopMarqueeAutoScroll();
+      return;
+    }
+    const rect = scroller.getBoundingClientRect();
+    let direction = 0;
+    if (session.pointerY >= rect.bottom - MARQUEE_SCROLL_EDGE) direction = 1;
+    else if (session.pointerY <= rect.top + MARQUEE_SCROLL_EDGE) direction = -1;
+    session.autoScroll = direction;
+    if (!direction) {
+      stopMarqueeAutoScroll();
+      return;
+    }
+    if (marqueeAutoScrollFrame) return;
+
+    const step = () => {
+      marqueeAutoScrollFrame = 0;
+      const currentSession = marqueeSession;
+      const currentScroller = scrollContainerEl;
+      if (!currentSession?.active || !currentSession.inside || !currentSession.autoScroll || !currentScroller) return;
+      const currentRect = currentScroller.getBoundingClientRect();
+      const distance = currentSession.autoScroll > 0
+        ? currentRect.bottom - currentSession.pointerY
+        : currentSession.pointerY - currentRect.top;
+      const intensity = clampMarquee(1 - distance / MARQUEE_SCROLL_EDGE, 0, 1);
+      const speed = 3 + intensity * 15;
+      const maxScroll = Math.max(0, currentScroller.scrollHeight - currentScroller.clientHeight);
+      const next = clampMarquee(
+        currentScroller.scrollTop + currentSession.autoScroll * speed,
+        0,
+        maxScroll,
+      );
+      if (next === currentScroller.scrollTop) {
+        currentSession.autoScroll = 0;
+        return;
+      }
+      currentScroller.scrollTop = next;
+      queueMarqueeSelectionUpdate();
+      marqueeAutoScrollFrame = requestAnimationFrame(step);
+    };
+    marqueeAutoScrollFrame = requestAnimationFrame(step);
   }
   let dateFilter = $state('any'); // 'any' | 'today' | '7d' | '30d'
   let sizeFilter = $state('any'); // 'any' | 'small' | 'large'
@@ -128,7 +349,9 @@
   let section = $state('files'); // 'files' | 'recent' | 'favorites' | 'tags' | 'shares' | 'activity' | 'search'
   let typeFilter = $state('all'); // 'all' | 'images' | 'docs' | 'archives'
   let viewMode = $state('list'); // 'list' | 'grid'
-  let inspectorOpen = $state(typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
+  let sidebarExpanded = $state(false);
+  let inspectorOpen = $state(true);
+  let selMenuOpen = $state(false);
   let mobileMenuOpen = $state(false);
   let searchOpen = $state(false);
 
@@ -197,6 +420,8 @@
   let dragCounter = 0;
   let uploadQueue = $state([]); // [{ id, name, percent, status: 'pending' | 'uploading' | 'done' | 'error' }]
   let contextMenu = $state({ item: null, x: 0, y: 0 });
+  let trashConfirm = $state(null);
+  let trashLoadSequence = 0;
 
   // Toasts (supports optional Undo action)
   let toasts = $state([]);
@@ -236,8 +461,16 @@
     let ws;
     let retryTimer;
     let reloadTimer;
+    let fileReloadTimer;
     let offlineTimer;
     let closedByEffect = false;
+    let pathUpdates = false;
+
+    const relates = (left, right) => {
+      const a = String(left || '').replace(/^\/+|\/+$/g, '');
+      const b = String(right || '').replace(/^\/+|\/+$/g, '');
+      return !a || !b || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+    };
 
     function decodeBasicPass(header) {
       try {
@@ -251,6 +484,7 @@
 
     function connect() {
       if (closedByEffect) return;
+      pathUpdates = false;
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
       try {
         ws = new WebSocket(`${proto}://${window.location.host}/ws`);
@@ -263,6 +497,7 @@
       ws.onopen = () => {
         ws.send(user);
         ws.send(decodeBasicPass(auth));
+        ws.send('listen notify_file_paths');
       };
       ws.onmessage = (ev) => {
         const msg = String(ev.data || '');
@@ -270,11 +505,71 @@
           clearTimeout(offlineTimer);
           offlineTimer = null;
           wsOffline = false;
-        } else if (msg.startsWith('notify_file') || msg.includes('notify')) {
+        } else if (msg.startsWith('notify_share ')) {
+          let path = '';
+          try {
+            path = JSON.parse(msg.slice('notify_share '.length)).path || '';
+          } catch {
+            return;
+          }
+          const expectedSection = section;
+          const expectedPath = currentPath;
           clearTimeout(reloadTimer);
           reloadTimer = setTimeout(() => {
-            if (section === 'files' && !creatingFolder && !renamingPath) {
-              loadDirectory(currentPath);
+            // A notification for another page must not cause a reload.
+            if (section !== expectedSection || currentPath !== expectedPath) return;
+            if (['shares', 'shared_others', 'shared_me'].includes(expectedSection)) {
+              switchSection(expectedSection);
+            } else if (expectedSection === 'files' && relates(path, expectedPath)
+              && !creatingFolder && !renamingPath) {
+              loadDirectory(expectedPath, null, true);
+            }
+            // Trash and unrelated sections intentionally do nothing.
+          }, 400);
+        } else if (msg.startsWith('notify_file_path ')) {
+          let events = [];
+          try {
+            events = JSON.parse(msg.slice('notify_file_path '.length)).paths || [];
+          } catch {
+            return;
+          }
+          if (!Array.isArray(events) || events.length === 0) return;
+          pathUpdates = true;
+          const expectedSection = section;
+          const expectedPath = currentPath;
+          const expectedItems = items.map((item) => item.path);
+          const expectedShares = allShares.flatMap((share) => [share.path, share.file_target].filter(Boolean));
+          clearTimeout(fileReloadTimer);
+          fileReloadTimer = setTimeout(() => {
+            if (section !== expectedSection || currentPath !== expectedPath) return;
+            const relevant = events.some((event) => {
+              const area = event.area || 'files';
+              if (area === 'trash') return expectedSection === 'trash';
+              if (area !== 'files') return false;
+              if (expectedSection === 'files') return relates(event.path, expectedPath);
+              if (['shares', 'shared_others', 'shared_me'].includes(expectedSection)) {
+                return [...expectedItems, ...expectedShares]
+                  .some((path) => relates(event.path, path));
+              }
+              return false;
+            });
+            if (!relevant) return;
+            if (expectedSection === 'trash') {
+              loadTrash(true);
+            } else if (expectedSection === 'files' && !creatingFolder && !renamingPath) {
+              loadDirectory(expectedPath, null, true);
+            } else if (['shares', 'shared_others', 'shared_me'].includes(expectedSection)) {
+              switchSection(expectedSection);
+            }
+          }, 400);
+        } else if ((msg.startsWith('notify_file') || msg.includes('notify')) && !pathUpdates) {
+          // Compatibility fallback for servers/clients without path events.
+          clearTimeout(fileReloadTimer);
+          fileReloadTimer = setTimeout(() => {
+            if (section === 'trash') {
+              loadTrash(true);
+            } else if (section === 'files' && !creatingFolder && !renamingPath) {
+              loadDirectory(currentPath, null, true);
             }
           }, 400);
         }
@@ -295,6 +590,7 @@
       closedByEffect = true;
       clearTimeout(retryTimer);
       clearTimeout(reloadTimer);
+      clearTimeout(fileReloadTimer);
       clearTimeout(offlineTimer);
       ws?.close();
     };
@@ -304,7 +600,7 @@
     const clean = path ? path.split('/').map(encodeURIComponent).join('/') : '';
     const hash = sec === 'files' ? (clean ? `#/files/${clean}` : '#/files') : `#/${sec}`;
     if (window.location.hash !== hash) {
-      history.replaceState(null, '', hash);
+      history.pushState(null, '', hash);
     }
   }
 
@@ -338,10 +634,26 @@
       if (e.key === 'Control' || e.key === 'Meta') ctrlHeld = true;
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
         e.preventDefault();
-        searchOpen = true;
+        const searchInput = document.querySelector('.rc-search-input');
+        if (searchInput) {
+          searchInput.focus();
+          searchInput.select?.();
+        }
         return;
       }
       if (e.key === 'Escape') {
+        if (marqueeSession) {
+          onMarqueeUp();
+          return;
+        }
+        if (trashConfirm) {
+          trashConfirm = null;
+          return;
+        }
+        if (checkedPaths.size > 0) {
+          checkedPaths = new Set();
+          selMenuOpen = false;
+        }
         previewIndex = -1;
         searchOpen = false;
         settingsOpen = false;
@@ -355,20 +667,20 @@
         return;
       }
       const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || contextMenu.item || previewIndex >= 0 || !auth || displayedItems.length === 0) return;
+      if (tag === 'input' || tag === 'textarea' || searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || contextMenu.item || previewIndex >= 0 || !auth || displayedItems.length === 0) return;
 
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA') {
         e.preventDefault();
         checkedPaths = new Set(displayedItems.map((i) => i.path));
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyX') {
+      if (section !== 'trash' && (e.ctrlKey || e.metaKey) && e.code === 'KeyX') {
         e.preventDefault();
         const targets = checkedPaths.size > 0 ? [...checkedPaths] : selectedItem ? [selectedItem.path] : [];
         if (targets.length > 0) cutItems(targets);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
+      if (section !== 'trash' && (e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
         if (clipboardPaths.length > 0) {
           e.preventDefault();
           pasteItems();
@@ -383,19 +695,26 @@
         }
         return;
       }
-      if (e.key === 'F2' && selectedItem) {
+      if (section !== 'trash' && e.key === 'F2' && selectedItem) {
         e.preventDefault();
         renamingPath = selectedItem.path;
         return;
       }
 
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (viewMode === 'grid' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) {
         e.preventDefault();
         const idx = displayedItems.findIndex((i) => i.path === selectedItem?.path);
-        const nextIdx =
-          e.key === 'ArrowDown'
-            ? Math.min(displayedItems.length - 1, idx + 1)
-            : Math.max(0, idx <= 0 ? 0 : idx - 1);
+        let nextIdx = idx < 0 ? 0 : idx;
+
+        if (viewMode === 'grid' && idx >= 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+          const columns = window.innerWidth >= 1024 ? 5 : window.innerWidth >= 768 ? 4 : window.innerWidth >= 640 ? 3 : 2;
+          const delta = e.key === 'ArrowDown' ? columns : -columns;
+          nextIdx = Math.max(0, Math.min(displayedItems.length - 1, idx + delta));
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+          nextIdx = Math.min(displayedItems.length - 1, idx + 1);
+        } else {
+          nextIdx = Math.max(0, idx <= 0 ? 0 : idx - 1);
+        }
         const nextItem = displayedItems[nextIdx];
         if (e.shiftKey) {
           if (selectionAnchorIndex < 0) selectionAnchorIndex = idx >= 0 ? idx : nextIdx;
@@ -413,21 +732,25 @@
         tick().then(() => {
           const el = document.querySelector(`[data-path="${CSS.escape(nextItem.path)}"]`);
           if (el && scrollContainerEl) {
-            const cRect = scrollContainerEl.getBoundingClientRect();
-            const eRect = el.getBoundingClientRect();
-            const lookAhead = 76; // ~2 rows buffer
-            if (eRect.bottom + lookAhead > cRect.bottom) {
-              scrollContainerEl.scrollTop += (eRect.bottom + lookAhead) - cRect.bottom;
-            } else if (eRect.top - lookAhead < cRect.top) {
-              scrollContainerEl.scrollTop -= cRect.top - (eRect.top - lookAhead);
+            if (nextIdx === 0) {
+              scrollContainerEl.scrollTop = 0;
+            } else {
+              const cRect = scrollContainerEl.getBoundingClientRect();
+              const eRect = el.getBoundingClientRect();
+              const lookAhead = 76; // ~2 rows buffer
+              if (eRect.bottom + lookAhead > cRect.bottom) {
+                scrollContainerEl.scrollTop += (eRect.bottom + lookAhead) - cRect.bottom;
+              } else if (eRect.top - lookAhead < cRect.top) {
+                scrollContainerEl.scrollTop -= cRect.top - (eRect.top - lookAhead);
+              }
             }
           }
         });
-      } else if (e.key === 'Enter' && selectedItem) {
+      } else if (section !== 'trash' && e.key === 'Enter' && selectedItem) {
         e.preventDefault();
         if (selectedItem.isDir) openFolder(selectedItem);
         else openFile(selectedItem);
-      } else if (e.key === 'Backspace' && currentPath) {
+      } else if (section === 'files' && e.key === 'Backspace' && currentPath) {
         e.preventDefault();
         const parent = currentPath.includes('/') ? currentPath.slice(0, currentPath.lastIndexOf('/')) : '';
         loadDirectory(parent);
@@ -445,6 +768,7 @@
     const onBlur = () => {
       shiftHeld = false;
       ctrlHeld = false;
+      onMarqueeUp();
     };
 
     const onDocClick = (e) => {
@@ -454,6 +778,7 @@
       if (filterMenuOpen && !e.target.closest('.filter-menu-wrap')) filterMenuOpen = false;
       if (extraFilterOpen && !e.target.closest('.extra-filter-wrap')) extraFilterOpen = false;
       if (actionMoreOpen && !e.target.closest('.action-more-wrap')) actionMoreOpen = false;
+      if (selMenuOpen && !e.target.closest('.sel-menu-wrap')) selMenuOpen = false;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -487,9 +812,12 @@
   }
 
   function logout() {
+    onMarqueeUp();
     auth = '';
     user = '';
     items = [];
+    trashItems = [];
+    trashConfirm = null;
     selectedItem = null;
     userMenuOpen = false;
     checkedPaths = new Set();
@@ -502,7 +830,7 @@
   const inFlightFull = new Set();
 
   async function ensurePreview(item) {
-    if (!item || item.isDir || !isImage(item) || previewCache[item.path] || inFlightPreview.has(item.path)) return;
+    if (section === 'trash' || !item || item.isDir || !isImage(item) || previewCache[item.path] || inFlightPreview.has(item.path)) return;
     inFlightPreview.add(item.path);
     try {
       const url = item.fileId ? `/index.php/core/preview?fileId=${item.fileId}&x=256&y=256` : fileUrl(item);
@@ -514,7 +842,7 @@
   }
 
   async function ensureFullImage(item) {
-    if (!item || item.isDir || !isImage(item) || fullImageCache[item.path] || inFlightFull.has(item.path)) return;
+    if (section === 'trash' || !item || item.isDir || !isImage(item) || fullImageCache[item.path] || inFlightFull.has(item.path)) return;
     inFlightFull.add(item.path);
     try {
       const blobUrl = await fetchPreviewBlob(auth, fileUrl(item));
@@ -524,23 +852,56 @@
     }
   }
 
-  async function loadDirectory(path, folderObj = null) {
-    loading = true;
+  async function loadDirectory(path, folderObj = null, preserveSelection = false) {
+    const prevSelectedPath = preserveSelection ? selectedItem?.path : null;
+    const prevChecked = preserveSelection ? new Set(checkedPaths) : null;
+    const prevScrollTop = preserveSelection ? (scrollContainerEl?.scrollTop || 0) : 0;
+    loading = !preserveSelection;
     errorMsg = '';
     currentPath = path;
     syncUrl('files', path);
     newMenuOpen = false;
-    checkedPaths = new Set();
-    lastCheckedPath = '';
-    if (folderObj) selectItem(folderObj);
-    else {
-      selectedItem = null;
-      targetShares = [];
-      itemActivity = [];
+    if (!preserveSelection) {
+      checkedPaths = new Set();
+      lastCheckedPath = '';
+      if (folderObj) selectItem(folderObj);
+      else {
+        selectedItem = null;
+        targetShares = [];
+        itemActivity = [];
+      }
     }
     try {
-      const result = await listFiles(user, auth, path);
-      items = result.items;
+      const [result, sharesList] = await Promise.all([
+        listFiles(user, auth, path),
+        allShares.length > 0 ? Promise.resolve(allShares) : listShares(auth).catch(() => []),
+      ]);
+      if (allShares.length === 0 && sharesList.length > 0) allShares = sharesList;
+      const shareMap = new Map();
+      for (const s of sharesList) {
+        const sp = (s.path || '').replace(/^\/+|\/+$/g, '');
+        if (!sp) continue;
+        if (!shareMap.has(sp)) shareMap.set(sp, { hasLink: false, users: [] });
+        const entry = shareMap.get(sp);
+        if (s.share_type === 3) entry.hasLink = true;
+        else if (s.share_with) entry.users.push(s.share_with_displayname || s.share_with);
+      }
+      items = result.items.map((it) => {
+        const info = shareMap.get(it.path);
+        return info ? { ...it, hasShareLink: info.hasLink, sharedWith: info.users } : it;
+      });
+      if (preserveSelection) {
+        const existingPaths = new Set(items.map((it) => it.path));
+        checkedPaths = new Set([...(prevChecked || [])].filter((p) => existingPaths.has(p)));
+        if (prevSelectedPath) {
+          const found = items.find((it) => it.path === prevSelectedPath);
+          selectedItem = found || null;
+        }
+        await tick();
+        if (scrollContainerEl) scrollContainerEl.scrollTop = prevScrollTop;
+      } else {
+        if (scrollContainerEl) scrollContainerEl.scrollTop = 0;
+      }
       if (result.quotaUsed > 0) quotaUsed = result.quotaUsed;
       if (result.quotaAvailable > 0) quotaAvailable = result.quotaAvailable;
     } catch (err) {
@@ -552,11 +913,19 @@
   }
 
   function openFolder(item) {
+    if (section === 'trash') {
+      selectItem(item);
+      return;
+    }
     section = 'files';
-    loadDirectory(item.path, item);
+    loadDirectory(item.path);
   }
 
   function openFile(item) {
+    if (section === 'trash') {
+      selectItem(item);
+      return;
+    }
     if (isImage(item)) {
       const idx = imageItems.findIndex((i) => i.path === item.path);
       previewIndex = idx >= 0 ? idx : 0;
@@ -565,7 +934,37 @@
     }
   }
 
+  async function loadTrash(preserveSelection = false) {
+    if (section !== 'trash') return;
+    const sequence = ++trashLoadSequence;
+    const previousChecked = preserveSelection ? new Set(checkedPaths) : null;
+    const previousSelected = preserveSelection ? selectedItem?.path : null;
+    loading = true;
+    errorMsg = '';
+    try {
+      const raw = await listTrash(user, auth);
+      if (sequence !== trashLoadSequence || section !== 'trash') return;
+      trashItems = raw;
+      if (preserveSelection) {
+        const existing = new Set(trashItems.map((item) => item.path));
+        checkedPaths = new Set([...(previousChecked || [])].filter((path) => existing.has(path)));
+        selectedItem = previousSelected ? trashItems.find((item) => item.path === previousSelected) || null : null;
+      } else {
+        checkedPaths = new Set();
+        selectedItem = null;
+      }
+    } catch (err) {
+      if (sequence !== trashLoadSequence || section !== 'trash') return;
+      errorMsg = err.message;
+      addToast(err.message, 'error');
+    } finally {
+      if (sequence === trashLoadSequence && section === 'trash') loading = false;
+    }
+  }
+
   async function switchSection(sec) {
+    trashLoadSequence += 1;
+    if (sec !== 'trash' && sortBy === 'originalPath') sortBy = 'name';
     section = sec;
     selectedTag = '';
     syncUrl(sec, sec === 'files' ? '' : currentPath);
@@ -575,7 +974,7 @@
     newMenuOpen = false;
     checkedPaths = new Set();
     lastCheckedPath = '';
-    if (sec === 'files' || sec === 'favorites' || sec === 'tags') {
+    if (sec === 'files' || sec === 'tags') {
       await loadDirectory(sec === 'files' ? '' : currentPath);
       if (sec === 'tags') {
         try {
@@ -583,6 +982,9 @@
         } catch {}
       }
       if (sec !== 'files') syncUrl(sec, currentPath);
+    } else if (sec === 'favorites') {
+      await loadDirectory('');
+      syncUrl(sec, '');
     } else if (sec === 'recent') {
       loading = true;
       try {
@@ -634,20 +1036,19 @@
         loading = false;
       }
     } else if (sec === 'trash') {
-      loading = true;
-      try {
-        const raw = await listTrash(user, auth);
-        trashItems = [...raw].sort((a, b) => (b.deletedAt?.getTime() || 0) - (a.deletedAt?.getTime() || 0));
-      } finally {
-        loading = false;
+      if (statusFilter === 'favorites') statusFilter = 'any';
+      if (sortBy === 'name' && sortDir === 'asc') {
+        sortBy = 'date';
+        sortDir = 'desc';
       }
+      await loadTrash();
     }
   }
 
   let inspectorFetchTimer;
   function loadInspectorDetails(item) {
     clearTimeout(inspectorFetchTimer);
-    if (!item || !inspectorOpen) return;
+    if (section === 'trash' || !item || !inspectorOpen) return;
     inspectorFetchTimer = setTimeout(async () => {
       shareLoading = true;
       try {
@@ -667,9 +1068,10 @@
 
   function selectItem(item) {
     selectedItem = item;
-    ensurePreview(item);
     targetShares = [];
     itemActivity = [];
+    if (section === 'trash') return;
+    ensurePreview(item);
     if (inspectorOpen) {
       loadInspectorDetails(item);
     }
@@ -805,6 +1207,7 @@
   }
 
   async function handleDrop(e) {
+    if (section === 'trash') return;
     e.preventDefault();
     dragCounter = 0;
     draggingOver = false;
@@ -880,6 +1283,7 @@
   }
 
   async function handleUploadFiles(fileList) {
+    if (section === 'trash') return;
     newMenuOpen = false;
     if (!fileList || fileList.length === 0) return;
     const pairs = Array.from(fileList).map((f) => ({
@@ -926,30 +1330,146 @@
     scheduleDelete([item]);
   }
 
+  function trashTargets(items) {
+    const source = Array.isArray(items) && items.length > 0
+      ? items
+      : checkedItems.length > 0
+        ? checkedItems
+        : selectedItem
+          ? [selectedItem]
+          : [];
+    return source.filter((item) => item?.trashEntry);
+  }
+
+  async function performTrashOperation(targets, operation, successLabel) {
+    if (busy || targets.length === 0) return;
+    busy = true;
+    let succeeded = 0;
+    const failures = [];
+    try {
+      // The backend exposes single-entry MOVE/DELETE operations. Sequential
+      // requests provide bulk behavior without assuming a bulk DAV extension.
+      for (const item of targets) {
+        try {
+          await operation(item);
+          succeeded++;
+        } catch (err) {
+          failures.push({ item, error: err });
+        }
+      }
+      if (succeeded > 0) addToast(`${successLabel} ${succeeded} item(s)`, 'success');
+      if (failures.length > 0) {
+        const first = failures[0];
+        addToast(`${failures.length} operation(s) failed. ${first.item.name}: ${first.error.message}`, 'error', '', null, 6500);
+      }
+    } finally {
+      if (section === 'trash') {
+        checkedPaths = new Set();
+        selectedItem = null;
+        await loadTrash();
+      }
+      busy = false;
+    }
+  }
+
+  function restoreTrashItems(items) {
+    const targets = trashTargets(items);
+    if (targets.length === 0) return;
+    performTrashOperation(targets, (item) => restoreTrashItem(user, auth, item), 'Restored');
+  }
+
+  function requestTrashPermanentDelete(items) {
+    const targets = trashTargets(items);
+    if (targets.length === 0) return;
+    const single = targets.length === 1 ? targets[0] : null;
+    trashConfirm = {
+      kind: 'permanent',
+      items: targets,
+      title: single ? 'Permanently delete this entry?' : `Permanently delete ${targets.length} entries?`,
+      message: single
+        ? `“${single.name}” will be permanently deleted. This cannot be undone.`
+        : `The ${targets.length} selected Trash entries will be permanently deleted. This cannot be undone.`,
+      confirmLabel: 'Permanent delete',
+    };
+  }
+
+  function requestEmptyTrash() {
+    if (trashItems.length === 0 || busy) return;
+    trashConfirm = {
+      kind: 'empty',
+      items: [],
+      title: 'Empty Trash?',
+      message: `All ${trashItems.length} item(s) in Trash will be permanently deleted. This cannot be undone. Cancel leaves Trash unchanged.`,
+      confirmLabel: 'Empty trash',
+    };
+  }
+
+  async function confirmTrashAction() {
+    const request = trashConfirm;
+    if (!request || busy) return;
+    trashConfirm = null;
+    if (request.kind === 'permanent') {
+      await performTrashOperation(request.items, (item) => deleteTrashItem(user, auth, item), 'Permanently deleted');
+      return;
+    }
+    if (request.kind === 'empty') {
+      busy = true;
+      try {
+        await emptyTrash(user, auth);
+        addToast('Trash emptied', 'success');
+      } catch (err) {
+        addToast(err.message, 'error');
+      } finally {
+        if (section === 'trash') {
+          checkedPaths = new Set();
+          selectedItem = null;
+          await loadTrash();
+        }
+        busy = false;
+      }
+    }
+  }
+
   async function handleRename(item, newName) {
     const parent = item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : '';
     const toPath = parent ? `${parent}/${newName}` : newName;
+    const oldName = item.name;
+    const oldPath = item.path;
+    // Optimistic UI update for instant feedback
+    item.name = newName;
+    item.path = toPath;
+    items = [...items];
+    selectItem(item);
     try {
-      await moveItem(user, auth, item.path, toPath);
+      await moveItem(user, auth, oldPath, toPath);
       addToast(`Renamed to "${newName}"`, 'success');
       await loadDirectory(currentPath);
+      const renamed = items.find((i) => i.path === toPath);
+      if (renamed) selectItem(renamed);
     } catch (err) {
+      item.name = oldName;
+      item.path = oldPath;
+      items = [...items];
+      selectItem(item);
       addToast(err.message, 'error');
     }
   }
 
   async function handleToggleFav(item) {
-    busy = true;
+    const prev = item.favorite;
+    const next = !prev;
+    // Optimistic UI update so starring feels instant
+    item.favorite = next;
+    items = [...items];
+    if (selectedItem?.path === item.path) selectedItem = { ...item };
     try {
-      await toggleFavorite(user, auth, item.path, !item.favorite);
-      item.favorite = !item.favorite;
+      await toggleFavorite(user, auth, item.path, next);
+      addToast(next ? 'Added to Favorites' : 'Removed from Favorites', 'info');
+    } catch (err) {
+      item.favorite = prev;
       items = [...items];
       if (selectedItem?.path === item.path) selectedItem = { ...item };
-      addToast(item.favorite ? 'Added to Favorites' : 'Removed from Favorites', 'info');
-    } catch (err) {
       addToast(err.message, 'error');
-    } finally {
-      busy = false;
     }
   }
 
@@ -1050,28 +1570,32 @@
     }, 200);
   }
 
-  function openSearchResultsList() {
-    const raw = [...searchResults];
+  async function openSearchResultsList() {
+    const q = searchQuery.trim();
     searchOpen = false;
-    searchResults = [];
-    searchQuery = '';
-    searchListItems = raw.map((res) => {
-      const cleaned = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
-      let p = cleaned;
-      try { p = decodeURIComponent(cleaned); } catch {}
-      p = p.replace(/^\/+|\/+$/g, '');
-      return {
-        name: res.title || p.split('/').pop() || p,
-        path: p,
-        isDir: false,
-        size: 0,
-        lastModified: null,
-        contentType: '',
-        fileId: '',
-        favorite: false,
-      };
-    });
     section = 'search';
+    loading = true;
+    try {
+      const raw = q ? await searchFilesAll(auth, q) : [...searchResults];
+      searchListItems = raw.map((res) => {
+        const cleaned = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
+        let p = cleaned;
+        try { p = decodeURIComponent(cleaned); } catch {}
+        p = p.replace(/^\/+|\/+$/g, '');
+        return {
+          name: res.title || p.split('/').pop() || p,
+          path: p,
+          isDir: res.resourceType === 'collection',
+          size: res.size ?? 0,
+          lastModified: res.mtime ?? res.lastModified ?? null,
+          contentType: '',
+          fileId: '',
+          favorite: false,
+        };
+      });
+    } finally {
+      loading = false;
+    }
   }
 
   function isImage(item) {
@@ -1096,7 +1620,7 @@
   );
 
   let displayedItems = $derived.by(() => {
-    let list = section === 'search' ? searchListItems : items;
+    let list = section === 'trash' ? trashItems : section === 'search' ? searchListItems : items;
     if (section === 'favorites') list = list.filter((i) => i.favorite);
     else if (section === 'tags') {
       list = selectedTag
@@ -1111,26 +1635,23 @@
     if (dateFilter !== 'any') {
       const now = Date.now();
       const maxAge = dateFilter === 'today' ? 86400e3 : dateFilter === '7d' ? 7 * 86400e3 : 30 * 86400e3;
-      list = list.filter((i) => i.lastModified && now - i.lastModified.getTime() <= maxAge);
+      list = list.filter((i) => {
+        const value = section === 'trash' ? i.deletedAt : i.lastModified;
+        return value && now - value.getTime() <= maxAge;
+      });
     }
     if (sizeFilter === 'small') list = list.filter((i) => !i.isDir && i.size < 1024 * 1024);
     else if (sizeFilter === 'large') list = list.filter((i) => !i.isDir && i.size >= 50 * 1024 * 1024);
-    if (statusFilter === 'favorites') list = list.filter((i) => i.favorite);
+    if (section !== 'trash' && statusFilter === 'favorites') list = list.filter((i) => i.favorite);
     else if (statusFilter === 'folders') list = list.filter((i) => i.isDir);
 
-    return [...list].sort((a, b) => {
-      if (section === 'recent') {
-        return (b.lastModified?.getTime() || 0) - (a.lastModified?.getTime() || 0);
-      }
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      let cmp = 0;
-      if (sortBy === 'name') cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-      else if (sortBy === 'size') cmp = a.size - b.size;
-      else if (sortBy === 'date') cmp = (a.lastModified?.getTime() || 0) - (b.lastModified?.getTime() || 0);
-      return sortDir === 'asc' ? cmp : -cmp;
-    });
+    if (section === 'recent') {
+      return [...list].sort((a, b) => (b.lastModified?.getTime() || 0) - (a.lastModified?.getTime() || 0));
+    }
+    return sortItems(list, sortBy, sortDir, section === 'trash');
   });
 
+  let displayedPathSet = $derived.by(() => new Set(displayedItems.map((item) => item.path)));
   let folderItems = $derived(displayedItems.filter((i) => i.isDir));
   let fileItems = $derived(displayedItems.filter((i) => !i.isDir));
   let imageItems = $derived(displayedItems.filter((i) => !i.isDir && isImage(i)));
@@ -1184,23 +1705,41 @@
                   ? 'Search results'
                   : 'All files'
   );
+
+  const trashMode = $derived(section === 'trash');
+  const sortOptions = $derived(trashMode
+    ? [['name', 'Name'], ['originalPath', 'Original path'], ['date', 'Deleted'], ['size', 'Size']]
+    : [['name', 'Name'], ['date', 'Modified'], ['size', 'Size']]);
+  const statusOptions = $derived(trashMode
+    ? [['any', 'All'], ['folders', 'Folders only']]
+    : [['any', 'All'], ['favorites', 'Favorites'], ['folders', 'Folders only']]);
+  const sortLabel = $derived(sortBy === 'name'
+    ? 'Name'
+    : sortBy === 'originalPath' && trashMode
+      ? 'Original path'
+      : sortBy === 'date'
+        ? trashMode ? 'Deleted' : 'Modified'
+        : 'Size');
+  const dateFilterLabel = $derived(trashMode ? 'Deleted' : 'Modified');
 </script>
 
 {#if !auth}
   <Login onLogin={handleLogin} loading={loginLoading} error={loginError} />
 {:else}
   {#if wsOffline}
-    <div class="fixed top-3 left-1/2 -translate-x-1/2 z-[120] px-4 py-2 rounded-full bg-amber-500 text-white shadow-xl text-[12.5px] font-semibold flex items-center gap-2 select-none pointer-events-auto">
-      <WifiOff size={14} />
-      <span>Connection lost — reconnecting...</span>
+    <div class="fixed top-3 left-1/2 -translate-x-1/2 z-[120] max-w-[calc(100vw-24px)] px-3.5 sm:px-4 py-2 rounded-full bg-amber-500 text-white shadow-xl text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-2 whitespace-nowrap select-none pointer-events-auto">
+      <WifiOff size={14} class="shrink-0" />
+      <span class="rc-text-shimmer sm:hidden">Reconnecting...</span>
+      <span class="rc-text-shimmer hidden sm:inline">Connection lost — reconnecting...</span>
     </div>
   {/if}
   <div
     class="h-screen w-screen overflow-hidden flex flex-col bg-[var(--bg-app)] relative transition-[filter] duration-300 {wsOffline ? 'grayscale pointer-events-none select-none opacity-80' : ''}"
     role="application"
-    ondragenter={(e) => { e.preventDefault(); dragCounter++; draggingOver = true; }}
-    ondragover={(e) => { e.preventDefault(); }}
-    ondragleave={() => { dragCounter = Math.max(0, dragCounter - 1); if (dragCounter === 0) draggingOver = false; }}
+    onpointerdown={onMarqueeDown}
+    ondragenter={(e) => { if (section === 'trash') return; e.preventDefault(); dragCounter++; draggingOver = true; }}
+    ondragover={(e) => { if (section === 'trash') return; e.preventDefault(); }}
+    ondragleave={() => { if (section === 'trash') { dragCounter = 0; draggingOver = false; return; } dragCounter = Math.max(0, dragCounter - 1); if (dragCounter === 0) draggingOver = false; }}
     ondrop={handleDrop}
   >
     {#if draggingOver}
@@ -1215,7 +1754,37 @@
       {theme}
       bind:newMenuOpen
       bind:userMenuOpen
+      bind:searchQuery
+      {searchResults}
+      {searching}
+      {onSearchInput}
+      onOpenSearchList={openSearchResultsList}
+      onSelectSearchResult={async (res) => {
+        const fromUrl = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
+        const dir = fromUrl
+          ? (fromUrl.includes('/') ? fromUrl.slice(0, fromUrl.lastIndexOf('/')) : '')
+          : (res.subline || '').replace(/^\/+|\/+$/g, '');
+        const targetName = res.title || '';
+        const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
+        section = 'files';
+        searchOpen = false;
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        await loadDirectory(dir);
+        const found = items.find((i) => i.path === targetPath || i.name === targetName);
+        if (found) {
+          selectItem(found);
+          await tick();
+          const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
+          el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+      }}
       onOpenMobileMenu={() => (mobileMenuOpen = true)}
+      onSwitchSection={switchSection}
+      onGoHome={() => switchSection('files')}
+      wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
+      isTrash={section === 'trash'}
       onOpenSearch={() => (searchOpen = true)}
       onCreateFolder={handleCreateFolder}
       onUploadFiles={handleUploadFiles}
@@ -1234,9 +1803,10 @@
       onLogout={logout}
     />
 
-    <div class="flex-1 min-h-0 flex overflow-hidden">
+    <div class="flex-1 min-h-0 w-full max-w-[1312px] mx-auto border-x border-[var(--border-subtle)]/55 flex overflow-hidden">
       <Sidebar
         {section}
+        expanded={sidebarExpanded}
         mobileOpen={mobileMenuOpen}
         {quotaUsed}
         {quotaAvailable}
@@ -1244,255 +1814,360 @@
         onCloseMobile={() => (mobileMenuOpen = false)}
       />
 
-      <main class="flex-1 min-w-0 h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
-        <!-- Sub-header: Breadcrumbs + Command Bar + Type Filters + View Switch + Inspector Toggle -->
-        <div class="relative h-[42px] shrink-0 px-4 border-b border-[var(--border-color)] flex items-center justify-between gap-2 select-none">
-          <div class="flex items-center gap-0.5 min-w-0 overflow-hidden">
-            <button
-              onclick={() => {
-                if (section === 'tags' && selectedTag) selectedTag = '';
-                else { section = 'files'; loadDirectory(''); }
-              }}
-              class="text-[13px] px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap {(breadcrumbs().length === 0 && !selectedTag) ? 'font-semibold' : 'text-[var(--text-secondary)] font-medium'}"
-            >
-              {sectionTitle}
-            </button>
-            {#if section === 'tags' && selectedTag}
-              <ChevronRight size={13} class="text-[var(--text-tertiary)] shrink-0" />
-              <span class="text-[13px] px-1.5 py-1 font-semibold truncate">#{selectedTag}</span>
-            {/if}
-            {#if section === 'files'}
-              {#each breadcrumbs() as b, i}
-                <ChevronRight size={13} class="text-[var(--text-tertiary)] shrink-0" />
+      <main class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
+        <!-- Fixed sub-header Row 1: Breadcrumbs + View Switch + Inspector Toggle -->
+        <div class="z-20 bg-[var(--bg-surface)] select-none px-2 shrink-0">
+            <div class="h-[46px] px-2 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-0.5 min-w-0 overflow-hidden">
                 <button
-                  onclick={() => loadDirectory(b.path)}
-                  class="text-[13px] px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer truncate max-w-[110px] sm:max-w-[160px] {i === breadcrumbs().length - 1 ? 'font-semibold' : 'text-[var(--text-secondary)] font-medium'}"
+                  onclick={() => {
+                    if (section === 'tags' && selectedTag) selectedTag = '';
+                    else if (section === 'files') loadDirectory('');
+                    else switchSection(section);
+                  }}
+                  class="rc-ctrl-hover text-[14.5px] px-2.5 py-1.5 rounded-[6px] cursor-pointer whitespace-nowrap {(breadcrumbs().length === 0 && !selectedTag) ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}"
                 >
-                  {b.name}
+                  {sectionTitle}
                 </button>
-              {/each}
-            {/if}
-          </div>
-
-          {#if section === 'trash' && trashItems.length > 0}
-            <button
-              onclick={async () => {
-                if (!confirm('Are you sure you want to permanently empty Trash?')) return;
-                busy = true;
-                try {
-                  const res = await fetch(`/remote.php/dav/trashbin/${encodeURIComponent(user)}/trash/`, {
-                    method: 'DELETE',
-                    headers: { Authorization: auth },
-                  });
-                  if (!res.ok && res.status !== 204) throw new Error(`Failed: ${res.status}`);
-                  trashItems = [];
-                  addToast('Trash emptied', 'success');
-                } catch (err) {
-                  addToast(err.message, 'error');
-                } finally {
-                  busy = false;
-                }
-              }}
-              class="h-[26px] inline-flex items-center gap-1.5 px-2.5 rounded-md border border-[var(--danger)]/40 text-[var(--danger)] hover:bg-red-500/10 text-[12px] font-medium cursor-pointer"
-            >
-              <Trash2 size={13} />
-              <span>Empty trash</span>
-            </button>
-          {/if}
-          {#if section !== 'activity' && section !== 'trash'}
-            <div class="flex items-center gap-2 shrink-0">
-              {#if clipboardPaths.length > 0}
-                <div class="inline-flex items-center rounded-md bg-[var(--accent)] text-white overflow-hidden">
-                  <button
-                    onclick={pasteItems}
-                    class="h-[26px] inline-flex items-center gap-1 px-2 hover:bg-[var(--accent-hover)] text-[12px] font-medium cursor-pointer"
-                  >
-                    <ClipboardPaste size={13} />
-                    <span>Paste {clipboardPaths.length}</span>
-                  </button>
-                  <button
-                    onclick={() => { clipboardPaths = []; addToast('Clipboard cleared', 'info'); }}
-                    title="Clear clipboard"
-                    class="h-[26px] px-1.5 border-l border-white/20 hover:bg-[var(--accent-hover)] inline-flex items-center cursor-pointer"
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-                <div class="hidden sm:block h-4 w-[1px] bg-[var(--border-color)]"></div>
-              {/if}
-
-              <!-- Sort menu dropdown + direction toggle -->
-              <div class="hidden sm:flex items-center gap-1">
-                <div class="relative sort-menu-wrap">
-                  <button
-                    onclick={() => { sortMenuOpen = !sortMenuOpen; filterMenuOpen = false; }}
-                    class="h-[26px] inline-flex items-center gap-1.5 pl-2.5 pr-2 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-color)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--bg-active)]"
-                  >
-                    <span>{sortBy === 'name' ? 'Name' : sortBy === 'date' ? 'Modified' : 'Size'}</span>
-                    <ChevronDown size={11} class="text-[var(--text-secondary)]" />
-                  </button>
-                  {#if sortMenuOpen}
-                    <div class="absolute right-0 top-[32px] w-36 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]">
-                      {#each [['name', 'Name'], ['date', 'Modified'], ['size', 'Size']] as [val, label]}
-                        <button
-                          onclick={() => { sortBy = val; sortMenuOpen = false; }}
-                          class="rc-menu-item flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-active)] text-left cursor-pointer text-[var(--text-primary)]"
-                        >
-                          <span>{label}</span>
-                          {#if sortBy === val}<Check size={13} class="text-[var(--accent)]" />{/if}
-                        </button>
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-                <button
-                  onclick={() => (sortDir = sortDir === 'asc' ? 'desc' : 'asc')}
-                  title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
-                  class="h-[26px] w-[26px] flex items-center justify-center rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[var(--text-secondary)] cursor-pointer"
-                >
-                  {#if sortDir === 'asc'}<ArrowUp size={13} />{:else}<ArrowDown size={13} />{/if}
-                </button>
-              </div>
-
-              <div class="hidden sm:block h-4 w-[1px] bg-[var(--border-color)]"></div>
-
-              <!-- Filter menu dropdown -->
-              <div class="relative hidden sm:flex items-center filter-menu-wrap">
-                <button
-                  onclick={() => { filterMenuOpen = !filterMenuOpen; sortMenuOpen = false; }}
-                  class="h-[26px] inline-flex items-center gap-1.5 pl-2.5 pr-2 rounded-md border text-[12px] font-medium cursor-pointer {typeFilter !== 'all'
-                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                    : 'bg-[var(--bg-subtle)] border-[var(--border-color)] text-[var(--text-primary)] hover:bg-[var(--bg-active)]'}"
-                >
-                  <span>{typeFilter === 'all' ? 'All types' : typeFilter === 'images' ? 'Images' : typeFilter === 'docs' ? 'Documents' : 'Archives'}</span>
-                  <ChevronDown size={12} class={typeFilter !== 'all' ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'} />
-                </button>
-                {#if filterMenuOpen}
-                  <div class="absolute right-0 top-[32px] w-40 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]">
-                    {#each [['all', 'All types'], ['images', 'Images'], ['docs', 'Documents'], ['archives', 'Archives']] as [val, label]}
-                      <button
-                        onclick={() => { typeFilter = val; filterMenuOpen = false; }}
-                        class="rc-menu-item flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-active)] text-left cursor-pointer text-[var(--text-primary)]"
-                      >
-                        <span>{label}</span>
-                        {#if typeFilter === val}<Check size={13} class="text-[var(--accent)]" />{/if}
-                      </button>
-                    {/each}
-                  </div>
+                {#if section === 'tags' && selectedTag}
+                  <ChevronRight size={14} class="text-[var(--text-tertiary)]/50 shrink-0" />
+                  <span class="text-[14.5px] px-1.5 py-1 font-semibold truncate">#{selectedTag}</span>
+                {/if}
+                {#if section === 'files'}
+                  {#each breadcrumbs() as b, i}
+                    <ChevronRight size={14} class="text-[var(--text-tertiary)]/50 shrink-0" />
+                    <button
+                      onclick={() => loadDirectory(b.path)}
+                      class="rc-ctrl-hover text-[14.5px] px-2.5 py-1.5 rounded-[6px] cursor-pointer truncate max-w-[130px] sm:max-w-[180px] {i === breadcrumbs().length - 1 ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}"
+                    >
+                      {b.name}
+                    </button>
+                  {/each}
                 {/if}
               </div>
 
-              <!-- Extra filters popover (Date / Size / Status) -->
-              <div class="relative hidden sm:flex items-center extra-filter-wrap">
-                <button
-                  onclick={() => { extraFilterOpen = !extraFilterOpen; filterMenuOpen = false; sortMenuOpen = false; }}
-                  class="h-[26px] inline-flex items-center gap-1.5 px-2.5 rounded-md border text-[12px] font-medium cursor-pointer {hasExtraFilters
-                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                    : 'bg-[var(--bg-subtle)] border-[var(--border-color)] text-[var(--text-primary)] hover:bg-[var(--bg-active)]'}"
-                >
-                  <SlidersHorizontal size={12} />
-                  <span>Filters</span>
-                </button>
-                {#if extraFilterOpen}
-                  <div class="absolute right-0 top-[32px] w-64 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-xl shadow-xl p-3 z-40 flex flex-col gap-3 text-[12px]">
-                    <div class="flex flex-col gap-1.5">
-                      <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">Modified</span>
-                      <div class="flex flex-wrap gap-1">
-                        {#each [['any', 'Any'], ['today', 'Today'], ['7d', '7 days'], ['30d', '30 days']] as [val, label]}
-                          <button
-                            onclick={() => (dateFilter = val)}
-                            class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {dateFilter === val
-                              ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                              : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
-                          >{label}</button>
-                        {/each}
-                      </div>
-                    </div>
-                    <div class="flex flex-col gap-1.5">
-                      <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">Size</span>
-                      <div class="flex flex-wrap gap-1">
-                        {#each [['any', 'Any'], ['small', '< 1 MB'], ['large', '> 50 MB']] as [val, label]}
-                          <button
-                            onclick={() => (sizeFilter = val)}
-                            class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {sizeFilter === val
-                              ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                              : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
-                          >{label}</button>
-                        {/each}
-                      </div>
-                    </div>
-                    <div class="flex flex-col gap-1.5">
-                      <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">Status</span>
-                      <div class="flex flex-wrap gap-1">
-                        {#each [['any', 'All'], ['favorites', 'Favorites'], ['folders', 'Folders only']] as [val, label]}
-                          <button
-                            onclick={() => (statusFilter = val)}
-                            class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {statusFilter === val
-                              ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                              : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
-                          >{label}</button>
-                        {/each}
-                      </div>
-                    </div>
-                    {#if hasExtraFilters}
-                      <button
-                        onclick={() => { dateFilter = 'any'; sizeFilter = 'any'; statusFilter = 'any'; }}
-                        class="text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] self-end cursor-pointer"
-                      >Reset filters</button>
+              {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
+                <div class="flex items-center gap-2 shrink-0">
+                  <div class="inline-flex items-center bg-[var(--bg-subtle)] rounded-md p-0.5 border border-[var(--border-color)]">
+                    <button
+                      onclick={() => (viewMode = 'list')}
+                      title="List view"
+                      class="h-[22px] w-[26px] flex items-center justify-center rounded-[4px] cursor-pointer {viewMode === 'list'
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)]'}"
+                    >
+                      <List size={13} />
+                    </button>
+                    <button
+                      onclick={() => (viewMode = 'grid')}
+                      title="Grid view"
+                      class="h-[22px] w-[26px] flex items-center justify-center rounded-[4px] cursor-pointer {viewMode === 'grid'
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)]'}"
+                    >
+                      <LayoutGrid size={13} />
+                    </button>
+                  </div>
+                </div>
+              {/if}
+            </div>
+
+            <!-- Row 2: Filters & Sort OR Selection Action Bar (exact same h-[44px], zero jump) -->
+            {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
+              <div class="relative h-[44px] px-2.5 flex items-center justify-between gap-2 {checkedPaths.size > 0 ? 'rc-sel-bar' : ''}">
+                {#if checkedPaths.size > 0}
+                  {@const activeSingle = checkedPaths.size === 1 ? checkedItems[0] : null}
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <button
+                      onclick={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
+                      title="Clear selection"
+                      class="rc-sel-btn-close h-[30px] w-[30px] flex items-center justify-center rounded-[6px] cursor-pointer shrink-0"
+                    >
+                      <X size={15} strokeWidth={1.75} />
+                    </button>
+                    {#if checkedPaths.size > 0}
+                      <span class="rc-sel-badge px-2 py-0.5 rounded-md text-[12.5px] shrink-0">
+                        {checkedPaths.size} selected
+                      </span>
+                    {:else}
+                      <span class="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
+                        {selectedItem.name}
+                      </span>
                     {/if}
                   </div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    {#if section === 'trash'}
+                      <button
+                        onclick={() => restoreTrashItems(checkedItems)}
+                        disabled={busy || checkedItems.length === 0}
+                        class="rc-sel-btn-primary h-[30px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[13px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCcw size={14} strokeWidth={1.5} />
+                        <span class="hidden sm:inline">Restore</span>
+                      </button>
+                      <div class="relative sel-menu-wrap">
+                        <button
+                          onclick={(e) => { e.stopPropagation(); selMenuOpen = !selMenuOpen; }}
+                          title="More actions"
+                          class="rc-sel-btn h-[30px] w-[30px] justify-center inline-flex items-center rounded-[6px] cursor-pointer"
+                        >
+                          <MoreVertical size={15} strokeWidth={1.75} />
+                        </button>
+                        {#if selMenuOpen}
+                          <!-- svelte-ignore a11y_click_events_have_key_events -->
+                          <!-- svelte-ignore a11y_no_static_element_interactions -->
+                          <div
+                            onclick={(e) => e.stopPropagation()}
+                            class="absolute right-0 top-[34px] z-50 min-w-[180px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg"
+                          >
+                            <button
+                              onclick={() => {
+                                selMenuOpen = false;
+                                requestTrashPermanentDelete(checkedItems);
+                              }}
+                              class="rc-sel-btn-danger w-full px-3 py-1.5 text-left text-[13px] font-medium inline-flex items-center gap-2 cursor-pointer"
+                            >
+                              <Trash2 size={14} strokeWidth={1.5} />
+                              <span>Permanent delete</span>
+                            </button>
+                          </div>
+                        {/if}
+                      </div>
+                    {:else}
+                    <button
+                      onclick={() => {
+                        if (checkedPaths.size > 0) downloadSelectedItems();
+                        else if (selectedItem && !selectedItem.isDir) {
+                          const a = document.createElement('a');
+                          a.href = fileUrl(selectedItem);
+                          a.download = selectedItem.name;
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                        } else if (selectedItem) {
+                          downloadZip(auth, [selectedItem.path]);
+                        }
+                      }}
+                      class="rc-sel-btn-primary h-[30px] sm:w-[104px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[13px] font-medium cursor-pointer"
+                    >
+                      <Download size={14} strokeWidth={1.5} />
+                      <span class="hidden sm:inline">Download</span>
+                    </button>
+                    <button
+                      onclick={() => cutItems(checkedPaths.size > 0 ? [...checkedPaths] : [selectedItem.path])}
+                      class="rc-sel-btn h-[30px] sm:w-[92px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[13px] font-medium cursor-pointer"
+                    >
+                      <FolderInput size={14} strokeWidth={1.5} />
+                      <span class="hidden sm:inline">Move</span>
+                    </button>
+                    {#if activeSingle}
+                      <button
+                        onclick={() => openShareModal(activeSingle)}
+                        class="rc-sel-btn h-[30px] sm:w-[92px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[13px] font-medium cursor-pointer"
+                      >
+                        <Share2 size={14} strokeWidth={1.5} />
+                        <span class="hidden sm:inline">Share</span>
+                      </button>
+                    {/if}
+                    <div class="relative sel-menu-wrap">
+                      <button
+                        onclick={(e) => { e.stopPropagation(); selMenuOpen = !selMenuOpen; }}
+                        title="More actions"
+                        class="rc-sel-btn h-[30px] w-[30px] justify-center inline-flex items-center rounded-[6px] cursor-pointer"
+                      >
+                        <MoreVertical size={15} strokeWidth={1.75} />
+                      </button>
+                      {#if selMenuOpen}
+                        <!-- svelte-ignore a11y_click_events_have_key_events -->
+                        <!-- svelte-ignore a11y_no_static_element_interactions -->
+                        <div
+                          onclick={(e) => e.stopPropagation()}
+                          class="absolute right-0 top-[34px] z-50 min-w-[150px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg"
+                        >
+                          <button
+                            onclick={() => {
+                              selMenuOpen = false;
+                              checkedPaths.size > 0 ? handleBulkDelete() : handleDelete(selectedItem);
+                            }}
+                            class="rc-sel-btn-danger w-full px-3 py-1.5 text-left text-[13px] font-medium inline-flex items-center gap-2 cursor-pointer"
+                          >
+                            <Trash2 size={14} strokeWidth={1.5} />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      {/if}
+                    </div>
+                    {/if}
+                  </div>
+                {:else}
+                  <div class="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+                    {#if section !== 'trash' && clipboardPaths.length > 0}
+                      <div class="inline-flex items-center rounded-md bg-[var(--accent)] text-white overflow-hidden">
+                        <button
+                          onclick={pasteItems}
+                          class="h-[26px] inline-flex items-center gap-1 px-2 hover:bg-[var(--accent-hover)] text-[12px] font-medium cursor-pointer"
+                        >
+                          <ClipboardPaste size={13} />
+                          <span>Paste {clipboardPaths.length}</span>
+                        </button>
+                        <button
+                          onclick={() => { clipboardPaths = []; addToast('Clipboard cleared', 'info'); }}
+                          title="Clear clipboard"
+                          class="h-[26px] px-1.5 border-l border-white/20 hover:bg-[var(--accent-hover)] inline-flex items-center cursor-pointer"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    {/if}
+
+                    <!-- Filter menu dropdown -->
+                    <div class="relative flex items-center filter-menu-wrap">
+                      <button
+                        onclick={() => { filterMenuOpen = !filterMenuOpen; sortMenuOpen = false; extraFilterOpen = false; }}
+                        class="rc-ctrl-hover h-[26px] inline-flex items-center gap-1.5 pl-2.5 pr-2 rounded-md border text-[12px] font-medium cursor-pointer {typeFilter !== 'all'
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+                          : 'bg-transparent border-[var(--border-color)] text-[var(--text-primary)]'}"
+                      >
+                        <span>{typeFilter === 'all' ? 'All types' : typeFilter === 'images' ? 'Images' : typeFilter === 'docs' ? 'Documents' : 'Archives'}</span>
+                        <ChevronDown size={12} class={typeFilter !== 'all' ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'} />
+                      </button>
+                      {#if filterMenuOpen}
+                        <div class="absolute left-0 top-[32px] w-40 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]">
+                          {#each [['all', 'All types'], ['images', 'Images'], ['docs', 'Documents'], ['archives', 'Archives']] as [val, label]}
+                            <button
+                              onclick={() => { typeFilter = val; filterMenuOpen = false; }}
+                              class="rc-menu-item flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-active)] text-left cursor-pointer text-[var(--text-primary)]"
+                            >
+                              <span>{label}</span>
+                              {#if typeFilter === val}<Check size={13} class="text-[var(--accent)]" />{/if}
+                            </button>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+
+                    <!-- Extra filters popover -->
+                    <div class="relative hidden sm:flex items-center extra-filter-wrap">
+                      <button
+                        onclick={() => { extraFilterOpen = !extraFilterOpen; filterMenuOpen = false; sortMenuOpen = false; }}
+                        class="rc-ctrl-hover h-[26px] inline-flex items-center gap-1.5 px-2.5 rounded-md border text-[12px] font-medium cursor-pointer {hasExtraFilters
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+                          : 'bg-transparent border-[var(--border-color)] text-[var(--text-primary)]'}"
+                      >
+                        <SlidersHorizontal size={12} />
+                        <span>Filters</span>
+                      </button>
+                      {#if extraFilterOpen}
+                        <div class="absolute left-0 top-[32px] w-64 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-xl shadow-xl p-3 z-40 flex flex-col gap-3 text-[12px]">
+                          <div class="flex flex-col gap-1.5">
+                            <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">{dateFilterLabel}</span>
+                            <div class="flex flex-wrap gap-1">
+                              {#each [['any', 'Any'], ['today', 'Today'], ['7d', '7 days'], ['30d', '30 days']] as [val, label]}
+                                <button
+                                  onclick={() => (dateFilter = val)}
+                                  class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {dateFilter === val
+                                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+                                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
+                                >{label}</button>
+                              {/each}
+                            </div>
+                          </div>
+                          <div class="flex flex-col gap-1.5">
+                            <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">Size</span>
+                            <div class="flex flex-wrap gap-1">
+                              {#each [['any', 'Any'], ['small', '< 1 MB'], ['large', '> 50 MB']] as [val, label]}
+                                <button
+                                  onclick={() => (sizeFilter = val)}
+                                  class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {sizeFilter === val
+                                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+                                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
+                                >{label}</button>
+                              {/each}
+                            </div>
+                          </div>
+                          <div class="flex flex-col gap-1.5">
+                            <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">Status</span>
+                            <div class="flex flex-wrap gap-1">
+                              {#each statusOptions as [val, label]}
+                                <button
+                                  onclick={() => (statusFilter = val)}
+                                  class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {statusFilter === val
+                                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+                                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
+                                >{label}</button>
+                              {/each}
+                            </div>
+                          </div>
+                          {#if hasExtraFilters}
+                            <button
+                              onclick={() => { dateFilter = 'any'; sizeFilter = 'any'; statusFilter = 'any'; }}
+                              class="text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] self-end cursor-pointer"
+                            >Reset filters</button>
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+
+                    <div class="hidden sm:block h-4 w-[1px] bg-[var(--border-color)]"></div>
+
+                    <!-- Sort menu dropdown + direction toggle -->
+                    <div class="flex items-center gap-1">
+                      <div class="relative sort-menu-wrap">
+                        <button
+                          onclick={() => { sortMenuOpen = !sortMenuOpen; filterMenuOpen = false; extraFilterOpen = false; }}
+                          class="rc-ctrl-hover h-[26px] inline-flex items-center gap-1.5 pl-2.5 pr-2 rounded-md bg-transparent border border-[var(--border-color)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <span>{sortLabel}</span>
+                          <ChevronDown size={11} class="text-[var(--text-secondary)]" />
+                        </button>
+                        {#if sortMenuOpen}
+                          <div class="absolute left-0 top-[32px] w-44 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]">
+                            {#each sortOptions as [val, label]}
+                              <button
+                                onclick={() => { sortBy = val; sortMenuOpen = false; }}
+                                class="rc-menu-item flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-active)] text-left cursor-pointer text-[var(--text-primary)]"
+                              >
+                                <span>{label}</span>
+                                {#if sortBy === val}<Check size={13} class="text-[var(--accent)]" />{/if}
+                              </button>
+                            {/each}
+                          </div>
+                        {/if}
+                      </div>
+                      <button
+                        onclick={() => (sortDir = sortDir === 'asc' ? 'desc' : 'asc')}
+                        title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
+                        class="rc-ctrl-hover h-[26px] w-[26px] flex items-center justify-center rounded-md border border-[var(--border-color)] bg-transparent text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        {#if sortDir === 'asc'}<ArrowUp size={13} />{:else}<ArrowDown size={13} />{/if}
+                      </button>
+                    </div>
+                  </div>
+                  {#if section === 'trash' && trashItems.length > 0}
+                    <button
+                      type="button"
+                      onclick={requestEmptyTrash}
+                      disabled={busy}
+                      class="ml-auto shrink-0 h-[26px] inline-flex items-center gap-1.5 px-2.5 rounded-md border border-[var(--danger)]/40 text-[var(--danger)] hover:bg-[var(--danger)]/10 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 size={13} />
+                      <span>Empty trash</span>
+                    </button>
+                  {/if}
+                {/if}
+
+                {#if isBusy}
+                  <div class="absolute bottom-[-1px] left-0 right-0 h-[2px] z-20 overflow-hidden pointer-events-none" role="progressbar" aria-label="Loading">
+                    <div class="rc-shimmer h-full w-1/2"></div>
+                  </div>
                 {/if}
               </div>
-
-              <div class="hidden sm:block h-4 w-[1px] bg-[var(--border-color)]"></div>
-              <div class="inline-flex items-center bg-[var(--bg-subtle)] rounded-md p-0.5 border border-[var(--border-color)]">
-                <button
-                  onclick={() => (viewMode = 'list')}
-                  title="List view"
-                  class="h-[22px] w-[26px] flex items-center justify-center rounded-[4px] cursor-pointer {viewMode === 'list'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)]'}"
-                >
-                  <List size={13} />
-                </button>
-                <button
-                  onclick={() => (viewMode = 'grid')}
-                  title="Grid view"
-                  class="h-[22px] w-[26px] flex items-center justify-center rounded-[4px] cursor-pointer {viewMode === 'grid'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)]'}"
-                >
-                  <LayoutGrid size={13} />
-                </button>
-              </div>
-
-              <button
-                onclick={() => {
-                  inspectorOpen = !inspectorOpen;
-                  if (inspectorOpen && selectedItem) loadInspectorDetails(selectedItem);
-                }}
-                title="Toggle details panel"
-                class="h-[26px] w-[26px] flex items-center justify-center rounded-md border cursor-pointer {inspectorOpen
-                  ? 'border-[var(--border-color)] bg-[var(--bg-active)] text-[var(--text-primary)]'
-                  : 'border-transparent hover:bg-[var(--bg-active)] text-[var(--text-secondary)]'}"
-              >
-                <PanelRight size={14} />
-              </button>
-            </div>
-          {/if}
-
-          <!-- 1px shimmering gradient loading/busy bar -->
-          {#if isBusy}
-            <div class="absolute bottom-[-1px] left-0 right-0 h-[2px] z-20 overflow-hidden pointer-events-none">
-              <div class="rc-shimmer h-full w-1/2"></div>
-            </div>
-          {/if}
+            {/if}
         </div>
 
         <div
           bind:this={scrollContainerEl}
           onscroll={onListScroll}
-          onpointerdown={onMarqueeDown}
           class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 overflow-y-auto px-2 {section !== 'activity' && section !== 'trash' && checkedPaths.size > 0 ? 'pb-20' : ''}"
         >
           {#if section === 'activity'}
@@ -1509,28 +2184,6 @@
                     <small class="text-[11.5px] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0 hidden sm:inline">
                       {formatDate(act.datetime)}
                     </small>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          {:else if section === 'trash'}
-            {#if !loading && trashItems.length === 0}
-              <div class="py-16 px-6 text-[13px] text-[var(--text-tertiary)]">Trash is empty</div>
-            {:else}
-              <div class="w-full">
-                <div class="sticky top-0 z-10 h-[32px] px-4 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)]">
-                  <div class="flex-1 min-w-0">Name</div>
-                  <div class="w-28 text-right">Deleted ↓</div>
-                </div>
-                {#each trashItems as t}
-                  <div class="w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-[13px] hover:bg-[var(--bg-hover)]">
-                    <div class="flex-1 min-w-0 truncate pr-4 font-medium flex items-center gap-2">
-                      <Trash2 size={14} class="text-[var(--text-tertiary)] shrink-0" />
-                      <span class="truncate">{t.name}</span>
-                    </div>
-                    <div class="w-28 text-right text-[12px] text-[var(--text-secondary)] tabular-nums">
-                      {formatDate(t.deletedAt)}
-                    </div>
                   </div>
                 {/each}
               </div>
@@ -1573,7 +2226,13 @@
               {/if}
             {:else if !loading && !creatingFolder && displayedItems.length === 0}
               <div class="h-full min-h-[300px] flex flex-col items-center justify-center gap-3 px-6 text-center select-none">
-                {#if section === 'tags'}
+                {#if section === 'trash'}
+                  <Trash2 size={40} strokeWidth={1.25} class="text-[var(--text-tertiary)] opacity-50" />
+                  <div class="flex flex-col gap-1">
+                    <p class="text-[14px] font-medium text-[var(--text-primary)]">{trashItems.length === 0 ? 'Trash is empty' : 'No entries match the filters'}</p>
+                    <p class="text-[12.5px] text-[var(--text-secondary)]">{trashItems.length === 0 ? 'Deleted files and folders will appear here.' : 'Reset the filters to see all Trash entries.'}</p>
+                  </div>
+                {:else if section === 'tags'}
                   <Tag size={40} strokeWidth={1.25} class="text-[var(--text-tertiary)] opacity-50" />
                   <div class="flex flex-col gap-1">
                     <p class="text-[14px] font-medium text-[var(--text-primary)]">No tagged items yet</p>
@@ -1651,6 +2310,8 @@
                 onDoubleClickFile={openFile}
                 onContextMenu={(e, item) => { selectItem(item); contextMenu = { item, x: e.clientX, y: e.clientY }; }}
                 {isImage}
+                trash={section === 'trash'}
+                scrollContainer={scrollContainerEl}
               />
             {:else}
               <FileGrid
@@ -1670,13 +2331,15 @@
                 onDoubleClickFile={openFile}
                 onContextMenu={(e, item) => { selectItem(item); contextMenu = { item, x: e.clientX, y: e.clientY }; }}
                 {isImage}
+                trash={section === 'trash'}
+                scrollContainer={scrollContainerEl}
               />
             {/if}
           {/if}
         </div>
 
-        <!-- Floating Bulk Action Bar (shown only when items are checked) -->
-        {#if section !== 'activity' && section !== 'trash' && checkedPaths.size > 0}
+        <!-- Floating Bulk Action Bar (hidden for now in favor of Row 2 command bar) -->
+        {#if false && section !== 'activity' && section !== 'trash' && checkedPaths.size > 0}
           <div class="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 h-[44px] max-w-[calc(100%-32px)] px-3.5 rounded-xl bg-[var(--accent)] text-white shadow-[0_10px_28px_rgba(0,0,0,0.22)] border border-white/15 flex items-center gap-2.5 text-[12.5px] select-none">
             <div class="flex items-center gap-1.5 shrink-0">
               <span class="font-semibold whitespace-nowrap">
@@ -1743,19 +2406,37 @@
         {/if}
       </main>
 
-      {#if inspectorOpen && section !== 'shares' && section !== 'activity' && section !== 'trash'}
+      {#if inspectorOpen && section !== 'shares' && section !== 'activity'}
+        {#if section === 'trash'}
+          <TrashInspector
+            {selectedItem}
+            {checkedItems}
+            {trashItems}
+            itemsCount={trashItems.length}
+            {busy}
+            {isImage}
+            onRestore={restoreTrashItems}
+            onPermanentDelete={requestTrashPermanentDelete}
+            onEmptyTrash={requestEmptyTrash}
+            onClearChecks={() => (checkedPaths = new Set())}
+            onClose={() => (inspectorOpen = false)}
+          />
+        {:else}
         <Inspector
           {selectedItem}
           {checkedItems}
           {currentPath}
           {previewCache}
           {tagsMap}
+          allTags={tagFolders.map((t) => t.tag)}
           {targetShares}
           {itemActivity}
           {shareLoading}
           {copiedId}
           {isImage}
           {fileUrl}
+          onDownloadZip={(it) => downloadZip(auth, [it.path])}
+          onMove={(it) => cutItems([it.path])}
           onToggleFav={handleToggleFav}
           onRename={handleRename}
           onAddTag={addTag}
@@ -1767,6 +2448,7 @@
           onClearChecks={() => (checkedPaths = new Set())}
           onClose={() => (inspectorOpen = false)}
         />
+        {/if}
       {/if}
     </div>
   </div>
@@ -1779,12 +2461,23 @@
     {searching}
     {onSearchInput}
     onOpenSearchList={openSearchResultsList}
-    onSelectSearchResult={(res) => {
-      const p = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
-      const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+    onSelectSearchResult={async (res) => {
+      const fromUrl = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
+      const dir = fromUrl
+        ? (fromUrl.includes('/') ? fromUrl.slice(0, fromUrl.lastIndexOf('/')) : '')
+        : (res.subline || '').replace(/^\/+|\/+$/g, '');
+      const targetName = res.title || '';
+      const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
       section = 'files';
       searchOpen = false;
-      loadDirectory(dir);
+      await loadDirectory(dir);
+      const found = items.find((i) => i.path === targetPath || i.name === targetName);
+      if (found) {
+        selectItem(found);
+        await tick();
+        const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
+        el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
     }}
     onSelectRecent={(item) => {
       searchOpen = false;
@@ -1810,9 +2503,20 @@
 
   <Toasts {toasts} onDismiss={dismissToast} />
 
+  <ConfirmDialog
+    open={!!trashConfirm}
+    title={trashConfirm?.title || ''}
+    message={trashConfirm?.message || ''}
+    confirmLabel={trashConfirm?.confirmLabel || 'Confirm'}
+    danger={true}
+    loading={busy}
+    onConfirm={confirmTrashAction}
+    onClose={() => (trashConfirm = null)}
+  />
+
   {#if marquee?.active}
     <div
-      style="left: {Math.min(marquee.startX, marquee.curX)}px; top: {Math.min(marquee.startY, marquee.curY)}px; width: {Math.abs(marquee.curX - marquee.startX)}px; height: {Math.abs(marquee.curY - marquee.startY)}px;"
+      style="left: {marquee.rect.left}px; top: {marquee.rect.top}px; width: {Math.max(0, marquee.rect.right - marquee.rect.left)}px; height: {Math.max(0, marquee.rect.bottom - marquee.rect.top)}px;"
       class="fixed z-40 border border-[var(--accent)] bg-[var(--accent)]/15 rounded-[2px] pointer-events-none"
     ></div>
   {/if}
@@ -1834,6 +2538,9 @@
     onShare={(item) => { selectItem(item); openShareModal(item); }}
     onDetails={(item) => { selectItem(item); openDetailsModal(item); }}
     onDelete={handleDelete}
+    onRestore={restoreTrashItems}
+    onPermanentDelete={requestTrashPermanentDelete}
+    trash={section === 'trash'}
     onClose={() => (contextMenu = { item: null, x: 0, y: 0 })}
   />
 
@@ -1875,6 +2582,7 @@
     open={detailsModalOpen}
     item={detailsModalItem}
     tags={detailsModalItem ? (tagsMap[detailsModalItem.path] || []) : []}
+    allTags={tagFolders.map((t) => t.tag)}
     shares={targetShares}
     activity={itemActivity}
     {copiedId}

@@ -1,6 +1,8 @@
 <script>
+  import { onMount } from 'svelte';
   import { Folder, Star } from 'lucide-svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
+  import VirtualCollection from './VirtualCollection.svelte';
 
   let {
     folderItems = [],
@@ -19,7 +21,19 @@
     onDoubleClickFile,
     onContextMenu,
     isImage,
+    trash = false,
+    scrollContainer = null,
   } = $props();
+
+  let viewportWidth = $state(1280);
+  let columns = $derived(viewportWidth >= 1024 ? 5 : viewportWidth >= 768 ? 4 : viewportWidth >= 640 ? 3 : 2);
+
+  onMount(() => {
+    const update = () => { viewportWidth = window.innerWidth; };
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  });
 
   let renameVal = $state('');
   let renameEl = $state(null);
@@ -45,10 +59,27 @@
     else onCancelRename?.();
   }
 
+  function middleTruncate(name, maxLen = 20) {
+    if (!name || name.length <= maxLen) return name;
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 && name.length - dot <= 7 ? name.slice(dot) : '';
+    const stem = ext ? name.slice(0, dot) : name;
+    const keep = Math.max(6, maxLen - ext.length - 1);
+    const head = Math.ceil(keep * 0.65);
+    const tail = Math.max(2, keep - head);
+    return `${stem.slice(0, head)}…${stem.slice(-tail)}${ext}`;
+  }
+
+  function fileExtBadge(name) {
+    const dot = name.lastIndexOf('.');
+    if (dot <= 0 || dot === name.length - 1) return 'FILE';
+    return name.slice(dot + 1).toUpperCase().slice(0, 5);
+  }
+
   let showChecks = $derived(shiftHeld || checkedPaths.size > 0);
 
   function lazyLoadPreview(node, item) {
-    if (!isImage(item) || previewCache[item.path]) return {};
+    if (trash || !isImage(item) || previewCache[item.path]) return {};
     const observer = new IntersectionObserver((entries) => {
       if (entries[0].isIntersecting) {
         onEnsurePreview?.(item);
@@ -60,38 +91,47 @@
   }
 </script>
 
-<div class="p-4 select-none">
+<div class="p-5 select-none">
   {#if folderItems.length > 0}
-    <div class="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2 mb-4">
-      {#each folderItems as item, idx (item.path)}
+    <div class="mb-5">
+      <VirtualCollection
+        items={folderItems}
+        itemHeight={40}
+        gap={12}
+        {columns}
+        {scrollContainer}
+        selectedPath={selectedItem?.path}
+      >
+        {#snippet children(item, index)}
         {@const isChecked = checkedPaths.has(item.path)}
         {@const isFocused = selectedItem?.path === item.path}
         <div
           role="button"
           tabindex="0"
           data-path={item.path}
+          data-testid={trash ? item.name : undefined}
           onclick={(e) => {
-            if (e.shiftKey) onToggleCheck(item.path, idx, true);
-            else if (e.ctrlKey || e.metaKey) onToggleCheck(item.path, idx, false);
+            if (e.shiftKey) onToggleCheck(item.path, index, true);
+            else if (e.ctrlKey || e.metaKey) onToggleCheck(item.path, index, false);
             else onSelectItem(item);
           }}
           ondblclick={() => onOpenFolder(item)}
           oncontextmenu={(e) => { e.preventDefault(); onContextMenu?.(e, item); }}
           onkeydown={(e) => e.key === 'Enter' && onOpenFolder(item)}
-          class="relative h-10 flex items-center gap-2.5 px-3 rounded-lg border text-[13px] font-medium text-left truncate cursor-pointer {isFocused && renamingPath !== item.path
-            ? 'border-[var(--accent)]/45 ring-2 ring-[var(--accent)]/20 bg-[var(--bg-selected)]/60 shadow-sm'
+          class="relative h-10 flex items-center gap-2.5 px-3 rounded-[10px] text-[13px] font-medium text-left truncate cursor-pointer transition-shadow {isFocused && renamingPath !== item.path
+            ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)] bg-[var(--bg-selected)]/60'
             : isFocused
-              ? 'border-[var(--border-color)] bg-[var(--bg-selected)]/40'
+              ? 'bg-[var(--bg-selected)]/40 shadow-[0_1px_2px_rgba(0,0,0,0.04)]'
               : isChecked
-                ? 'border-transparent bg-[var(--bg-selected)]'
-                : 'border-[var(--border-color)] bg-[var(--bg-subtle)]/60 hover:bg-[var(--bg-hover)]'}"
+                ? 'bg-[var(--bg-selected)]'
+                : 'bg-[var(--bg-subtle)]/75 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_0_0_1px_var(--border-subtle)] hover:bg-[var(--bg-hover)]'}"
         >
           {#if showChecks}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <input
               type="checkbox"
               checked={isChecked}
-              onclick={(e) => { e.stopPropagation(); onToggleCheck(item.path, idx, e.shiftKey); }}
+              onclick={(e) => { e.stopPropagation(); onToggleCheck(item.path, index, e.shiftKey); }}
               onchange={() => {}}
               class="w-3.5 h-3.5 rounded border-[var(--border-color)] accent-[var(--accent)] cursor-pointer shrink-0"
             />
@@ -118,42 +158,51 @@
             <Star size={11} class="text-[var(--text-tertiary)]/35 shrink-0" fill="currentColor" />
           {/if}
         </div>
-      {/each}
+        {/snippet}
+      </VirtualCollection>
     </div>
   {/if}
 
   {#if fileItems.length > 0}
-    <div class="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-      {#each fileItems as item, idx (item.path)}
+    <VirtualCollection
+      items={fileItems}
+      itemHeight={156}
+      gap={16}
+      {columns}
+      {scrollContainer}
+      selectedPath={selectedItem?.path}
+    >
+      {#snippet children(item, index)}
         {@const isChecked = checkedPaths.has(item.path)}
         {@const isFocused = selectedItem?.path === item.path}
         <div
           role="button"
           tabindex="0"
           data-path={item.path}
+          data-testid={trash ? item.name : undefined}
           use:lazyLoadPreview={item}
           onclick={(e) => {
-            if (e.shiftKey) onToggleCheck(item.path, folderItems.length + idx, true);
-            else if (e.ctrlKey || e.metaKey) onToggleCheck(item.path, folderItems.length + idx, false);
+            if (e.shiftKey) onToggleCheck(item.path, folderItems.length + index, true);
+            else if (e.ctrlKey || e.metaKey) onToggleCheck(item.path, folderItems.length + index, false);
             else onSelectItem(item);
           }}
           ondblclick={() => onDoubleClickFile(item)}
           oncontextmenu={(e) => { e.preventDefault(); onContextMenu?.(e, item); }}
           onkeydown={(e) => e.key === 'Enter' && onDoubleClickFile(item)}
-          class="relative rounded-lg border overflow-hidden cursor-pointer {isFocused && renamingPath !== item.path
-            ? 'border-[var(--accent)]/45 ring-2 ring-[var(--accent)]/20 bg-[var(--bg-selected)]/60 shadow-sm'
+          class="relative h-full rounded-[10px] overflow-hidden cursor-pointer transition-shadow {isFocused && renamingPath !== item.path
+            ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)] bg-[var(--bg-selected)]/60 shadow-sm'
             : isFocused
-              ? 'border-[var(--border-color)] bg-[var(--bg-selected)]/40'
+              ? 'bg-[var(--bg-selected)]/40 shadow-[0_1px_2px_rgba(0,0,0,0.04)]'
               : isChecked
-                ? 'border-transparent bg-[var(--bg-selected)]'
-                : 'border-[var(--border-color)] bg-[var(--bg-surface)] hover:border-zinc-400/50'}"
+                ? 'bg-[var(--bg-selected)]'
+                : 'bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_0_0_1px_var(--border-subtle)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.06),0_0_0_1px_var(--border-color)]'}"
         >
           {#if showChecks}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <input
               type="checkbox"
               checked={isChecked}
-              onclick={(e) => { e.stopPropagation(); onToggleCheck(item.path, folderItems.length + idx, e.shiftKey); }}
+              onclick={(e) => { e.stopPropagation(); onToggleCheck(item.path, folderItems.length + index, e.shiftKey); }}
               onchange={() => {}}
               class="absolute top-2 left-2 z-10 w-4 h-4 rounded border-[var(--border-color)] accent-[var(--accent)] cursor-pointer shadow-xs"
             />
@@ -161,8 +210,12 @@
           <div class="h-[116px] flex items-center justify-center bg-[var(--bg-subtle)]/70">
             {#if isImage(item) && previewCache[item.path]}
               <img src={previewCache[item.path]} alt={item.name} class="w-full h-full object-cover" />
-            {:else}
+            {:else if isImage(item)}
               <FileTypeIcon {item} size={32} {isImage} />
+            {:else}
+              <div class="px-3 py-1.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] text-[13px] font-semibold tracking-wider text-[var(--text-secondary)]">
+                {fileExtBadge(item.name)}
+              </div>
             {/if}
           </div>
           <div class="px-2.5 py-2 border-t border-[var(--border-subtle)] text-left flex items-center gap-1.5 min-w-0">
@@ -181,14 +234,14 @@
                 class="flex-1 min-w-0 h-[18px] leading-[18px] py-0 px-0.5 -ml-0.5 text-[12px] font-medium rounded-none border-0 shadow-[inset_0_0_0_1px_var(--accent)] bg-[var(--bg-surface)] text-[var(--text-primary)] select-text"
               />
             {:else}
-              <span class="flex-1 min-w-0 h-[18px] leading-[18px] block text-[12px] font-medium truncate" title={item.name}>{item.name}</span>
+              <span class="flex-1 min-w-0 h-[18px] leading-[18px] block text-[12px] font-medium truncate" title={item.name}>{middleTruncate(item.name)}</span>
             {/if}
             {#if item.favorite}
               <Star size={11} class="text-[var(--text-tertiary)]/35 shrink-0" fill="currentColor" />
             {/if}
           </div>
         </div>
-      {/each}
-    </div>
+      {/snippet}
+    </VirtualCollection>
   {/if}
 </div>

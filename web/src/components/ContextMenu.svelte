@@ -1,5 +1,5 @@
 <script>
-  import { CheckSquare, Square, Star, FolderOpen, Download, Pencil, FolderInput, Share2, Info, Trash2 } from 'lucide-svelte';
+  import { CheckSquare, Square, Star, FolderOpen, Download, Pencil, FolderInput, Share2, Info, Trash2, RotateCcw } from 'lucide-svelte';
 
   let {
     x = 0,
@@ -15,6 +15,9 @@
     onShare,
     onDetails,
     onDelete,
+    onRestore,
+    onPermanentDelete,
+    trash = false,
     onClose,
   } = $props();
 </script>
@@ -45,6 +48,24 @@
         {/if}
       </button>
       <div class="border-t border-[var(--border-subtle)] my-0.5"></div>
+      {#if trash}
+        <button
+          onclick={() => { onRestore?.([item]); onClose(); }}
+          disabled={!item.originalPath}
+          title={!item.originalPath ? 'The server did not provide a safe original path' : 'Restore to the original location'}
+          class="rc-menu-item flex items-center gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-active)] text-left cursor-pointer disabled:opacity-50"
+        >
+          <RotateCcw size={14} class="text-[var(--text-secondary)]" />
+          <span>Restore</span>
+        </button>
+        <button
+          onclick={() => { onPermanentDelete?.([item]); onClose(); }}
+          class="rc-menu-item flex items-center gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-[var(--danger)]/10 text-[var(--danger)] text-left cursor-pointer"
+        >
+          <Trash2 size={14} />
+          <span>Permanent delete</span>
+        </button>
+      {:else}
       <button
         onclick={() => { onToggleFav(item); onClose(); }}
         class="rc-menu-item flex items-center gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-active)] text-left cursor-pointer"
@@ -102,11 +123,12 @@
       <div class="border-t border-[var(--border-subtle)] my-0.5"></div>
       <button
         onclick={() => { onDelete(item); onClose(); }}
-        class="rc-menu-item flex items-center gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-red-500/10 text-[var(--danger)] text-left cursor-pointer"
+        class="rc-menu-item flex items-center gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-[var(--danger)]/10 text-[var(--danger)] text-left cursor-pointer"
       >
         <Trash2 size={14} />
         <span>Delete</span>
       </button>
+      {/if}
     </div>
   </div>
 {/if}

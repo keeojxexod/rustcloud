@@ -2,6 +2,7 @@
   import { Folder, Star, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-svelte';
   import { formatSizeParts, formatDate } from '../lib/api.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
+  import VirtualCollection from './VirtualCollection.svelte';
 
   let {
     items = [],
@@ -28,10 +29,9 @@
     onDoubleClickFile,
     onContextMenu,
     isImage,
+    trash = false,
+    scrollContainer = null,
   } = $props();
-
-  const BATCH_SIZE = 150;
-  let visibleCount = $state(BATCH_SIZE);
   let newFolderName = $state('New folder');
   let newFolderInput = $state(null);
   let folderCommitted = false;
@@ -77,27 +77,11 @@
     onCommitNewFolder?.(newFolderName.trim() || 'New folder');
   }
 
-  $effect(() => {
-    items;
-    visibleCount = BATCH_SIZE;
-  });
-
-  let visibleItems = $derived(items.slice(0, visibleCount));
   let showChecks = $derived(shiftHeld || checkedPaths.size > 0);
   let allChecked = $derived(items.length > 0 && checkedPaths.size === items.length);
 
-  function sentinel(node) {
-    const observer = new IntersectionObserver((entries) => {
-      if (entries[0].isIntersecting && visibleCount < items.length) {
-        visibleCount = Math.min(items.length, visibleCount + BATCH_SIZE);
-      }
-    }, { rootMargin: '200px' });
-    observer.observe(node);
-    return { destroy: () => observer.disconnect() };
-  }
-
   function lazyLoadPreview(node, item) {
-    if (item.isDir || !isImage(item) || previewCache[item.path]) return {};
+    if (trash || item.isDir || !isImage(item) || previewCache[item.path]) return {};
     const observer = new IntersectionObserver((entries) => {
       if (entries[0].isIntersecting) {
         onEnsurePreview?.(item);
@@ -110,9 +94,8 @@
 </script>
 
 <div class="w-full select-none">
-  {#if visibleItems.length >= 0}
   <!-- Column header bar -->
-  <div class="sticky top-0 z-10 h-[32px] px-4 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)] select-none">
+  <div class="sticky top-0 z-10 h-[32px] px-4 bg-[var(--bg-surface)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)] select-none">
     <div class="overflow-hidden shrink-0 flex items-center transition-[width,opacity] duration-150 {showChecks ? 'w-7 opacity-100' : 'w-0 opacity-0'}">
       <input
         type="checkbox"
@@ -132,19 +115,42 @@
         {/if}
       </button>
     </div>
-    <div class="hidden md:flex w-32 items-center justify-end pr-3 whitespace-nowrap shrink-0">
-      <span>Shared</span>
-    </div>
-    <div class="hidden sm:block w-28 text-right whitespace-nowrap shrink-0">
-      <button onclick={() => onToggleSort('date')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
-        <span>Modified</span>
-        {#if sortBy === 'date'}
-          {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
-        {:else}
-          <ArrowUpDown size={10} class="opacity-40" />
-        {/if}
-      </button>
-    </div>
+    {#if trash}
+      <div class="hidden lg:flex w-44 xl:w-56 items-center justify-start pr-3 whitespace-nowrap shrink-0">
+        <button onclick={() => onToggleSort('originalPath')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+          <span>Original path</span>
+          {#if sortBy === 'originalPath'}
+            {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
+          {:else}
+            <ArrowUpDown size={10} class="opacity-40" />
+          {/if}
+        </button>
+      </div>
+      <div class="hidden sm:block w-32 text-right whitespace-nowrap shrink-0">
+        <button onclick={() => onToggleSort('date')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+          <span>Deleted</span>
+          {#if sortBy === 'date'}
+            {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
+          {:else}
+            <ArrowUpDown size={10} class="opacity-40" />
+          {/if}
+        </button>
+      </div>
+    {:else}
+      <div class="hidden md:flex w-32 items-center justify-end pr-3 whitespace-nowrap shrink-0">
+        <span>Shared</span>
+      </div>
+      <div class="hidden sm:block w-28 text-right whitespace-nowrap shrink-0">
+        <button onclick={() => onToggleSort('date')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+          <span>Modified</span>
+          {#if sortBy === 'date'}
+            {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
+          {:else}
+            <ArrowUpDown size={10} class="opacity-40" />
+          {/if}
+        </button>
+      </div>
+    {/if}
     <div class="w-24 sm:w-28 text-right pr-[28px] whitespace-nowrap shrink-0">
       <button onclick={() => onToggleSort('size')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
         <span>Size</span>
@@ -181,7 +187,14 @@
   {/if}
 
   <!-- Flat rows (no border-color transition -> instant theme switch!) -->
-  {#each visibleItems as item, idx (item.path)}
+  <VirtualCollection
+    items={items}
+    itemHeight={38}
+    scrollContainer={scrollContainer}
+    selectedPath={selectedItem?.path}
+    headerOffset={32}
+  >
+    {#snippet children(item, index)}
     {@const isChecked = checkedPaths.has(item.path)}
     {@const isFocused = selectedItem?.path === item.path}
     {@const sz = formatSizeParts(item.size, item.isDir)}
@@ -189,11 +202,13 @@
       role="button"
       tabindex="0"
       data-path={item.path}
+      data-size={item.size}
+      data-testid={trash ? item.name : undefined}
       onclick={(e) => {
         if (e.shiftKey) {
-          onToggleCheck(item.path, idx, true);
+          onToggleCheck(item.path, index, true);
         } else if (e.ctrlKey || e.metaKey) {
-          onToggleCheck(item.path, idx, false);
+          onToggleCheck(item.path, index, false);
         } else {
           onSelectItem(item);
         }
@@ -201,7 +216,7 @@
       ondblclick={() => (item.isDir ? onOpenFolder(item) : onDoubleClickFile(item))}
       oncontextmenu={(e) => { e.preventDefault(); onContextMenu?.(e, item); }}
       onkeydown={(e) => e.key === 'Enter' && (item.isDir ? onOpenFolder(item) : onDoubleClickFile(item))}
-      class="w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] cursor-pointer {isFocused && renamingPath !== item.path
+      class="w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] transition-all duration-150 ease-out cursor-pointer {isFocused && renamingPath !== item.path
         ? 'bg-[var(--bg-selected)]/70 shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--accent)_55%,transparent)]'
         : isFocused
           ? 'bg-[var(--bg-selected)]/40'
@@ -218,7 +233,7 @@
         <input
           type="checkbox"
           checked={isChecked}
-          onclick={(e) => onToggleCheck(item.path, idx, e.shiftKey)}
+          onclick={(e) => onToggleCheck(item.path, index, e.shiftKey)}
           onchange={() => {}}
           class="w-3.5 h-3.5 rounded border-[var(--border-color)] accent-[var(--accent)] cursor-pointer"
           aria-label="Select {item.name}"
@@ -259,37 +274,40 @@
           <Star size={11} class="text-[var(--text-tertiary)]/35 shrink-0" fill="currentColor" />
         {/if}
       </div>
-      <div class="hidden md:flex w-32 items-center justify-end gap-1 pr-3 shrink-0">
-        {#if item.hasShareLink}
-          <span class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0">Link</span>
-        {/if}
-        {#if item.sharedWith?.length}
-          {#each item.sharedWith.slice(0, 3) as u}
-            <span title="Shared with {u}" class="w-4.5 h-4.5 rounded-full bg-[var(--bg-active)] text-[var(--text-primary)] text-[9.5px] font-semibold inline-flex items-center justify-center">
-              {u.slice(0, 2).toUpperCase()}
+      {#if trash}
+        <div class="hidden lg:flex w-44 xl:w-56 items-center justify-start pr-3 shrink-0">
+          <span class="truncate text-[11.5px] text-[var(--text-secondary)]" title={item.originalPath ? `/${item.originalPath}` : ''}>{item.originalPath ? `/${item.originalPath}` : '—'}</span>
+        </div>
+        <div class="hidden sm:block w-32 text-right text-[12px] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">
+          {formatDate(item.deletedAt)}
+        </div>
+      {:else}
+        <div class="hidden md:flex w-32 items-center justify-end gap-1 pr-3 shrink-0">
+          {#if item.hasShareLink}
+            <span class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0">Link</span>
+          {/if}
+          {#if item.sharedWith?.length}
+            {#each item.sharedWith.slice(0, 3) as u}
+              <span title="Shared with {u}" class="w-4.5 h-4.5 rounded-full bg-[var(--bg-active)] text-[var(--text-primary)] text-[9.5px] font-semibold inline-flex items-center justify-center">
+                {u.slice(0, 2).toUpperCase()}
+              </span>
+            {/each}
+          {/if}
+          {#if item.sharedBy}
+            <span title="Shared by {item.sharedBy}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0 truncate max-w-[110px]">
+              {item.sharedBy}
             </span>
-          {/each}
-        {/if}
-        {#if item.sharedBy}
-          <span title="Shared by {item.sharedBy}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0 truncate max-w-[110px]">
-            {item.sharedBy}
-          </span>
-        {/if}
-      </div>
-      <div class="hidden sm:block w-28 text-right text-[12px] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">
-        {formatDate(item.lastModified)}
-      </div>
+          {/if}
+        </div>
+        <div class="hidden sm:block w-28 text-right text-[12px] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">
+          {formatDate(item.lastModified)}
+        </div>
+      {/if}
       <div class="w-24 sm:w-28 grid grid-cols-[1fr_24px] items-baseline gap-1 text-[12px] tabular-nums whitespace-nowrap shrink-0">
         <span class="text-right text-[var(--text-primary)]/90">{sz.num}</span>
         <span class="text-left text-[11px] text-[var(--text-secondary)]">{sz.unit}</span>
       </div>
     </div>
-  {/each}
-
-  {#if visibleCount < items.length}
-    <div use:sentinel class="py-3 text-center text-[11.5px] text-[var(--text-tertiary)]">
-      Loading more ({visibleCount} / {items.length})...
-    </div>
-  {/if}
-  {/if}
+    {/snippet}
+  </VirtualCollection>
 </div>
