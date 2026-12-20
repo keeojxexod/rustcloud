@@ -635,14 +635,13 @@ pub(crate) fn fileid_move(state: &AppState, from: &Path, to: &Path) {
     );
 }
 
-/// On MOVE/rename of a folder its rows in the dirs cache (subtree) are moved too.
+/// On MOVE/rename of a file or folder, move its rows in both `dirs` and `files` caches.
 pub(crate) fn dirs_move(state: &AppState, from: &Path, to: &Path) {
     let fs_ = path_str(from);
     let ts_ = path_str(to);
-    let pattern = format!(
-        "{}\\\\%",
-        fs_.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
-    );
+    let escaped = fs_.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let pattern_bs = format!("{escaped}\\\\%");
+    let pattern_fs = format!("{escaped}/%");
     let conn = state.db.lock().unwrap();
     let _ = conn.execute(
         "UPDATE OR REPLACE dirs SET path = ?2 WHERE path = ?1",
@@ -650,8 +649,17 @@ pub(crate) fn dirs_move(state: &AppState, from: &Path, to: &Path) {
     );
     let _ = conn.execute(
         "UPDATE OR REPLACE dirs SET path = ?2 || substr(path, length(?1) + 1)
-         WHERE path LIKE ?3 ESCAPE '\\'",
-        rusqlite::params![fs_, ts_, pattern],
+         WHERE path LIKE ?3 ESCAPE '\\' OR path LIKE ?4 ESCAPE '\\'",
+        rusqlite::params![fs_, ts_, pattern_bs, pattern_fs],
+    );
+    let _ = conn.execute(
+        "UPDATE OR REPLACE files SET path = ?2 WHERE path = ?1",
+        rusqlite::params![fs_, ts_],
+    );
+    let _ = conn.execute(
+        "UPDATE OR REPLACE files SET path = ?2 || substr(path, length(?1) + 1)
+         WHERE path LIKE ?3 ESCAPE '\\' OR path LIKE ?4 ESCAPE '\\'",
+        rusqlite::params![fs_, ts_, pattern_bs, pattern_fs],
     );
 }
 
@@ -678,6 +686,8 @@ mod tests {
         user_roots.insert("test".to_string(), root);
         let state = AppState {
             data_dir: dir.clone(),
+            public_base_url: None,
+            port: 8080,
             uploads_root: dir.join("uploads"),
             users: HashMap::new(),
             user_roots,

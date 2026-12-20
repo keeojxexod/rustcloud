@@ -395,7 +395,7 @@ pub(crate) async fn dav_handler(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Response {
     let auth_user = match check_basic_auth(&headers, &state) {
         Some(u) => u,
@@ -419,7 +419,10 @@ pub(crate) async fn dav_handler(
     let (path_user, target) = match dav_user_and_path(&state, &uri) {
         Ok(Some(ut)) => ut,
         Ok(None) => return StatusCode::BAD_REQUEST.into_response(),
-        Err(()) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(()) => {
+            eprintln!("security: rejected unsafe DAV path {}", path_of(&uri));
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     };
     // User isolation: the path /files/<user>/... is only allowed for the user
     // themselves — either their own files, or an incoming share mounted at
@@ -429,6 +432,7 @@ pub(crate) async fn dav_handler(
         let p = path_of(&uri);
         if path_user != user {
             // Someone else's root without a share — 404, like real Nextcloud.
+            eprintln!("security: denied cross-user DAV path user={} path={}", user, p);
             return StatusCode::NOT_FOUND.into_response();
         }
         let is_root = p.trim_end_matches('/')
@@ -465,6 +469,24 @@ pub(crate) async fn dav_handler(
 
     let m = method.as_str();
 
+    // Central ownership/share checks apply to every DAV method. Reads of
+    // existing own files must also be present in the SQLite index.
+    if shared.is_none() && !crate::security::authorize_user_path(&state, &auth_user, &target) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some((share, _)) = shared.as_ref() {
+        let base = shared_base.as_ref().unwrap();
+        if !target.starts_with(base) {
+            eprintln!("security: denied path outside share user={} share={}", auth_user, share.id);
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    if matches!(m, "GET" | "HEAD" | "PROPFIND" | "SEARCH" | "REPORT") && target.exists() {
+        if shared.is_none() && !crate::security::authorize_read_path(&state, &auth_user, &target) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+
     // Share permissions: writing (update/create) requires the update or
     // create bit (2|4) of the effective permissions for this exact path; a
     // read-only share answers 403 on modifying methods.
@@ -489,6 +511,22 @@ pub(crate) async fn dav_handler(
     if share_write_denied && matches!(m, "PUT" | "DELETE" | "MKCOL" | "PROPPATCH" | "MOVE") {
         return StatusCode::FORBIDDEN.into_response();
     }
+
+    // Keep large PUT bodies as streams. Only methods that actually parse an
+    // XML/body payload are collected; GET and other bodyless methods drop it.
+    let mut request_body = Some(body);
+    let body = if m == "PUT" {
+        Bytes::new()
+    } else if matches!(m, "SEARCH" | "REPORT" | "LOCK" | "PROPPATCH") {
+        let collect_limit: usize = 4 * 1024 * 1024 * 1024;
+        match axum::body::to_bytes(request_body.take().unwrap(), collect_limit).await {
+            Ok(bytes) => bytes,
+            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        }
+    } else {
+        drop(request_body.take());
+        Bytes::new()
+    };
 
     if m == "OPTIONS" {
         let mut resp = StatusCode::OK.into_response();
@@ -643,38 +681,41 @@ pub(crate) async fn dav_handler(
             h.insert("Last-Modified", http_date(&target).parse().unwrap());
             return resp;
         }
-        let read_result = (|| -> std::io::Result<(u64, u64, Vec<u8>)> {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut f = fs::File::open(&target)?;
-            if total == 0 {
-                return Ok((0, 0, Vec::new()));
-            }
+        let (start, end, len) = if total == 0 {
+            (0, 0, 0)
+        } else {
             let (start, end) = range.unwrap_or((0, total - 1));
-            f.seek(SeekFrom::Start(start))?;
-            let len = end - start + 1;
-            let mut buf = vec![0u8; len as usize];
-            f.read_exact(&mut buf)?;
-            Ok((start, end, buf))
-        })();
-        match read_result {
-            Ok((start, end, data)) => {
-                let status = if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
-                let mut resp = (status, data).into_response();
-                let h = resp.headers_mut();
-                h.insert("Content-Type", guess_mime(&name).parse().unwrap());
-                h.insert("ETag", etag.parse().unwrap());
-                h.insert("OC-ETag", etag.parse().unwrap());
-                h.insert("Accept-Ranges", HeaderValue::from_static("bytes"));
-                if range.is_some() {
-                    h.insert(
-                        "Content-Range",
-                        format!("bytes {start}-{end}/{total}").parse().unwrap(),
-                    );
-                }
-                resp
+            (start, end, end - start + 1)
+        };
+        let mut file = match tokio::fs::File::open(&target).await {
+            Ok(file) => file,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        if start > 0 {
+            use tokio::io::AsyncSeekExt;
+            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
+        let status = if range.is_some() {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        };
+        let mut resp = (status, crate::streaming::file_body(file, len)).into_response();
+        let h = resp.headers_mut();
+        h.insert("Content-Type", guess_mime(&name).parse().unwrap());
+        h.insert("ETag", etag.parse().unwrap());
+        h.insert("OC-ETag", etag.parse().unwrap());
+        h.insert("Accept-Ranges", HeaderValue::from_static("bytes"));
+        h.insert("Content-Length", len.to_string().parse().unwrap());
+        if range.is_some() {
+            h.insert(
+                "Content-Range",
+                format!("bytes {start}-{end}/{total}").parse().unwrap(),
+            );
+        }
+        resp
     } else if m == "PUT" {
         if !lock_check_allowed(&state, &auth_user, &target, &headers) {
         return StatusCode::LOCKED.into_response();
@@ -703,7 +744,7 @@ pub(crate) async fn dav_handler(
                 _ => return StatusCode::PRECONDITION_FAILED.into_response(),
             }
         }
-        match fs::write(&target, &body) {
+        match crate::streaming::store_body(request_body.take().unwrap(), &target).await {
             Ok(_) => {
                 // Update the index synchronously: right after PUT the client
                 // requests a preview by fileId, and it must not 404 due to watcher lag.

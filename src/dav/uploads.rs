@@ -2,7 +2,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -56,7 +55,7 @@ pub(crate) async fn uploads_handler(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Response {
     let Some(_user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
@@ -66,6 +65,8 @@ pub(crate) async fn uploads_handler(
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
     let m = method.as_str();
+    // Chunk PUT bodies remain streams; other methods do not need to consume them.
+    let mut request_body = Some(body);
 
     if m == "OPTIONS" {
         let mut resp = StatusCode::OK.into_response();
@@ -130,7 +131,12 @@ pub(crate) async fn uploads_handler(
         if !target.parent().map(|p| p.is_dir()).unwrap_or(false) {
             return StatusCode::CONFLICT.into_response();
         }
-        return match fs::write(&target, &body) {
+        return match crate::streaming::store_body(
+            request_body.take().expect("chunk PUT body"),
+            &target,
+        )
+        .await
+        {
             Ok(_) => StatusCode::CREATED.into_response(),
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
@@ -190,31 +196,13 @@ pub(crate) async fn uploads_handler(
         if let Some(parent) = dest.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let mut out = match fs::File::create(&dest) {
-            Ok(f) => f,
-            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        };
-        use std::io::Write;
-        let mut ok = true;
-        for c in &chunks {
-            match fs::read(c) {
-                Ok(data) => {
-                    if out.write_all(&data).is_err() {
-                        ok = false;
-                        break;
-                    }
-                }
-                Err(_) => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        drop(out);
-        if !ok {
-            let _ = fs::remove_file(&dest);
+        if crate::streaming::assemble_files(&chunks, &dest).await.is_err() {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
+        // The final file must be visible to the security index immediately;
+        // the filesystem watcher may lag behind the MOVE response.
+        crate::index::update_file(&state, &dest);
+        crate::web::warm_preview(&state, &dest);
         // X-OC-MTime during assembly: the client sends it in MOVE (modtime of the final file).
         if let Some(v) = headers.get("X-OC-MTime").and_then(|v| v.to_str().ok()) {
             if let Ok(secs) = v.parse::<u64>() {

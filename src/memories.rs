@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use crate::state::AppState;
-use crate::util::{guess_mime, url_decode};
+use crate::util::{guess_mime, parse_range, url_decode};
 
 const IMAGE_EXT: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "tiff"];
 const VIDEO_EXT: &[&str] = &["mp4", "mov", "m4v", "webm", "mkv", "avi"];
@@ -22,7 +22,7 @@ fn ext_of(p: &Path) -> String {
 }
 
 /// Reverse lookup fileid -> path (as in web::preview).
-fn find_path_by_fileid(state: &AppState, file_id: u64) -> Option<PathBuf> {
+fn find_path_by_fileid(state: &AppState, user: &str, file_id: u64) -> Option<PathBuf> {
     let paths: Vec<String> = {
         let conn = state.db.lock().unwrap();
         let mut stmt = match conn.prepare("SELECT path FROM files") {
@@ -38,6 +38,7 @@ fn find_path_by_fileid(state: &AppState, file_id: u64) -> Option<PathBuf> {
         .into_iter()
         .find(|p| crate::util::file_id_of(state, Path::new(p)) == file_id)
         .map(PathBuf::from)
+        .filter(|path| crate::web::preview_allowed(state, user, path))
 }
 
 /// List of the user's media files from the index: (path, size, mtime).
@@ -143,9 +144,9 @@ fn auth_user(state: &AppState, headers: &HeaderMap) -> Option<String> {
 
 /// GET /apps/memories/api/config — client settings (stub, like OtherController).
 pub(crate) async fn config(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if auth_user(&state, &headers).is_none() {
+    let Some(user) = auth_user(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     let base = crate::util::base_url(&headers);
     let body = serde_json::json!({
         "version": "7.4.1",
@@ -172,9 +173,9 @@ pub(crate) async fn set_config(
     headers: HeaderMap,
     AxumPath(_key): AxumPath<String>,
 ) -> Response {
-    if auth_user(&state, &headers).is_none() {
+    let Some(user) = auth_user(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     StatusCode::OK.into_response()
 }
 
@@ -231,9 +232,9 @@ pub(crate) async fn preview(
     AxumPath(id): AxumPath<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    if auth_user(&state, &headers).is_none() {
+    let Some(user) = auth_user(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     let Ok(fid) = id.parse::<u64>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -244,7 +245,7 @@ pub(crate) async fn preview(
         .and_then(|v| v.parse().ok())
         .unwrap_or(256);
     let bucket = if req_x <= 64 { 64 } else if req_x <= 256 { 256 } else { 1024 };
-    let Some(path) = find_path_by_fileid(&state, fid) else {
+    let Some(path) = find_path_by_fileid(&state, &user, fid) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mtime = fs::metadata(&path)
@@ -268,10 +269,32 @@ pub(crate) async fn preview(
             let _ = fs::write(&cache_path, &bytes);
             image_resp(bytes)
         }
-        Ok(None) => match fs::read(find_path_by_fileid(&state, fid).unwrap_or_default()) {
-            Ok(bytes) => image_resp(bytes),
-            Err(_) => StatusCode::NOT_FOUND.into_response(),
-        },
+        Ok(None) => {
+            let path = find_path_by_fileid(&state, &user, fid).unwrap_or_default();
+            let file = match tokio::fs::File::open(&path).await {
+                Ok(file) => file,
+                Err(_) => return StatusCode::NOT_FOUND.into_response(),
+            };
+            let length = fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut response = Response::new(crate::streaming::file_body(file, length));
+            response.headers_mut().insert(
+                "content-type",
+                guess_mime(&name).parse().unwrap(),
+            );
+            response.headers_mut().insert(
+                "cache-control",
+                "private, max-age=86400".parse().unwrap(),
+            );
+            response.headers_mut().insert(
+                "content-length",
+                length.to_string().parse().unwrap(),
+            );
+            response
+        }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -290,13 +313,13 @@ pub(crate) async fn stream(
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if auth_user(&state, &headers).is_none() {
+    let Some(user) = auth_user(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     let Ok(fid) = id.parse::<u64>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(path) = find_path_by_fileid(&state, fid) else {
+    let Some(path) = find_path_by_fileid(&state, &user, fid) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let md = match fs::metadata(&path) {
@@ -306,48 +329,53 @@ pub(crate) async fn stream(
     let total = md.len();
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mime = guess_mime(&name);
-    let (start, end) = match headers
+    let range_header = headers
         .get("range")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|r| r.strip_prefix("bytes="))
-    {
-        Some(spec) => {
-            let mut it = spec.split('-');
-            let s: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-            let e: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(total.saturating_sub(1));
-            let e = e.min(total.saturating_sub(1));
-            if s >= total {
-                return (StatusCode::RANGE_NOT_SATISFIABLE, [("content-range", format!("bytes */{total}"))])
-                    .into_response();
-            }
-            (s, e)
-        }
-        None => (0u64, total.saturating_sub(1)),
+        .and_then(|value| value.to_str().ok());
+    let range = range_header.and_then(|value| parse_range(value, total));
+    if range_header.is_some() && range.is_none() {
+        return (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [("content-range", format!("bytes */{total}"))],
+        )
+            .into_response();
+    }
+    let (start, end, length) = if total == 0 {
+        (0, 0, 0)
+    } else {
+        let (start, end) = range.unwrap_or((0, total - 1));
+        (start, end, end - start + 1)
     };
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = match fs::File::open(&path) {
-        Ok(f) => f,
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
-    let _ = file.seek(SeekFrom::Start(start));
-    let len = (end - start + 1) as usize;
-    let mut buf = vec![0u8; len];
-    let mut read = 0usize;
-    while read < len {
-        match file.read(&mut buf[read..]) {
-            Ok(0) => break,
-            Ok(n) => read += n,
-            Err(_) => break,
+    if start > 0 {
+        use tokio::io::AsyncSeekExt;
+        if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
-    buf.truncate(read);
-    let mut resp = (StatusCode::PARTIAL_CONTENT, buf).into_response();
-    if start != 0 || end != total.saturating_sub(1) || headers.get("range").is_some() {
+    let status = if range.is_some() {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let mut resp = (
+        status,
+        crate::streaming::file_body(file, length),
+    )
+        .into_response();
+    resp.headers_mut().insert(
+        "content-length",
+        length.to_string().parse().unwrap(),
+    );
+    resp.headers_mut().insert("accept-ranges", "bytes".parse().unwrap());
+    if range.is_some() {
         resp.headers_mut().insert(
             "content-range",
             format!("bytes {start}-{end}/{total}").parse().unwrap(),
         );
-        resp.headers_mut().insert("accept-ranges", "bytes".parse().unwrap());
     }
     resp.headers_mut().insert("content-type", mime.parse().unwrap());
     resp
@@ -361,7 +389,7 @@ pub(crate) async fn info(State(state): State<AppState>, headers: HeaderMap, Axum
     let Ok(fid) = id.parse::<u64>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(path) = find_path_by_fileid(&state, fid) else {
+    let Some(path) = find_path_by_fileid(&state, &user, fid) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let md = match fs::metadata(&path) {
@@ -374,7 +402,12 @@ pub(crate) async fn info(State(state): State<AppState>, headers: HeaderMap, Axum
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let rel = path.strip_prefix(state.user_root(&user)).unwrap_or(&path);
+    let filename = path
+        .strip_prefix(state.user_root(&user))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| {
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        });
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let body = serde_json::json!({
         "fileid": fid,
@@ -385,7 +418,7 @@ pub(crate) async fn info(State(state): State<AppState>, headers: HeaderMap, Axum
         "basename": name,
         "mtime": mtime,
         "epoch": mtime,
-        "filename": rel.to_string_lossy(),
+        "filename": filename,
         "owneruid": user,
         "ownername": user,
         "intimeline": 1
@@ -395,9 +428,9 @@ pub(crate) async fn info(State(state): State<AppState>, headers: HeaderMap, Axum
 
 /// GET /api/clusters/albums — no albums, empty list.
 pub(crate) async fn clusters(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if auth_user(&state, &headers).is_none() {
+    let Some(user) = auth_user(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     axum::Json(serde_json::json!([])).into_response()
 }
 
@@ -416,7 +449,10 @@ pub(crate) async fn folders_sub(State(state): State<AppState>, headers: HeaderMa
     let dir = if fid == 0 {
         state.user_root(&user)
     } else {
-        find_path_by_fileid(&state, fid).unwrap_or_else(|| state.user_root(&user))
+        let Some(dir) = find_path_by_fileid(&state, &user, fid) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        dir
     };
     let mut out = Vec::new();
     if let Ok(rd) = fs::read_dir(&dir) {
@@ -451,7 +487,7 @@ pub(crate) async fn root_router(
     AxumPath(rest): AxumPath<String>,
     method: axum::http::Method,
     query: RawQuery,
-    body: axum::body::Bytes,
+    _body: axum::body::Body,
 ) -> Response {
     let rest = rest.trim_matches('/').to_string();
     let get = method == axum::http::Method::GET;

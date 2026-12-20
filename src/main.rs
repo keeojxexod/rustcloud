@@ -26,6 +26,8 @@ mod notes;
 mod ocs;
 mod push;
 mod setup;
+mod security;
+mod streaming;
 mod state;
 mod trash;
 mod users;
@@ -134,19 +136,25 @@ async fn main() {
     // App data directory: %APPDATA%\rustcloud (Windows) or
     // $XDG_CONFIG_HOME/rustcloud → ~/.config/rustcloud (Linux). It holds
     // config.json, index.db, previews/, uploads/, .etag-salt and rustcloud.log.
-    let data_dir = dirs::config_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("rustcloud");
-    let _ = fs::create_dir_all(&data_dir);
-    migrate_legacy_files(&data_dir);
-
-    // CLI: rustcloud [--port N] [--host IP] | --adduser | stop
-    // With no arguments, config.json is read from the data directory.
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
     };
+    let cli_data_dir = arg("--data-dir");
+    let data_dir = cli_data_dir.as_deref().map(PathBuf::from).unwrap_or_else(|| {
+        dirs::config_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("rustcloud")
+    });
+    let _ = fs::create_dir_all(&data_dir);
+    // An explicit data directory must start empty; never copy the live DB into it.
+    if cli_data_dir.is_none() {
+        migrate_legacy_files(&data_dir);
+    }
+
+    // CLI: rustcloud [--data-dir PATH] [--port N] [--host IP] | --adduser | stop
+    // With no arguments, config.json is read from the data directory.
     let cli_host = arg("--host");
     let cli_port = arg("--port");
     let add_user = args.iter().any(|a| a == "--adduser");
@@ -209,22 +217,35 @@ async fn main() {
         return;
     }
 
-    let (host, port, users, user_roots, uploads_root) = {
+    let (cfg_host, cfg_port, users, user_roots, uploads_root, public_config) = {
         // config.json lives in the app data directory.
         let config_path = data_dir.join("config.json");
-        let (cfg_host, cfg_port, cfg_users, cfg_root) = if config_path.exists() {
+        let (cfg_host, cfg_port, cfg_users, cfg_root, public_config) = if config_path.exists() {
             let raw = fs::read_to_string(&config_path).expect("не удалось прочитать config.json");
             let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
+            let public_config = if config.public_host.is_some()
+                || config.public_port.is_some()
+                || config.public_scheme.is_some()
+            {
+                Some((
+                    config.public_scheme.clone().unwrap_or_else(|| "http".into()),
+                    config.public_host.clone().unwrap_or_else(|| "127.0.0.1".into()),
+                    config.public_port.unwrap_or(config.port),
+                ))
+            } else {
+                None
+            };
             // storage_root from old configs — base for migrating old users' folders.
             let root = data_dir.join(&config.storage_root);
             let root = root.canonicalize().unwrap_or(root);
-            (config.host, config.port, config.users, root)
+            (config.host, config.port, config.users, root, public_config)
         } else {
             (
                 "0.0.0.0".to_string(),
                 8080,
                 HashMap::new(),
                 data_dir.join("data"),
+                None,
             )
         };
 
@@ -285,16 +306,24 @@ async fn main() {
 
         let uploads_root = data_dir.join("uploads");
         (
-            cli_host.unwrap_or(cfg_host),
-            cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(cfg_port),
+            cfg_host,
+            cfg_port,
             users,
             user_roots,
             uploads_root,
+            public_config,
         )
     };
+    let host = cli_host.unwrap_or(cfg_host);
+    let port = cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(cfg_port);
+    let public_base_url = public_config.map(|(scheme, public_host, public_port)| {
+        format!("{}://{}:{}", scheme, public_host, public_port)
+    });
 
     let state = AppState {
         data_dir: data_dir.clone(),
+        public_base_url,
+        port,
         user_roots,
         uploads_root,
         users,
@@ -437,6 +466,9 @@ async fn main() {
         .route("/public.php/webdav/{*rest}", any(shares::public_webdav))
         .route("/", get(index))
         .route("/index.php", get(index))
+        .route("/index.php/f/{fileid}", get(index))
+        .route("/index.php/apps/files", get(index))
+        .route("/index.php/apps/files/{*rest}", get(index))
         .route("/assets/{file}", get(web_asset))
         // Important: the route must match both "/demo" and "/demo/" — no trailing-slash redirect.
         .route("/remote.php/dav/files/", any(dav_handler))

@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use axum::Json;
@@ -20,20 +21,10 @@ use crate::state::AppState;
 // ------------------------------------------------------------------ helpers
 
 fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
-    let mut out = root.to_path_buf();
-    let trimmed = rel.trim_matches('/');
-    if trimmed.is_empty() {
-        return None;
-    }
-    for comp in Path::new(trimmed).components() {
-        match comp {
-            Component::Normal(s) => out.push(s),
-            _ => return None,
-        }
-    }
-    if out.starts_with(root) { Some(out) } else { None }
+    crate::security::safe_join(root, rel)
 }
 
+#[cfg(test)]
 fn crc32(data: &[u8]) -> u32 {
     let mut table = [0u32; 256];
     for (i, e) in table.iter_mut().enumerate() {
@@ -50,6 +41,7 @@ fn crc32(data: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
+#[cfg(test)]
 fn append_zip_file(
     zname: &str,
     data: &[u8],
@@ -96,6 +88,7 @@ fn append_zip_file(
     *count = count.wrapping_add(1);
 }
 
+#[cfg(test)]
 fn walk_zip(
     dir: &Path,
     prefix: &str,
@@ -110,7 +103,13 @@ fn walk_zip(
         }
         let p = e.path();
         let zname = format!("{prefix}{name}");
-        let md = e.metadata()?;
+        let md = fs::symlink_metadata(&p)?;
+        if md.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "symlink entries are not allowed in archives",
+            ));
+        }
         if md.is_dir() {
             walk_zip(&p, &format!("{zname}/"), out, central, count)?;
         } else if md.is_file() {
@@ -121,14 +120,26 @@ fn walk_zip(
     Ok(())
 }
 
-pub(crate) fn zip_paths(root: &Path, rel_paths: &[String]) -> std::io::Result<Vec<u8>> {
+#[cfg(test)]
+pub(crate) fn zip_paths(root: &Path, rel_paths: &[String]) -> io::Result<Vec<u8>> {
+    if rel_paths.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no paths supplied"));
+    }
     let mut out = Vec::new();
     let mut central = Vec::new();
     let mut count = 0u16;
 
     for rel in rel_paths {
-        let Some(full) = safe_join(root, rel) else { continue };
-        let Ok(md) = fs::metadata(&full) else { continue };
+        let full = safe_join(root, rel).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "unsafe path")
+        })?;
+        let md = fs::metadata(&full).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                io::Error::new(io::ErrorKind::NotFound, "path does not exist")
+            } else {
+                error
+            }
+        })?;
         let base_name = full
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -138,6 +149,8 @@ pub(crate) fn zip_paths(root: &Path, rel_paths: &[String]) -> std::io::Result<Ve
         } else if md.is_file() {
             let data = fs::read(&full)?;
             append_zip_file(&base_name, &data, &mut out, &mut central, &mut count);
+        } else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported file type"));
         }
     }
 
@@ -172,16 +185,43 @@ pub(crate) async fn download_zip(
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let root = state.user_root(&user);
-    match zip_paths(&root, &req.paths) {
-        Ok(bytes) => {
-            let mut resp = Response::new(axum::body::Body::from(bytes));
+    let mut items = Vec::new();
+    for rel in &req.paths {
+        let Some(full) = safe_join(&root, rel) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        if !full.exists() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if !crate::security::authorize_read_path(&state, &user, &full) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let name = full
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "item".into());
+        items.push((full, name));
+    }
+    match crate::streaming::zip_body(items, "download").await {
+        Ok((body, length)) => {
+            let mut resp = Response::new(body);
             resp.headers_mut()
                 .insert("Content-Type", "application/zip".parse().unwrap());
+            resp.headers_mut().insert(
+                "Content-Length",
+                length.to_string().parse().unwrap(),
+            );
             resp.headers_mut().insert(
                 "Content-Disposition",
                 "attachment; filename=\"rustcloud-download.zip\"".parse().unwrap(),
             );
             resp
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            StatusCode::BAD_REQUEST.into_response()
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            StatusCode::NOT_FOUND.into_response()
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -211,7 +251,10 @@ pub(crate) fn collect_recent(root: &Path, limit: usize) -> Vec<RecentEntry> {
             }
             let p = e.path();
             let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-            let Ok(md) = e.metadata() else { continue };
+            let Ok(md) = fs::symlink_metadata(&p) else { continue };
+            if md.file_type().is_symlink() {
+                continue;
+            }
             if md.is_dir() {
                 walk(&p, &rel, out);
             } else if md.is_file() {
@@ -293,6 +336,23 @@ pub(crate) async fn tags_get(State(state): State<AppState>, headers: HeaderMap) 
     Json(map).into_response()
 }
 
+fn authorized_tag_path(state: &AppState, user: &str, path: &str, require_index: bool) -> Option<String> {
+    let rel = path.trim_matches('/');
+    if rel.is_empty() {
+        return None;
+    }
+    let full = safe_join(&state.user_root(user), rel)?;
+    let allowed = if require_index {
+        crate::security::authorize_read_path(state, user, &full)
+    } else {
+        crate::security::authorize_user_path(state, user, &full)
+    };
+    if !allowed {
+        return None;
+    }
+    Some(rel.to_string())
+}
+
 pub(crate) async fn tags_add(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -305,11 +365,14 @@ pub(crate) async fn tags_add(
     if tag.is_empty() || body.path.trim().is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let Some(path) = authorized_tag_path(&state, &user, body.path.trim(), true) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     ensure_tags_table(&state);
     let db = state.db.lock().unwrap();
     let _ = db.execute(
         "INSERT OR IGNORE INTO file_tags(user, path, tag) VALUES(?1, ?2, ?3)",
-        [&user, body.path.trim_matches('/'), tag],
+        [&user, path.as_str(), tag],
     );
     StatusCode::OK.into_response()
 }
@@ -322,11 +385,14 @@ pub(crate) async fn tags_remove(
     let Some(user) = check_basic_auth(&headers, &state) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let Some(path) = authorized_tag_path(&state, &user, body.path.trim(), false) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     ensure_tags_table(&state);
     let db = state.db.lock().unwrap();
     let _ = db.execute(
         "DELETE FROM file_tags WHERE user = ?1 AND path = ?2 AND tag = ?3",
-        [&user, body.path.trim_matches('/'), body.tag.trim()],
+        [&user, path.as_str(), body.tag.trim()],
     );
     StatusCode::OK.into_response()
 }
@@ -364,7 +430,7 @@ mod tests {
         fs::write(base.join("sub").join("nested.txt"), b"nested").unwrap();
         fs::write(base.join(".hidden"), b"skip me").unwrap();
 
-        let archive = zip_paths(&base, &["hello.txt".into(), "sub".into(), "../bad".into()]).unwrap();
+        let archive = zip_paths(&base, &["hello.txt".into(), "sub".into()]).unwrap();
         // Local file header magic PK\x03\x04
         assert_eq!(&archive[0..4], &[0x50, 0x4b, 0x03, 0x04]);
         // Central directory header magic PK\x01\x02 present
@@ -375,6 +441,17 @@ mod tests {
         assert!(archive.windows(9).any(|w| w == b"hello.txt"));
         assert!(archive.windows(14).any(|w| w == b"sub/nested.txt"));
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_zip_paths_rejects_unsafe_path() {
+        let base = std::env::temp_dir().join(format!("rc_zip_unsafe_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("hello.txt"), b"hello").unwrap();
+        let error = zip_paths(&base, &["../outside.txt".into()]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         let _ = fs::remove_dir_all(&base);
     }
 

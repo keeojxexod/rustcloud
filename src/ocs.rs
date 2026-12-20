@@ -258,27 +258,120 @@ pub(crate) async fn search_providers(headers: HeaderMap, uri: Uri) -> Response {
     ]), &headers, &uri)
 }
 
-/// GET /ocs/v2.php/search/providers/files/search?term=... — search by file names.
+/// Returns true if any relative path component starts with '.' (excludes `.rustcloud`, etc.).
+fn is_hidden_rel(rel: &str) -> bool {
+    rel.split(['/', '\\']).any(|seg| seg.starts_with('.'))
+}
 
+fn search_index_db(
+    db: &rusqlite::Connection,
+    user: &str,
+    user_root: &Path,
+    term_lc: &str,
+    limit: usize,
+    offset: usize,
+) -> (Vec<serde_json::Value>, bool, Option<usize>) {
+    let root_str = user_root.to_string_lossy();
+    let prefix = if root_str.ends_with(['/', '\\']) {
+        format!("{root_str}%")
+    } else {
+        format!("{root_str}%",)
+    };
+    let mut matches: Vec<(bool, String, String, String)> = Vec::new(); // (is_dir, name_lc, name, rel)
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT path, 0 AS is_dir FROM files WHERE path LIKE ?1
+         UNION ALL
+         SELECT path, 1 AS is_dir FROM dirs WHERE path LIKE ?1",
+    ) {
+        if let Ok(rows) = stmt.query_map([&prefix], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+        }) {
+            for (raw_path, is_dir) in rows.flatten() {
+                let p = Path::new(&raw_path);
+                let Ok(rel_p) = p.strip_prefix(user_root) else { continue };
+                let rel = rel_p.to_string_lossy().replace('\\', "/");
+                if rel.is_empty() || is_hidden_rel(&rel) {
+                    continue;
+                }
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let name_lc = name.to_lowercase();
+                if name_lc.contains(term_lc) {
+                    matches.push((is_dir, name_lc, name, rel));
+                }
+            }
+        }
+    }
+    // Folders first, then alphabetical
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let has_more = matches.len() > offset + limit;
+    let next_cursor = if has_more { Some(offset + limit) } else { None };
+    let entries = matches
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(is_dir, _nlc, name, rel)| {
+            let subline = match rel.rsplit_once('/') {
+                Some((parent, _)) => parent.to_string(),
+                None => String::new(),
+            };
+            let encoded = rel
+                .split('/')
+                .map(|s| s.replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F"))
+                .collect::<Vec<_>>()
+                .join("/");
+            serde_json::json!({
+                "title": name,
+                "subline": subline,
+                "resourceUrl": format!("/remote.php/dav/files/{user}/{encoded}"),
+                "resourceType": if is_dir { "collection" } else { "file" },
+                "icon": "",
+                "thumbnailUrl": "",
+                "rounded": false
+            })
+        })
+        .collect();
+    (entries, has_more, next_cursor)
+}
+
+/// GET /ocs/v2.php/search/providers/files/search?term=...&limit=30&cursor=0 — turbo SQLite search.
 pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
-    let term = uri
-        .query()
-        .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("term=")).map(url_decode))
-        .unwrap_or_default();
-    let term_lc = term.to_lowercase();
+    let query = uri.query().unwrap_or("");
+    let get_param = |key: &str| {
+        query
+            .split('&')
+            .find_map(|p| p.strip_prefix(&format!("{key}=")).map(url_decode))
+    };
+    let term_lc = get_param("term").unwrap_or_default().to_lowercase();
+    let limit = get_param("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(30)
+        .clamp(1, 100);
+    let offset = get_param("cursor")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let user_root = state.user_root(&user);
-    let mut entries = Vec::new();
-    if !term_lc.is_empty() {
-        search_collect(&state, &user_root, &user_root, &term_lc, &mut entries, 30);
-    }
-    ocs_response(serde_json::json!({
-        "entries": entries,
-        "isPaginated": false,
-        "cursor": null
-    }), &headers, &uri)
+
+    let (entries, is_paginated, cursor) = if term_lc.is_empty() {
+        (Vec::new(), false, None)
+    } else {
+        let db = state.db.lock().unwrap();
+        search_index_db(&db, &user, &user_root, &term_lc, limit, offset)
+    };
+    ocs_response(
+        serde_json::json!({
+            "entries": entries,
+            "isPaginated": is_paginated,
+            "cursor": cursor
+        }),
+        &headers,
+        &uri,
+    )
 }
 
 pub(crate) fn search_collect(
@@ -300,8 +393,10 @@ pub(crate) fn search_collect(
             return;
         }
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
         if name.to_lowercase().contains(term_lc) {
-            // Directory of the file relative to the user's root.
             let subline = p
                 .parent()
                 .and_then(|pp| pp.strip_prefix(user_root).ok())
@@ -319,6 +414,48 @@ pub(crate) fn search_collect(
         if p.is_dir() {
             search_collect(state, user_root, &p, term_lc, out, limit);
         }
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn test_search_index_excludes_rustcloud_and_paginates() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL);
+             CREATE TABLE dirs(path TEXT PRIMARY KEY, size INTEGER NOT NULL, nfiles INTEGER NOT NULL, maxmtime INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let root = Path::new("/data/demo");
+        conn.execute("INSERT INTO files VALUES('/data/demo/report-1.txt', 10, 1)", []).unwrap();
+        conn.execute("INSERT INTO files VALUES('/data/demo/docs/report-2.txt', 10, 2)", []).unwrap();
+        conn.execute("INSERT INTO files VALUES('/data/demo/.rustcloud/report-secret.txt', 10, 3)", []).unwrap();
+        conn.execute("INSERT INTO files VALUES('/data/demo/Отчет.pdf', 10, 4)", []).unwrap();
+        conn.execute("INSERT INTO dirs VALUES('/data/demo/reports', 0, 1, 5)", []).unwrap();
+
+        let (page1, more1, cur1) = search_index_db(&conn, "demo", root, "report", 2, 0);
+        assert_eq!(page1.len(), 2);
+        assert!(more1);
+        assert_eq!(cur1, Some(2));
+        // Folder comes first, `.rustcloud` is excluded
+        assert_eq!(page1[0]["title"], "reports");
+        assert_eq!(page1[0]["resourceType"], "collection");
+        assert_eq!(page1[1]["title"], "report-1.txt");
+        assert_eq!(page1[1]["resourceUrl"], "/remote.php/dav/files/demo/report-1.txt");
+
+        let (page2, more2, cur2) = search_index_db(&conn, "demo", root, "report", 2, 2);
+        assert_eq!(page2.len(), 1);
+        assert!(!more2);
+        assert_eq!(cur2, None);
+        assert_eq!(page2[0]["title"], "report-2.txt");
+
+        // Cyrillic case-insensitive match
+        let (cyr, _, _) = search_index_db(&conn, "demo", root, "отчет", 10, 0);
+        assert_eq!(cyr.len(), 1);
+        assert_eq!(cyr[0]["title"], "Отчет.pdf");
     }
 }
 

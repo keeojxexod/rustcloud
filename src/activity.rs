@@ -133,11 +133,12 @@ pub(crate) async fn handler(
         .iter()
         .map(|(id, r#type, subject, name, path, oid, ts)| {
             // object_path is an internal FS path; the client gets a relative "/...".
-            let rel = path
-                .split_once("\\data\\")
-                .map(|(_, s)| s)
-                .map(|s| s.split_once('\\').map(|(_, rest)| rest).unwrap_or(s))
-                .unwrap_or(path.as_str());
+            let rel = crate::security::relative_user_path(&state, &user, Path::new(path))
+                .unwrap_or_else(|| {
+                    eprintln!("activity: refusing to return non-relative path for user={user}");
+                    String::new()
+                });
+            let client_path = if rel.is_empty() { String::new() } else { format!("/{rel}")};
             serde_json::json!({
                 "activity_id": id,
                 "type": r#type,
@@ -147,7 +148,7 @@ pub(crate) async fn handler(
                 "message": "",
                 "object_name": name,
                 "object_type": "files",
-                "objects": [{"id": oid, "type": "file", "name": name, "path": format!("/{rel}")}],
+                "objects": [{"id": oid, "type": "file", "name": name, "path": client_path}],
                 "link": "",
                 "icon": format!("/apps/files/img/{}", match r#type.as_str() {
                     "file_created" => "add-color.svg",

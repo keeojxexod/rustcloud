@@ -9,7 +9,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -194,6 +193,17 @@ fn path_by_fileid(state: &AppState, fid: u64) -> Option<PathBuf> {
     .map(PathBuf::from)
 }
 
+/// A file ID is a capability only inside the authenticated user's namespace.
+/// Keep versions of deleted files accessible to their owner, but never resolve
+/// another user's ID through the versions endpoint.
+fn authorized_path_by_fileid(state: &AppState, user: &str, fid: u64) -> Option<PathBuf> {
+    let path = path_by_fileid(state, fid)?;
+    if !crate::security::authorize_user_path(state, user, &path) {
+        return None;
+    }
+    Some(path)
+}
+
 fn multistatus(responses: String) -> Response {
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
@@ -241,7 +251,7 @@ pub(crate) async fn handler(
     method: Method,
     AxumPath(rest): AxumPath<String>,
     headers: HeaderMap,
-    _body: Bytes,
+    _body: axum::body::Body,
 ) -> Response {
     let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
         return crate::auth::unauthorized();
@@ -265,7 +275,7 @@ pub(crate) async fn handler(
             _ => StatusCode::OK.into_response(),
         },
         ("PROPFIND", [u, "versions", fid]) if *u == user => {
-            let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
+            let Some(path) = authorized_path_by_fileid(&state, &user, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
             let Some(_rel_ok) = path.strip_prefix(&uroot).ok() else {
@@ -311,7 +321,7 @@ pub(crate) async fn handler(
             multistatus(responses)
         }
         ("GET" | "HEAD", [u, "versions", fid, ts]) if *u == user => {
-            let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
+            let Some(path) = authorized_path_by_fileid(&state, &user, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
             // Current version: ts matches the current mtime -> serve the file itself.
@@ -326,19 +336,30 @@ pub(crate) async fn handler(
             } else {
                 version_file(&state, &user, &path, ts.parse().unwrap_or(0))
             };
-            match fs::read(&vpath) {
-                Ok(bytes) => {
-                    let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let mime = guess_mime(&fname);
-                    let mut resp = (StatusCode::OK, bytes).into_response();
-                    resp.headers_mut().insert("Content-Type", mime.parse().unwrap());
-                    resp
-                }
-                Err(_) => StatusCode::NOT_FOUND.into_response()
-            }
+            let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mime = guess_mime(&fname);
+            let length = match fs::metadata(&vpath) {
+                Ok(metadata) => metadata.len(),
+                Err(_) => return StatusCode::NOT_FOUND.into_response(),
+            };
+            let mut resp = if m == "HEAD" {
+                Response::new(axum::body::Body::empty())
+            } else {
+                let file = match tokio::fs::File::open(&vpath).await {
+                    Ok(file) => file,
+                    Err(_) => return StatusCode::NOT_FOUND.into_response(),
+                };
+                Response::new(crate::streaming::file_body(file, length))
+            };
+            resp.headers_mut().insert("Content-Type", mime.parse().unwrap());
+            resp.headers_mut().insert(
+                "Content-Length",
+                length.to_string().parse().unwrap(),
+            );
+            resp
         }
         ("DELETE", [u, "versions", fid, ts]) if *u == user => {
-            let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
+            let Some(path) = authorized_path_by_fileid(&state, &user, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
             let vpath = version_file(&state, &user, &path, ts.parse().unwrap_or(0));
@@ -351,7 +372,7 @@ pub(crate) async fn handler(
         }
         ("MOVE", [u, "versions", fid, ts]) if *u == user => {
             // Restore: Destination = /remote.php/dav/versions/<user>/restore/target.
-            let Some(path) = path_by_fileid(&state, fid.parse().unwrap_or(0)) else {
+            let Some(path) = authorized_path_by_fileid(&state, &user, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
             if !path.is_file() {

@@ -49,6 +49,7 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
     // After authentication the client sends "listen notify_file_id" — then we
     // send it targeted id lists; everyone else gets "notify_file" (full rescan).
     let mut opted_in = false;
+    let mut path_opted_in = false;
     let mut rx = state.push_tx.subscribe();
     loop {
         tokio::select! {
@@ -57,6 +58,11 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
                     let text = match &*payload {
                         PushPayload::All => "notify_file".to_string(),
                         PushPayload::Ids(ids) => {
+                            // Path-aware clients receive the accompanying Paths
+                            // event instead of a duplicate generic rescan.
+                            if path_opted_in {
+                                continue;
+                            }
                             if !opted_in || ids.is_empty() {
                                 "notify_file".to_string()
                             } else {
@@ -64,6 +70,36 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
                                     ids.iter().map(|i| i.to_string()).collect();
                                 format!("notify_file_id [{}]", list.join(","))
                             }
+                        }
+                        PushPayload::Paths(events) => {
+                            if !path_opted_in {
+                                continue;
+                            }
+                            let paths: Vec<serde_json::Value> = events
+                                .iter()
+                                .filter(|event| event.user.as_str() == creds[0].as_str())
+                                .map(|event| {
+                                    serde_json::json!({
+                                        "path": event.path,
+                                        "area": event.area,
+                                    })
+                                })
+                                .collect();
+                            if paths.is_empty() {
+                                continue;
+                            }
+                            format!("notify_file_path {}", serde_json::json!({"paths": paths}))
+                        }
+                        PushPayload::Share { owner, path, recipient } => {
+                            if creds[0].as_str() != owner.as_str()
+                                && recipient.as_deref() != Some(creds[0].as_str())
+                            {
+                                continue;
+                            }
+                            format!(
+                                "notify_share {}",
+                                serde_json::json!({"path": path})
+                            )
                         }
                     };
                     if socket.send(WsMessage::Text(text.clone().into())).await.is_err() {
@@ -79,6 +115,8 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
                     eprintln!("ws: <- {}", t);
                     if t.as_str() == "listen notify_file_id" {
                         opted_in = true;
+                    } else if t.as_str() == "listen notify_file_paths" {
+                        path_opted_in = true;
                     }
                 }
                 Some(Ok(_)) => {} // ping/pong/close handled by axum

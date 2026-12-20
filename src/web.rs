@@ -1,7 +1,7 @@
 //! Other HTTP endpoints: status.php, heartbeat, avatar, static pages, logging.
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use axum::response::{IntoResponse, Response};
 
 use std::fs;
@@ -81,6 +81,32 @@ pub(crate) async fn avatar() -> Response {
     resp
 }
 
+pub(crate) fn preview_allowed(state: &crate::state::AppState, user: &str, path: &Path) -> bool {
+    let root = state.user_root(user);
+    if state.root_of(path) == root {
+        return crate::security::authorize_read_path(state, user, path);
+    }
+
+    // A file ID can also refer to an incoming share. Check the physical path
+    // against every active share instead of trusting the global file ID index.
+    crate::shares::shares_for_user(state, user).iter().any(|share| {
+        let Some(base) = crate::shares::share_fs_path(state, share, None) else {
+            return false;
+        };
+        let Ok(relative) = path.strip_prefix(&base) else {
+            return false;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let full = if relative.is_empty() {
+            crate::shares::share_fs_path(state, share, None)
+        } else {
+            crate::shares::share_fs_path(state, share, Some(&relative))
+        };
+        full.as_deref() == Some(path)
+            && crate::shares::effective_perms(state, user, &share.item_source) & 1 != 0
+    })
+}
+
 /// GET /index.php/core/preview?fileId=... — preview: serve the file itself (no
 /// scaling; fast enough for mobile thumbnails).
 
@@ -90,7 +116,7 @@ pub(crate) async fn preview(
     headers: HeaderMap,
 ) -> Response {
     use crate::auth::check_basic_auth;
-    let Some(_user) = check_basic_auth(&headers, &state) else {
+    let Some(user) = check_basic_auth(&headers, &state) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let q = query.unwrap_or_default();
@@ -101,7 +127,7 @@ pub(crate) async fn preview(
     };
     let mut file_id = get_param("fileId").unwrap_or(0);
     // Path variant: file=files/<user>/<path> (Yaga/Neon, preview by name).
-    let mut file_path: Option<PathBuf> = None;
+    let mut file_path: Option<String> = None;
     if file_id == 0 {
         if let Some(fparam) = q.split('&').find_map(|kv| kv.strip_prefix("file=")) {
             let decoded = url_decode(fparam);
@@ -111,7 +137,7 @@ pub(crate) async fn preview(
                 .trim_start_matches('/');
             let rel = rel.splitn(2, '/').nth(1).unwrap_or(rel); // strip the <user>
             if !rel.is_empty() {
-                file_path = Some(PathBuf::from(rel));
+                file_path = Some(rel.to_string());
             }
         }
     }
@@ -131,14 +157,15 @@ pub(crate) async fn preview(
 
     let path = if let Some(rel) = file_path {
         // Lookup by name inside the authenticated user's root.
-        let user = _user_ctx_user(&state, &headers);
         let root = state.user_root(&user);
-        let cand = root.join(&rel);
+        let Some(cand) = crate::security::safe_join(&root, &rel) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
         if cand.exists() {
             file_id = crate::util::file_id_of(&state, &cand);
             cand
         } else {
-            eprintln!("preview: file={} не найден", rel.display());
+            eprintln!("preview: file={} не найден", rel);
             return StatusCode::NOT_FOUND.into_response();
         }
     } else {
@@ -165,6 +192,10 @@ pub(crate) async fn preview(
             }
         }
     };
+    if !preview_allowed(&state, &user, &path) {
+        eprintln!("security: denied preview user={} file_id={}", user, file_id);
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let md = match fs::metadata(&path) {
         Ok(m) => m,
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
@@ -195,11 +226,29 @@ pub(crate) async fn preview(
             let _ = fs::write(&cache_path, &bytes);
             image_response(bytes)
         }
-        // Could not decode — serve the original (better than a broken tile).
-        Ok(None) => match fs::read(&path) {
-            Ok(bytes) => image_response(bytes),
-            Err(_) => StatusCode::NOT_FOUND.into_response(),
-        },
+        // Could not decode — stream the original instead of buffering it.
+        Ok(None) => {
+            let file = match tokio::fs::File::open(&path).await {
+                Ok(file) => file,
+                Err(_) => return StatusCode::NOT_FOUND.into_response(),
+            };
+            let mut response = Response::new(crate::streaming::file_body(file, md.len()));
+            response.headers_mut().insert(
+                "content-type",
+                guess_mime(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+                    .parse()
+                    .unwrap(),
+            );
+            response.headers_mut().insert(
+                "cache-control",
+                "max-age=3600".parse().unwrap(),
+            );
+            response.headers_mut().insert(
+                "content-length",
+                md.len().to_string().parse().unwrap(),
+            );
+            response
+        }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }

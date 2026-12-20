@@ -5,12 +5,28 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
-/// Push notification: full rescan or a targeted list of file/folder ids.
-/// (the All variant is reserved: full rescan when restoring from a backup)
+/// A filesystem event in a user's namespace. `path` is always relative to the
+/// user's DAV root; internal Trash/system events use `area` instead of exposing
+/// their hidden filesystem location.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FilePathEvent {
+    pub user: String,
+    pub path: String,
+    pub area: String,
+}
+
+/// Push notification: full rescan, targeted IDs, path-aware events, or a share
+/// change. Legacy clients can continue to use `Ids`/`notify_file`.
 #[allow(dead_code)]
 pub(crate) enum PushPayload {
     All,
     Ids(Vec<u64>),
+    Paths(Vec<FilePathEvent>),
+    Share {
+        owner: String,
+        path: String,
+        recipient: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -19,6 +35,10 @@ pub(crate) struct AppState {
     /// Application data directory (config.json, index.db, previews/, uploads/).
     /// Windows: %APPDATA%\rustcloud, Linux: $XDG_CONFIG_HOME/rustcloud (~/.config/rustcloud).
     pub(crate) data_dir: PathBuf,
+    /// Optional configured public base URL (scheme, host, and port).
+    pub(crate) public_base_url: Option<String>,
+    /// Actual listening port, used as a fallback for absolute links.
+    pub(crate) port: u16,
     /// Temporary chunked upload folders (/remote.php/dav/uploads/...).
     pub(crate) uploads_root: PathBuf,
     /// Users: login -> PBKDF2 password hash (see users.rs; source is index.db).

@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, RawQuery, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -19,6 +18,15 @@ pub(crate) const OLD_TRASH_DIR: &str = ".rc-trashbin";
 
 pub(crate) fn trash_root(state: &AppState, user: &str) -> PathBuf {
     state.user_root(user).join(TRASH_DIR)
+}
+
+/// Trash entries are direct children of the user's trash directory. In
+/// particular, an encoded slash or `..` must never be joined to the trash root.
+fn trash_entry_path(troot: &Path, entry: &str) -> Option<PathBuf> {
+    if entry.contains('/') {
+        return None;
+    }
+    crate::security::safe_join(troot, entry)
 }
 
 /// Hidden folder (dotfile) — not indexed and not visible in listings.
@@ -127,6 +135,12 @@ fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: 
         ("<d:resourcetype/>".to_string(), fs::metadata(tpath).map(|m| m.len()).unwrap_or(0))
     };
     let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(deleted_at as u64);
+    let original_client = crate::security::relative_user_path(state, user, Path::new(orig))
+        .map(|path| if path.is_empty() { path } else { format!("/{}", path) })
+        .unwrap_or_else(|| {
+            eprintln!("trash: refusing to return non-relative original path for user={user}");
+            String::new()
+        });
     format!(
         "<d:response><d:href>{}</d:href>\
          <d:propstat><d:prop>\
@@ -143,7 +157,7 @@ fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: 
         httpdate::fmt_http_date(modified),
         deleted_at as u64,
         xml_escape(name),
-        xml_escape(orig),
+        xml_escape(&original_client),
         deleted_at
     )
 }
@@ -169,7 +183,7 @@ pub(crate) async fn handler(
     AxumPath(rest): AxumPath<String>,
     headers: HeaderMap,
     RawQuery(_query): RawQuery,
-    _body: Bytes,
+    _body: axum::body::Body,
 ) -> Response {
     let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
         return unauthorized();
@@ -221,7 +235,9 @@ pub(crate) async fn handler(
             multistatus(responses)
         }
         ("PROPFIND", Some(e)) => {
-            let tpath = troot.join(e);
+            let Some(tpath) = trash_entry_path(&troot, e) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
             if !tpath.exists() {
                 return StatusCode::NOT_FOUND.into_response();
             }
@@ -234,24 +250,39 @@ pub(crate) async fn handler(
         }
         // GET/HEAD — download a file from the trash bin.
         ("GET" | "HEAD", Some(e)) => {
-            let tpath = troot.join(e);
+            let Some(tpath) = trash_entry_path(&troot, e) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
             if !tpath.is_file() {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            match fs::read(&tpath) {
-                Ok(bytes) => {
-                    let name = trash_row(&state, &tpath).map(|r| r.1).unwrap_or_else(|| e.to_string());
-                    let mime = guess_mime(&name);
-                    let mut resp = (StatusCode::OK, bytes).into_response();
-                    resp.headers_mut().insert("Content-Type", mime.parse().unwrap());
-                    resp
-                }
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            }
+            let name = trash_row(&state, &tpath).map(|r| r.1).unwrap_or_else(|| e.to_string());
+            let mime = guess_mime(&name);
+            let length = match fs::metadata(&tpath) {
+                Ok(metadata) => metadata.len(),
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+            let mut resp = if m == "HEAD" {
+                Response::new(axum::body::Body::empty())
+            } else {
+                let file = match tokio::fs::File::open(&tpath).await {
+                    Ok(file) => file,
+                    Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+                Response::new(crate::streaming::file_body(file, length))
+            };
+            resp.headers_mut().insert("Content-Type", mime.parse().unwrap());
+            resp.headers_mut().insert(
+                "Content-Length",
+                length.to_string().parse().unwrap(),
+            );
+            resp
         }
         // DELETE of an entry — erase permanently; DELETE of the root — empty the trash bin.
         ("DELETE", Some(e)) => {
-            let tpath = troot.join(e);
+            let Some(tpath) = trash_entry_path(&troot, e) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
             if !tpath.exists() {
                 return StatusCode::NOT_FOUND.into_response();
             }
@@ -276,7 +307,9 @@ pub(crate) async fn handler(
         }
         // MOVE of an entry — restore. Destination: /dav/files/<user>/<path>.
         ("MOVE", Some(e)) => {
-            let tpath = troot.join(e);
+            let Some(tpath) = trash_entry_path(&troot, e) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
             if !tpath.exists() {
                 return StatusCode::NOT_FOUND.into_response();
             }
@@ -288,14 +321,33 @@ pub(crate) async fn handler(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             // Destination: /remote.php/dav/files/<user>/<path> (or a full URL).
-            let dest_path = crate::dav::parse_destination_path(dest_raw);
-            let dest = dest_path
-                .strip_prefix("/remote.php/dav/files/")
-                .and_then(|rest| rest.split_once('/'))
-                .filter(|(u, _)| *u == user)
-                .map(|(_, sub)| state.user_root(&user).join(url_decode(sub)))
-                // No Destination — restore to the original-location.
-                .unwrap_or_else(|| PathBuf::from(&orig));
+            // A malformed or cross-user destination is an error, never a
+            // fallback to an arbitrary original path from the database.
+            let dest = if dest_raw.is_empty() {
+                let original = PathBuf::from(&orig);
+                if !crate::security::authorize_user_path(&state, &user, &original) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                original
+            } else {
+                let dest_path = crate::dav::parse_destination_path(dest_raw);
+                let Some((dest_user, sub)) = dest_path
+                    .strip_prefix("/remote.php/dav/files/")
+                    .and_then(|rest| rest.split_once('/'))
+                else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                if dest_user != user {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                let Some(dest) = crate::security::safe_join(
+                    &state.user_root(&user),
+                    &url_decode(sub),
+                ) else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                dest
+            };
             if let Some(parent) = dest.parent() {
                 let _ = fs::create_dir_all(parent);
             }
@@ -385,5 +437,23 @@ pub(crate) fn migrate_old_trash(state: &AppState) {
             }
         }
         let _ = fs::remove_dir(&old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trash_entry_path;
+    use std::path::Path;
+
+    #[test]
+    fn trash_entries_cannot_escape_or_contain_nested_paths() {
+        let root = Path::new("/tmp/rustcloud-trash-test");
+        assert_eq!(
+            trash_entry_path(root, "file.txt.d1700000000"),
+            Some(root.join("file.txt.d1700000000"))
+        );
+        for entry in ["", ".", "..", "../escape", "a/b", "a\\b", "C:/escape"] {
+            assert!(trash_entry_path(root, entry).is_none(), "accepted {entry}");
+        }
     }
 }

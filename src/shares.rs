@@ -222,25 +222,14 @@ pub(crate) fn nested_in_other_share(state: &AppState, recipient: &str, share: &S
 /// Physical path of the share's item (or a subpath of it) in the owner's root.
 pub(crate) fn share_fs_path(state: &AppState, share: &Share, rel: Option<&str>) -> Option<PathBuf> {
     let root = state.user_root(&share.uid_initiator);
-    let base = root.join(&share.item_source);
+    let base = if share.item_source.is_empty() {
+        root
+    } else {
+        crate::security::safe_join(&root, &share.item_source)?
+    };
     match rel {
         None | Some("") => Some(base),
-        Some(r) => {
-            // Forbid escaping outside the share.
-            let rel_path = Path::new(r);
-            if rel_path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                return None;
-            }
-            let p = base.join(rel_path);
-            if p.starts_with(&base) {
-                Some(p)
-            } else {
-                None
-            }
-        }
+        Some(r) => crate::security::safe_join(&base, r),
     }
 }
 
@@ -250,9 +239,9 @@ fn ocs_json(data: serde_json::Value, headers: &HeaderMap, uri: &Uri) -> Response
     crate::ocs::ocs_response(data, headers, uri)
 }
 
-fn share_json(state: &AppState, s: &Share, host: &str) -> serde_json::Value {
+fn share_json(state: &AppState, s: &Share, base_url: &str) -> serde_json::Value {
     let url = match s.share_type {
-        3 => format!("http://{host}/s/{}", s.token.clone().unwrap_or_default()),
+        3 => format!("{}/s/{}", base_url.trim_end_matches('/'), s.token.clone().unwrap_or_default()),
         _ => String::new(),
     };
     serde_json::json!({
@@ -299,7 +288,7 @@ pub(crate) async fn shares_list(
     let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
         return crate::auth::unauthorized();
     };
-    let host = host_of(&uri);
+    let base_url = public_base_url(&state, &headers, &uri);
     let q = uri.query().unwrap_or_default();
     let shared_with_me = q.contains("shared_with_me=true");
     let path_filter = q
@@ -317,7 +306,7 @@ pub(crate) async fn shares_list(
             Some(f) => format!("/{}", s.item_source.replace('\\', "/")).ends_with(f.as_str()),
             None => true,
         })
-        .map(|s| share_json(&state, s, &host))
+        .map(|s| share_json(&state, s, &base_url))
         .collect();
     ocs_json(serde_json::json!(list), &headers, &uri)
 }
@@ -332,7 +321,7 @@ pub(crate) async fn shares_create(
     let Some(user) = crate::auth::check_basic_auth(&headers, &state) else {
         return crate::auth::unauthorized();
     };
-    let host = host_of(&uri);
+    let base_url = public_base_url(&state, &headers, &uri);
     let params = parse_form(&body, uri.query());
     let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
 
@@ -349,7 +338,17 @@ pub(crate) async fn shares_create(
 
     let root = state.user_root(&user);
     let rel = path.trim_start_matches('/');
-    let target = root.join(rel);
+    let target = match crate::security::safe_join(&root, rel) {
+        Some(target) => target,
+        None => {
+            return ocs_json(
+                serde_json::json!({"message": "unsafe path"}),
+                &headers,
+                &uri,
+            )
+            .with_status(StatusCode::BAD_REQUEST)
+        }
+    };
     let md = match fs::metadata(&target) {
         Ok(m) => m,
         Err(_) => {
@@ -362,6 +361,9 @@ pub(crate) async fn shares_create(
         }
     };
     let item_type = if md.is_dir() { "folder" } else { "file" };
+    if !crate::security::authorize_read_path(&state, &user, &target) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -440,8 +442,12 @@ pub(crate) async fn shares_create(
             Path::new(rel), 0,
         );
         // Tell the recipient's client to rescan: it will discover the new mount.
-        let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::All));
-        return ocs_json(share_json(&state, &s, &host), &headers, &uri);
+        let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
+            owner: user.clone(),
+            path: rel.to_string(),
+            recipient: Some(share_with.clone()),
+        }));
+        return ocs_json(share_json(&state, &s, &base_url), &headers, &uri);
     }
 
     if share_type != 3 {
@@ -455,10 +461,13 @@ pub(crate) async fn shares_create(
 
     // Public link.
     let token = format!("{:012x}", rand_token());
+    let password = get("password")
+        .filter(|value| !value.is_empty())
+        .map(|value| crate::users::hash_password(&value));
     let conn = state.db.lock().unwrap();
     let res = conn.execute(
-        "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, hide_download, expiration)
-         VALUES (3, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, hide_download, expiration, password)
+         VALUES (3, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         rusqlite::params![
             user,
             item_type,
@@ -469,7 +478,8 @@ pub(crate) async fn shares_create(
             now_secs(),
             get("note").filter(|v: &String| !v.is_empty()),
             i64::from(get("hideDownload").map(|v| v == "true" || v == "1").unwrap_or(false)),
-            get("expireDate").filter(|v: &String| !v.is_empty())
+            get("expireDate").filter(|v: &String| !v.is_empty()),
+            password
         ],
     );
     if res.is_err() {
@@ -486,8 +496,12 @@ pub(crate) async fn shares_create(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     crate::activity::log(&state, &user, "link_created", &name, Path::new(rel), 0);
-    let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::All));
-    ocs_json(share_json(&state, &s, &host), &headers, &uri)
+    let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
+        owner: user.clone(),
+        path: rel.to_string(),
+        recipient: None,
+    }));
+    ocs_json(share_json(&state, &s, &base_url), &headers, &uri)
 }
 
 /// DELETE /shares/{id} — delete a share.
@@ -508,8 +522,8 @@ pub(crate) async fn shares_get(
     let Some(s) = share_by_id(&state, id).filter(|s| s.uid_initiator == user) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let host = host_of(&uri);
-    ocs_json(share_json(&state, &s, &host), &headers, &uri)
+    let base_url = public_base_url(&state, &headers, &uri);
+    ocs_json(share_json(&state, &s, &base_url), &headers, &uri)
 }
 
 /// PUT /shares/{id} — update share settings (permissions, password, expiry, note).
@@ -588,9 +602,13 @@ pub(crate) async fn shares_update(
     drop(conn);
     let s = share_by_id(&state, id).unwrap_or(s);
     // Permission/expiry change affects the recipient: tell clients to rescan.
-    let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::All));
-    let host = host_of(&uri);
-    ocs_json(share_json(&state, &s, &host), &headers, &uri)
+    let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
+        owner: s.uid_initiator.clone(),
+        path: s.item_source.clone(),
+        recipient: s.share_with.clone(),
+    }));
+    let base_url = public_base_url(&state, &headers, &uri);
+    ocs_json(share_json(&state, &s, &base_url), &headers, &uri)
 }
 
 pub(crate) async fn shares_delete(
@@ -619,7 +637,11 @@ pub(crate) async fn shares_delete(
                 0,
             );
             // The mount disappears for the recipient: tell clients to rescan.
-            let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::All));
+            let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
+                owner: s.uid_initiator.clone(),
+                path: s.item_source.clone(),
+                recipient: s.share_with.clone(),
+            }));
             ocs_json(serde_json::json!({}), &headers, &uri)
         }
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -667,13 +689,25 @@ pub(crate) async fn sharees(
     )
 }
 
-fn host_of(uri: &Uri) -> String {
-    uri.host()
-        .map(|h| match uri.port_u16() {
-            Some(p) => format!("{h}:{p}"),
-            None => h.to_string(),
-        })
-        .unwrap_or_else(|| "127.0.0.1:8080".into())
+fn public_base_url(state: &AppState, headers: &HeaderMap, uri: &Uri) -> String {
+    if let Some(configured) = &state.public_base_url {
+        return configured.trim_end_matches('/').to_string();
+    }
+
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("http");
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| uri.host().map(str::to_string));
+    match host {
+        Some(host) if host.contains(':') => format!("{}://{}", scheme, host),
+        Some(host) => format!("{}://{}:{}", scheme, host, state.port),
+        None => format!("{}://127.0.0.1:{}", scheme, state.port),
+    }
 }
 
 fn parse_form(body: &Bytes, query: Option<&str>) -> Vec<(String, String)> {
@@ -801,7 +835,7 @@ pub(crate) async fn public_page(
         .unwrap_or_default();
 
     match action.as_str() {
-        "download" => return public_download(&state, &share, &rel),
+        "download" => return public_download(&state, &share, &rel).await,
         _ => {}
     }
 
@@ -813,7 +847,7 @@ pub(crate) async fn public_page(
     }
     // File linked directly (the token points to a file) — serve it right away.
     if share.item_type == "file" || full.is_file() {
-        return public_download(&state, &share, &rel);
+        return public_download(&state, &share, &rel).await;
     }
 
     // Folder listing.
@@ -998,7 +1032,7 @@ p{{color:#789}}</style></head><body><div class="card"><h1>&#128273; Link unavail
 }
 
 /// Download: a file as is; a folder as zip (store, no compression).
-fn public_download(state: &AppState, share: &Share, rel: &str) -> Response {
+async fn public_download(state: &AppState, share: &Share, rel: &str) -> Response {
     let Some(full) = share_fs_path(state, share, Some(rel)) else {
         return not_found_page("Invalid path.");
     };
@@ -1010,147 +1044,61 @@ fn public_download(state: &AppState, share: &Share, rel: &str) -> Response {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match fs::read(&full) {
-            Ok(bytes) => {
-                let mut resp = (StatusCode::OK, bytes).into_response();
+        let length = match fs::metadata(&full) {
+            Ok(metadata) => metadata.len(),
+            Err(_) => return not_found_page("File not readable."),
+        };
+        let file = match tokio::fs::File::open(&full).await {
+            Ok(file) => file,
+            Err(_) => return not_found_page("File not readable."),
+        };
+        let mut resp = Response::new(crate::streaming::file_body(file, length));
+        resp.headers_mut().insert(
+            "Content-Type",
+            "application/octet-stream".parse().unwrap(),
+        );
+        resp.headers_mut().insert(
+            "Content-Length",
+            length.to_string().parse().unwrap(),
+        );
+        resp.headers_mut().insert(
+            "Content-Disposition",
+            format!("attachment; filename*=UTF-8''{}", url_encode(&name))
+                .parse()
+                .unwrap(),
+        );
+        resp
+    } else {
+        let archive_name = format!(
+            "{}.zip",
+            full.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "download".into())
+        );
+        let item_name = full
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "download".into());
+        match crate::streaming::zip_body(vec![(full, item_name)], "public-share").await {
+            Ok((body, length)) => {
+                let mut resp = Response::new(body);
+                resp.headers_mut()
+                    .insert("Content-Type", "application/zip".parse().unwrap());
                 resp.headers_mut().insert(
-                    "Content-Type",
-                    "application/octet-stream".parse().unwrap(),
+                    "Content-Length",
+                    length.to_string().parse().unwrap(),
                 );
                 resp.headers_mut().insert(
                     "Content-Disposition",
-                    format!("attachment; filename*=UTF-8''{}", url_encode(&name))
+                    format!("attachment; filename*=UTF-8''{}", url_encode(&archive_name))
                         .parse()
                         .unwrap(),
                 );
                 resp
             }
-            Err(_) => not_found_page("File not readable."),
-        }
-    } else {
-        match zip_dir(&full) {
-            Ok(bytes) => {
-                let name = format!(
-                    "{}.zip",
-                    full.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "download".into())
-                );
-                {
-                    let mut resp = (StatusCode::OK, bytes).into_response();
-                    resp.headers_mut()
-                        .insert("Content-Type", "application/zip".parse().unwrap());
-                    resp.headers_mut().insert(
-                        "Content-Disposition",
-                        format!("attachment; filename*=UTF-8''{}", url_encode(&name))
-                            .parse()
-                            .unwrap(),
-                    );
-                    resp
-                }
-            }
             Err(_) => not_found_page("Failed to build archive."),
         }
     }
-}
-
-// ---------------------------------------------------------------- zip (store)
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (i, e) in table.iter_mut().enumerate() {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-        }
-        *e = c;
-    }
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    crc ^ 0xFFFF_FFFF
-}
-
-fn zip_dir(root: &Path) -> std::io::Result<Vec<u8>> {
-    let mut out: Vec<u8> = vec![];
-    let mut central: Vec<u8> = vec![];
-    let mut count = 0u16;
-
-    fn walk(
-        dir: &Path,
-        prefix: &str,
-        out: &mut Vec<u8>,
-        central: &mut Vec<u8>,
-        count: &mut u16,
-    ) -> std::io::Result<()> {
-        for e in fs::read_dir(dir)?.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let p = e.path();
-            let zname = format!("{prefix}{}", name);
-            let md = e.metadata()?;
-            if md.is_dir() {
-                walk(&p, &format!("{zname}/"), out, central, count)?;
-                continue;
-            }
-            let data = fs::read(&p)?;
-            let crc = crc32(&data);
-            let n = zname.as_bytes();
-            let offset = out.len() as u32;
-            // local file header
-            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-            out.extend_from_slice(&20u16.to_le_bytes()); // version
-            out.extend_from_slice(&0u16.to_le_bytes()); // flags
-            out.extend_from_slice(&0u16.to_le_bytes()); // store
-            out.extend_from_slice(&0u16.to_le_bytes()); // time
-            out.extend_from_slice(&0u16.to_le_bytes()); // date
-            out.extend_from_slice(&crc.to_le_bytes());
-            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            out.extend_from_slice(&(n.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(n);
-            out.extend_from_slice(&data);
-            // central directory entry
-            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&crc.to_le_bytes());
-            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            central.extend_from_slice(&(n.len() as u16).to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u32.to_le_bytes());
-            central.extend_from_slice(&offset.to_le_bytes());
-            central.extend_from_slice(n);
-            *count += 1;
-        }
-        Ok(())
-    }
-
-    walk(root, "", &mut out, &mut central, &mut count)?;
-    let cd_offset = out.len() as u32;
-    let cd_size = central.len() as u32;
-    out.extend_from_slice(&central);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&cd_size.to_le_bytes());
-    out.extend_from_slice(&cd_offset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    Ok(out)
 }
 
 // ---------------------------------------------------------------- public WebDAV
@@ -1161,7 +1109,7 @@ pub(crate) async fn public_webdav(
     method: axum::http::Method,
     headers: HeaderMap,
     uri: Uri,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Response {
     let auth = headers
         .get("Authorization")
@@ -1211,14 +1159,68 @@ pub(crate) async fn public_webdav(
             if !full.is_file() {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            match fs::read(&full) {
-                Ok(bytes) => (
-                    [("Content-Type", "application/octet-stream")],
-                    bytes,
-                )
-                    .into_response(),
-                Err(_) => StatusCode::NOT_FOUND.into_response(),
+            let metadata = match fs::metadata(&full) {
+                Ok(metadata) => metadata,
+                Err(_) => return StatusCode::NOT_FOUND.into_response(),
+            };
+            let total = metadata.len();
+            let range = headers
+                .get("Range")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| parse_range(value, total));
+            let (start, end, length) = if total == 0 {
+                (0, 0, 0)
+            } else {
+                let (start, end) = range.unwrap_or((0, total - 1));
+                (start, end, end - start + 1)
+            };
+            let mut response = if method.as_str() == "HEAD" {
+                Response::new(axum::body::Body::empty())
+            } else {
+                let file = match tokio::fs::File::open(&full).await {
+                    Ok(file) => file,
+                    Err(_) => return StatusCode::NOT_FOUND.into_response(),
+                };
+                let mut file = file;
+                if start > 0 {
+                    use tokio::io::AsyncSeekExt;
+                    if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                }
+                let status = if range.is_some() {
+                    StatusCode::PARTIAL_CONTENT
+                } else {
+                    StatusCode::OK
+                };
+                let mut response = (status, crate::streaming::file_body(file, length)).into_response();
+                response.headers_mut().insert(
+                    "Content-Length",
+                    length.to_string().parse().unwrap(),
+                );
+                if range.is_some() {
+                    response.headers_mut().insert(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{total}").parse().unwrap(),
+                    );
+                }
+                response
+            };
+            response.headers_mut().insert(
+                "Content-Type",
+                "application/octet-stream".parse().unwrap(),
+            );
+            response.headers_mut().insert(
+                "Accept-Ranges",
+                "bytes".parse().unwrap(),
+            );
+            if method.as_str() == "HEAD" {
+                response.headers_mut().insert(
+                    "Content-Length",
+                    total.to_string().parse().unwrap(),
+                );
             }
+            response
         }
         "PROPFIND" => {
             let mut body = format!(
@@ -1279,7 +1281,7 @@ pub(crate) async fn public_webdav(
                 crate::versions::save(&state, &share.uid_initiator, &full);
             }
             let _ = fs::create_dir_all(full.parent().unwrap_or(Path::new(".")));
-            match fs::write(&full, &body) {
+            match crate::streaming::store_body(body, &full).await {
                 Ok(_) => {
                     crate::index::update_file(&state, &full);
                     crate::web::warm_preview(&state, &full);

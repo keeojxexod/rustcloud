@@ -135,6 +135,7 @@ Log in with the credentials set during startup. You're good to go!
 Usage: rustcloud [OPTIONS]
 
 Options:
+  --data-dir <PATH>    Use an isolated config/data directory (must be empty for a new instance)
   --port <PORT>        Listen port [default: 8080]
   --host <ADDRESS>     Listen address [default: 0.0.0.0]
   --adduser            Add a user (name, password, their folder) and exit;
@@ -142,6 +143,42 @@ Options:
   stop                 Stop the running server (reads rustcloud.pid)
   -h, --help           Print help information
 ```
+
+### Public links and absolute URLs
+
+Set `public_host`, `public_port`, and optionally `public_scheme` in `config.json`
+to control the base URL used in share links and other absolute client-facing URLs:
+
+```json
+{
+  "host": "0.0.0.0",
+  "port": 8081,
+  "storage_root": "data",
+  "public_host": "127.0.0.1",
+  "public_port": 8081,
+  "public_scheme": "http"
+}
+```
+
+If these fields are absent, the server uses the request `Host` header and its
+actual listening port as a fallback; it never falls back to a hard-coded `8080`.
+
+### WebSocket change events
+
+After authenticating, a client can send `listen notify_file_paths` to receive
+path-aware events instead of a full rescan:
+
+```
+notify_file_path {"paths":[{"path":"folder/file.txt","area":"files"}]}
+```
+
+`path` is relative to the authenticated user's DAV root. `area` is `files`,
+`trash`, or `system`; hidden Trash/system locations are not disclosed. Legacy
+clients that do not subscribe continue to receive `notify_file` or
+`notify_file_id` as before. Share events are sent only to the owner and, for a
+user share, the recipient.
+
+## Authentication
 
 Authentication always goes through the user database (`users` table in
 `index.db`, PBKDF2-hashed passwords): when a client connects, the server
