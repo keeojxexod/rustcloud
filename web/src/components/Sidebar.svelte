@@ -41,7 +41,7 @@
 {/if}
 
 <aside
-  class="fixed inset-y-0 left-0 z-50 w-[224px] {expanded ? 'md:w-[224px]' : 'md:w-[62px]'} h-full bg-[var(--bg-surface)] border-r border-[var(--border-subtle)]/55 flex flex-col select-none transition-all duration-200 md:static md:translate-x-0 md:z-auto shrink-0 {mobileOpen
+  class="fixed inset-y-0 left-0 z-50 w-[224px] {expanded ? 'md:w-[224px]' : 'md:w-[58px]'} h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)]/55 flex flex-col select-none transition-all duration-200 md:static md:translate-x-0 md:z-auto shrink-0 {mobileOpen
     ? 'translate-x-0 shadow-2xl'
     : '-translate-x-full'}"
 >
@@ -62,14 +62,14 @@
       <button
         onclick={() => selectNav(item.id)}
         aria-label={item.label}
-        class="group relative w-full h-[40px] flex items-center {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === item.id
-          ? 'bg-[var(--bg-active)] text-[var(--text-active)] font-semibold'
+        class="group relative w-full h-[36px] flex items-center {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === item.id
+          ? 'bg-[var(--accent-soft)] text-[var(--text-active)] font-semibold'
           : 'text-[var(--text-primary)]/90 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] font-medium'}"
       >
         {#if section === item.id}
-          <span class="hidden md:block absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
+          <span class="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
         {/if}
-        <Icon size={20} strokeWidth={1.5} class="shrink-0 {section === item.id ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
+        <Icon size={17} strokeWidth={1.6} class="shrink-0 {section === item.id ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
         <span class="truncate {expanded ? '' : 'md:hidden'}">{item.label}</span>
         {#if !expanded}
           <span class="pointer-events-none hidden md:group-hover:flex items-center absolute left-[calc(100%+10px)] top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)] text-[12px] font-medium text-[var(--text-primary)] whitespace-nowrap shadow-[0_4px_12px_rgba(31,29,26,0.10)]">
@@ -85,14 +85,14 @@
     <button
       onclick={() => selectNav('trash')}
       aria-label="Trash"
-      class="group relative w-full h-[40px] flex items-center {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === 'trash'
-        ? 'bg-[var(--bg-active)] text-[var(--text-active)] font-semibold'
+      class="group relative w-full h-[36px] flex items-center {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === 'trash'
+        ? 'bg-[var(--accent-soft)] text-[var(--text-active)] font-semibold'
         : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] font-medium'}"
     >
       {#if section === 'trash'}
-        <span class="hidden md:block absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
+        <span class="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
       {/if}
-      <Trash2 size={20} strokeWidth={1.5} class="shrink-0 {section === 'trash' ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
+      <Trash2 size={17} strokeWidth={1.6} class="shrink-0 {section === 'trash' ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
       <span class="truncate {expanded ? '' : 'md:hidden'}">Trash</span>
       {#if !expanded}
         <span class="pointer-events-none hidden md:group-hover:flex items-center absolute left-[calc(100%+10px)] top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)] text-[12px] font-medium text-[var(--text-primary)] whitespace-nowrap shadow-[0_4px_12px_rgba(31,29,26,0.10)]">

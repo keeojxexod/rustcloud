@@ -79,6 +79,7 @@
 
   let showChecks = $derived(shiftHeld || checkedPaths.size > 0);
   let allChecked = $derived(items.length > 0 && checkedPaths.size === items.length);
+  let hasAnyShared = $derived(!trash && items.some((i) => i.hasShareLink || (i.sharedWith && i.sharedWith.length > 0) || i.sharedBy));
 
   function lazyLoadPreview(node, item) {
     if (trash || item.isDir || !isImage(item) || previewCache[item.path]) return {};
@@ -95,8 +96,8 @@
 
 <div class="w-full select-none">
   <!-- Column header bar -->
-  <div class="sticky top-0 z-10 h-[32px] px-4 bg-[var(--bg-surface)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)] select-none">
-    <div class="overflow-hidden shrink-0 flex items-center transition-[width,opacity] duration-150 {showChecks ? 'w-7 opacity-100' : 'w-0 opacity-0'}">
+  <div class="group/header sticky top-0 z-10 h-[32px] mx-2 px-2 bg-[var(--bg-surface)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)] select-none">
+    <div class="w-6 shrink-0 flex items-center justify-center transition-opacity duration-150 {showChecks ? 'opacity-100' : 'opacity-0 pointer-events-none'}">
       <input
         type="checkbox"
         checked={allChecked}
@@ -111,42 +112,44 @@
         {#if sortBy === 'name'}
           {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
         {:else}
-          <ArrowUpDown size={10} class="opacity-40" />
+          <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
         {/if}
       </button>
     </div>
     {#if trash}
       <div class="hidden lg:flex w-44 xl:w-56 items-center justify-start pr-3 whitespace-nowrap shrink-0">
-        <button onclick={() => onToggleSort('originalPath')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+        <button onclick={() => onToggleSort('originalPath')} class="group inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
           <span>Original path</span>
           {#if sortBy === 'originalPath'}
             {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
           {:else}
-            <ArrowUpDown size={10} class="opacity-40" />
+            <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
           {/if}
         </button>
       </div>
       <div class="hidden sm:block w-32 text-right whitespace-nowrap shrink-0">
-        <button onclick={() => onToggleSort('date')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+        <button onclick={() => onToggleSort('date')} class="group inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
           <span>Deleted</span>
           {#if sortBy === 'date'}
             {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
           {:else}
-            <ArrowUpDown size={10} class="opacity-40" />
+            <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
           {/if}
         </button>
       </div>
     {:else}
-      <div class="hidden md:flex w-32 items-center justify-end pr-3 whitespace-nowrap shrink-0">
-        <span>Shared</span>
-      </div>
+      {#if hasAnyShared}
+        <div class="hidden md:flex w-32 items-center justify-end pr-3 whitespace-nowrap shrink-0">
+          <span>Shared</span>
+        </div>
+      {/if}
       <div class="hidden sm:block w-28 text-right whitespace-nowrap shrink-0">
-        <button onclick={() => onToggleSort('date')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+        <button onclick={() => onToggleSort('date')} class="group inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
           <span>Modified</span>
           {#if sortBy === 'date'}
             {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
           {:else}
-            <ArrowUpDown size={10} class="opacity-40" />
+            <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
           {/if}
         </button>
       </div>
@@ -157,7 +160,7 @@
         {#if sortBy === 'size'}
           {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
         {:else}
-          <ArrowUpDown size={10} class="opacity-40" />
+          <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
         {/if}
       </button>
     </div>
@@ -207,7 +210,8 @@
       onclick={(e) => {
         if (e.shiftKey) {
           onToggleCheck(item.path, index, true);
-        } else if (e.ctrlKey || e.metaKey) {
+        } else if (e.ctrlKey || e.metaKey || checkedPaths.size > 0) {
+          onSelectItem(item);
           onToggleCheck(item.path, index, false);
         } else {
           onSelectItem(item);
@@ -216,16 +220,17 @@
       ondblclick={() => (item.isDir ? onOpenFolder(item) : onDoubleClickFile(item))}
       oncontextmenu={(e) => { e.preventDefault(); onContextMenu?.(e, item); }}
       onkeydown={(e) => e.key === 'Enter' && (item.isDir ? onOpenFolder(item) : onDoubleClickFile(item))}
-      class="w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] transition-all duration-150 ease-out cursor-pointer {isFocused && renamingPath !== item.path
-        ? 'bg-[var(--bg-selected)]/70 shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--accent)_55%,transparent)]'
-        : isFocused
-          ? 'bg-[var(--bg-selected)]/40'
-          : isChecked
-            ? 'bg-[var(--bg-selected)]'
-            : 'hover:bg-[var(--bg-hover)]'}"
+      class="rc-row relative w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] cursor-pointer {isFocused
+        ? 'bg-[var(--accent-soft)]'
+        : isChecked
+          ? 'bg-[var(--bg-selected)]'
+          : 'rc-row-hover'}"
     >
+      {#if isFocused && renamingPath !== item.path}
+        <span class="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
+      {/if}
       <div
-        class="overflow-hidden shrink-0 flex items-center transition-[width,opacity] duration-150 {showChecks ? 'w-7 opacity-100' : 'w-0 opacity-0'}"
+        class="w-6 shrink-0 flex items-center justify-center {showChecks ? 'rc-row-check' : 'opacity-0 pointer-events-none'} {isChecked || (showChecks && isFocused) ? 'rc-check-visible' : ''}"
         role="presentation"
         onclick={(e) => e.stopPropagation()}
         onkeydown={(e) => e.stopPropagation()}
@@ -268,7 +273,7 @@
             class="flex-1 max-w-sm h-[22px] leading-[22px] px-1 -ml-1 py-0 text-[13px] rounded-none border-0 shadow-[inset_0_0_0_1px_var(--accent)] bg-[var(--bg-surface)] text-[var(--text-primary)] select-text"
           />
         {:else}
-          <span class="truncate text-[var(--text-primary)] {item.isDir ? 'font-medium' : 'font-normal'}">{item.name}</span>
+          <span class="truncate text-[var(--text-primary)] font-normal">{item.name}</span>
         {/if}
         {#if item.favorite}
           <Star size={11} class="text-[var(--text-tertiary)]/35 shrink-0" fill="currentColor" />

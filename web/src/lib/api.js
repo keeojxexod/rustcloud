@@ -351,7 +351,8 @@ export function formatBytes(bytes) {
 }
 
 export function formatSizeParts(bytes, isDir = false) {
-  if (!bytes || bytes < 1024) return { num: '0', unit: 'KB' };
+  if (isDir && !bytes) return { num: '—', unit: '' };
+  if (!bytes || bytes < 1024) return { num: '< 1', unit: 'KB' };
   const kb = bytes / 1024;
   if (kb < 1000) return { num: String(Math.round(kb)), unit: 'KB' };
   const mb = kb / 1024;

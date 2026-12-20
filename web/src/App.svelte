@@ -349,7 +349,7 @@
   let section = $state('files'); // 'files' | 'recent' | 'favorites' | 'tags' | 'shares' | 'activity' | 'search'
   let typeFilter = $state('all'); // 'all' | 'images' | 'docs' | 'archives'
   let viewMode = $state('list'); // 'list' | 'grid'
-  let sidebarExpanded = $state(false);
+  let sidebarExpanded = $state(true);
   let inspectorOpen = $state(true);
   let selMenuOpen = $state(false);
   let mobileMenuOpen = $state(false);
@@ -621,6 +621,42 @@
     }
   }
 
+  function gridVerticalTarget(direction) {
+    const columns = window.innerWidth >= 1024 ? 5 : window.innerWidth >= 768 ? 4 : window.innerWidth >= 640 ? 3 : 2;
+    const currentPath = selectedItem?.path;
+    const folderIndex = folderItems.findIndex((item) => item.path === currentPath);
+    const fileIndex = fileItems.findIndex((item) => item.path === currentPath);
+
+    if (folderIndex >= 0) {
+      if (direction === 'down') {
+        const next = folderIndex + columns;
+        if (next < folderItems.length) return folderItems[next];
+        const column = folderIndex % columns;
+        return fileItems.length ? fileItems[Math.min(column, fileItems.length - 1)] : null;
+      }
+      const previous = folderIndex - columns;
+      return previous >= 0 ? folderItems[previous] : null;
+    }
+
+    if (fileIndex >= 0) {
+      if (direction === 'down') {
+        const next = fileIndex + columns;
+        return next < fileItems.length ? fileItems[next] : null;
+      }
+      const previous = fileIndex - columns;
+      if (previous >= 0) return fileItems[previous];
+      if (!folderItems.length) return null;
+      // The first file row is below the last folder row. Stay in the same
+      // column instead of jumping by a flat-list offset.
+      const column = fileIndex % columns;
+      const lastFolderRow = Math.floor((folderItems.length - 1) / columns) * columns;
+      let target = lastFolderRow + column;
+      if (target >= folderItems.length) target -= columns;
+      return folderItems[target] || folderItems[folderItems.length - 1] || null;
+    }
+    return null;
+  }
+
   onMount(() => {
     if (auth && user) applyHashRoute();
 
@@ -705,17 +741,21 @@
         e.preventDefault();
         const idx = displayedItems.findIndex((i) => i.path === selectedItem?.path);
         let nextIdx = idx < 0 ? 0 : idx;
+        let nextItem;
 
-        if (viewMode === 'grid' && idx >= 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-          const columns = window.innerWidth >= 1024 ? 5 : window.innerWidth >= 768 ? 4 : window.innerWidth >= 640 ? 3 : 2;
-          const delta = e.key === 'ArrowDown' ? columns : -columns;
-          nextIdx = Math.max(0, Math.min(displayedItems.length - 1, idx + delta));
-        } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-          nextIdx = Math.min(displayedItems.length - 1, idx + 1);
+        if (viewMode === 'grid' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+          nextItem = gridVerticalTarget(e.key === 'ArrowDown' ? 'down' : 'up');
+          if (!nextItem) return;
+          nextIdx = displayedItems.findIndex((item) => item.path === nextItem.path);
         } else {
-          nextIdx = Math.max(0, idx <= 0 ? 0 : idx - 1);
+          if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+            nextIdx = Math.min(displayedItems.length - 1, idx + 1);
+          } else {
+            nextIdx = Math.max(0, idx <= 0 ? 0 : idx - 1);
+          }
+          nextItem = displayedItems[nextIdx];
         }
-        const nextItem = displayedItems[nextIdx];
+        if (!nextItem) return;
         if (e.shiftKey) {
           if (selectionAnchorIndex < 0) selectionAnchorIndex = idx >= 0 ? idx : nextIdx;
           const start = Math.min(selectionAnchorIndex, nextIdx);
@@ -744,6 +784,15 @@
                 scrollContainerEl.scrollTop -= cRect.top - (eRect.top - lookAhead);
               }
             }
+          }
+          // Keep DOM focus with the keyboard-current grid card. Otherwise the
+          // clicked card keeps :focus-visible and focus-within styling.
+          if (viewMode === 'grid' && selectedItem?.path === nextItem.path) {
+            requestAnimationFrame(() => {
+              if (selectedItem?.path !== nextItem.path) return;
+              const target = document.querySelector(`[data-path="${CSS.escape(nextItem.path)}"]`);
+              target?.focus({ preventScroll: true });
+            });
           }
         });
       } else if (section !== 'trash' && e.key === 'Enter' && selectedItem) {
@@ -1752,6 +1801,8 @@
       {user}
       {skin}
       {theme}
+      {sidebarExpanded}
+      onToggleSidebar={() => (sidebarExpanded = !sidebarExpanded)}
       bind:newMenuOpen
       bind:userMenuOpen
       bind:searchQuery
@@ -2319,6 +2370,7 @@
                 {fileItems}
                 {selectedItem}
                 {checkedPaths}
+                {alwaysShowChecks}
                 shiftHeld={alwaysShowChecks || ((shiftHeld || ctrlHeld) && !searchOpen)}
                 {renamingPath}
                 {previewCache}

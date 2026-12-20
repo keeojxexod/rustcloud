@@ -20,6 +20,8 @@
     Tag,
     Activity,
     Trash2,
+    PanelLeftClose,
+    PanelLeftOpen,
   } from 'lucide-svelte';
   import Logo from '../lib/Logo.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
@@ -28,6 +30,8 @@
     user,
     skin,
     theme,
+    sidebarExpanded = true,
+    onToggleSidebar,
     newMenuOpen = $bindable(false),
     userMenuOpen = $bindable(false),
     searchQuery = $bindable(''),
@@ -93,8 +97,38 @@
 </script>
 
 <header class="h-[54px] w-full shrink-0 bg-[var(--bg-header)] text-[var(--text-header)] select-none z-30">
-  <div class="relative max-w-[1312px] mx-auto w-full h-full flex items-center justify-between px-4 gap-3">
-  <!-- Left: Mobile menu + Brand + New -->
+  <div class="relative max-w-[1312px] mx-auto w-full h-full flex items-center">
+  <!-- Left: Sidebar Header Zone (same width & background as sidebar, with continuous right divider) -->
+  <div class="hidden md:flex items-center {sidebarExpanded ? 'w-[224px] justify-between px-3.5' : 'w-[58px] justify-center px-1'} h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)]/55 shrink-0 transition-all duration-200">
+    {#if sidebarExpanded}
+      <button
+        type="button"
+        onclick={() => onGoHome?.()}
+        title="Go to Home"
+        class="flex items-center gap-2 min-w-0 cursor-pointer hover:opacity-80 transition-opacity"
+      >
+        <div class="text-[var(--accent)] shrink-0">
+          <Logo size={20} />
+        </div>
+        <span class="text-[15px] font-semibold tracking-tight truncate">Rustcloud</span>
+      </button>
+    {/if}
+    <button
+      type="button"
+      onclick={() => onToggleSidebar?.()}
+      title={sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
+      class="h-7 w-7 flex items-center justify-center rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 transition-colors"
+    >
+      {#if sidebarExpanded}
+        <PanelLeftClose size={16} strokeWidth={1.6} />
+      {:else}
+        <PanelLeftOpen size={16} strokeWidth={1.6} />
+      {/if}
+    </button>
+  </div>
+
+  <!-- Main Header Zone: Mobile menu + New (left) + Search (center) + Avatar (right) -->
+  <div class="flex-1 min-w-0 h-full flex items-center justify-between px-4 gap-3 relative">
   <div class="flex items-center gap-2.5 shrink-0">
     <button
       onclick={onOpenMobileMenu}
@@ -104,20 +138,8 @@
       <Menu size={19} />
     </button>
 
-    <button
-      type="button"
-      onclick={() => onGoHome?.()}
-      title="Go to Home"
-      class="hidden md:flex items-center gap-2 shrink-0 cursor-pointer hover:opacity-80 transition-opacity"
-    >
-      <div class="text-[var(--accent)]">
-        <Logo size={21} />
-      </div>
-      <span class="text-[15px] font-semibold tracking-tight">Rustcloud</span>
-    </button>
-
     {#if !isTrash}
-    <div class="relative new-btn-wrap shrink-0 md:ml-auto">
+    <div class="relative new-btn-wrap shrink-0">
       <button
         onclick={() => (newMenuOpen = !newMenuOpen)}
         title="Create or upload"
@@ -312,6 +334,7 @@
         </button>
       </div>
     {/if}
+  </div>
   </div>
   </div>
 </header>

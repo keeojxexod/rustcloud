@@ -129,12 +129,6 @@
           <span class="text-[var(--text-primary)] tabular-nums">{formatBytes(multiTotalSize)}</span>
         </div>
       </div>
-      <button
-        onclick={onClearChecks}
-        class="h-8 px-3 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer text-center"
-      >
-        Clear selection
-      </button>
     </div>
   {:else if !selectedItem}
     <div class="p-4 flex flex-col items-start gap-1.5">

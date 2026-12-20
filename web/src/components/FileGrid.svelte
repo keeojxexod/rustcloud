@@ -10,6 +10,7 @@
     selectedItem = null,
     checkedPaths = new Set(),
     shiftHeld = false,
+    alwaysShowChecks = false,
     renamingPath = '',
     previewCache = {},
     onToggleCheck,
@@ -76,7 +77,33 @@
     return name.slice(dot + 1).toUpperCase().slice(0, 5);
   }
 
-  let showChecks = $derived(shiftHeld || checkedPaths.size > 0);
+  let showChecks = $derived(shiftHeld || alwaysShowChecks || checkedPaths.size > 0);
+  let hoveredPath = $state('');
+  let focusedPath = $state('');
+
+  function checkVisible(item, isChecked, isFocused) {
+    return isChecked || alwaysShowChecks || (showChecks && (
+      isFocused || hoveredPath === item.path || focusedPath === item.path
+    ));
+  }
+
+  function onCardMouseEnter(item) {
+    hoveredPath = item.path;
+  }
+
+  function onCardMouseLeave(item) {
+    if (hoveredPath === item.path) hoveredPath = '';
+  }
+
+  function onCardFocusIn(item) {
+    focusedPath = item.path;
+  }
+
+  function onCardFocusOut(event, item) {
+    if (!event.currentTarget.contains(event.relatedTarget) && focusedPath === item.path) {
+      focusedPath = '';
+    }
+  }
 
   function lazyLoadPreview(node, item) {
     if (trash || !isImage(item) || previewCache[item.path]) return {};
@@ -112,31 +139,37 @@
           data-testid={trash ? item.name : undefined}
           onclick={(e) => {
             if (e.shiftKey) onToggleCheck(item.path, index, true);
-            else if (e.ctrlKey || e.metaKey) onToggleCheck(item.path, index, false);
+            else if (e.ctrlKey || e.metaKey || checkedPaths.size > 0) { onSelectItem(item); onToggleCheck(item.path, index, false); }
             else onSelectItem(item);
           }}
           ondblclick={() => onOpenFolder(item)}
           oncontextmenu={(e) => { e.preventDefault(); onContextMenu?.(e, item); }}
           onkeydown={(e) => e.key === 'Enter' && onOpenFolder(item)}
-          class="relative h-10 flex items-center gap-2.5 px-3 rounded-[10px] text-[13px] font-medium text-left truncate cursor-pointer transition-shadow {isFocused && renamingPath !== item.path
-            ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)] bg-[var(--bg-selected)]/60'
-            : isFocused
-              ? 'bg-[var(--bg-selected)]/40 shadow-[0_1px_2px_rgba(0,0,0,0.04)]'
-              : isChecked
-                ? 'bg-[var(--bg-selected)]'
-                : 'bg-[var(--bg-subtle)]/75 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_0_0_1px_var(--border-subtle)] hover:bg-[var(--bg-hover)]'}"
+          onmouseenter={() => onCardMouseEnter(item)}
+          onmouseleave={() => onCardMouseLeave(item)}
+          onfocusin={() => onCardFocusIn(item)}
+          onfocusout={(e) => onCardFocusOut(e, item)}
+          class="group relative h-10 flex items-center gap-2.5 px-3 rounded-[10px] text-[13px] font-medium text-left truncate cursor-pointer transition-shadow focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 {isFocused
+            ? 'bg-[var(--accent-soft)] ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+            : isChecked
+              ? 'bg-[var(--bg-selected)] ring-2 ring-[var(--border-strong)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+              : 'bg-[var(--bg-subtle)]/75 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_0_0_1px_var(--border-subtle)]'} {hoveredPath === item.path && !isFocused && !isChecked ? 'rc-grid-card-hover rc-folder-card-hover' : ''}"
         >
-          {#if showChecks}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <input
-              type="checkbox"
-              checked={isChecked}
-              onclick={(e) => { e.stopPropagation(); onToggleCheck(item.path, index, e.shiftKey); }}
-              onchange={() => {}}
-              class="w-3.5 h-3.5 rounded border-[var(--border-color)] accent-[var(--accent)] cursor-pointer shrink-0"
-            />
-          {/if}
-          <Folder size={15} strokeWidth={1.15} class="text-[var(--accent)] shrink-0" fill="currentColor" fill-opacity="0.12" />
+          <div class="w-4 h-4 flex items-center justify-center shrink-0">
+            {#if checkVisible(item, isChecked, isFocused)}
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <input
+                type="checkbox"
+                checked={isChecked}
+                onclick={(e) => { e.stopPropagation(); onToggleCheck(item.path, index, e.shiftKey); }}
+                onchange={() => {}}
+                class="w-3.5 h-3.5 rounded border-[var(--border-color)] accent-[var(--accent)] cursor-pointer shrink-0"
+                aria-label="Select {item.name}"
+              />
+            {:else}
+              <Folder size={15} strokeWidth={1.15} class="text-[var(--accent)] shrink-0" fill="currentColor" fill-opacity="0.12" />
+            {/if}
+          </div>
           {#if renamingPath === item.path}
             <input
               bind:this={renameEl}
@@ -183,31 +216,38 @@
           use:lazyLoadPreview={item}
           onclick={(e) => {
             if (e.shiftKey) onToggleCheck(item.path, folderItems.length + index, true);
-            else if (e.ctrlKey || e.metaKey) onToggleCheck(item.path, folderItems.length + index, false);
+            else if (e.ctrlKey || e.metaKey || checkedPaths.size > 0) { onSelectItem(item); onToggleCheck(item.path, folderItems.length + index, false); }
             else onSelectItem(item);
           }}
           ondblclick={() => onDoubleClickFile(item)}
           oncontextmenu={(e) => { e.preventDefault(); onContextMenu?.(e, item); }}
           onkeydown={(e) => e.key === 'Enter' && onDoubleClickFile(item)}
-          class="relative h-full rounded-[10px] overflow-hidden cursor-pointer transition-shadow {isFocused && renamingPath !== item.path
-            ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)] bg-[var(--bg-selected)]/60 shadow-sm'
-            : isFocused
-              ? 'bg-[var(--bg-selected)]/40 shadow-[0_1px_2px_rgba(0,0,0,0.04)]'
-              : isChecked
-                ? 'bg-[var(--bg-selected)]'
-                : 'bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_0_0_1px_var(--border-subtle)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.06),0_0_0_1px_var(--border-color)]'}"
+          onmouseenter={() => onCardMouseEnter(item)}
+          onmouseleave={() => onCardMouseLeave(item)}
+          onfocusin={() => onCardFocusIn(item)}
+          onfocusout={(e) => onCardFocusOut(e, item)}
+          class="group relative h-full rounded-[10px] overflow-hidden cursor-pointer transition-shadow focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 {isFocused
+            ? 'bg-[var(--accent-soft)] ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+            : isChecked
+              ? 'bg-[var(--bg-selected)] ring-2 ring-[var(--border-strong)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+              : 'bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_0_0_1px_var(--border-subtle)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.06),0_0_0_1px_var(--border-color)]'} {hoveredPath === item.path && !isFocused && !isChecked ? 'rc-grid-card-hover' : ''}"
         >
-          {#if showChecks}
+          {#if checkVisible(item, isChecked, isFocused)}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <input
               type="checkbox"
               checked={isChecked}
               onclick={(e) => { e.stopPropagation(); onToggleCheck(item.path, folderItems.length + index, e.shiftKey); }}
               onchange={() => {}}
-              class="absolute top-2 left-2 z-10 w-4 h-4 rounded border-[var(--border-color)] accent-[var(--accent)] cursor-pointer shadow-xs"
+              class="absolute top-2 left-2 z-10 w-4 h-4 rounded border border-white/90 bg-black/35 backdrop-blur-[4px] accent-[var(--accent)] cursor-pointer shadow-xs"
+              aria-label="Select {item.name}"
             />
           {/if}
-          <div class="h-[116px] flex items-center justify-center bg-[var(--bg-subtle)]/70">
+          <div class="rc-grid-card-preview relative h-[116px] flex items-center justify-center ring-1 ring-inset ring-black/8 dark:ring-white/10 {isFocused
+            ? 'bg-[var(--accent-soft)]'
+            : isChecked
+              ? 'bg-[var(--bg-selected)]'
+              : 'bg-[var(--bg-subtle)]/70'}">
             {#if isImage(item) && previewCache[item.path]}
               <img src={previewCache[item.path]} alt={item.name} class="w-full h-full object-cover" />
             {:else if isImage(item)}
@@ -216,6 +256,9 @@
               <div class="px-3 py-1.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] text-[13px] font-semibold tracking-wider text-[var(--text-secondary)]">
                 {fileExtBadge(item.name)}
               </div>
+            {/if}
+            {#if isChecked}
+              <div class="pointer-events-none absolute inset-0 bg-[var(--border-strong)]/40" aria-hidden="true"></div>
             {/if}
           </div>
           <div class="px-2.5 py-2 border-t border-[var(--border-subtle)] text-left flex items-center gap-1.5 min-w-0">
