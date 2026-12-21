@@ -1,5 +1,5 @@
 <script>
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
 
   const INTERACTIVE = 'button, a[href], input, select, textarea, [role="button"], [role="link"], [role="switch"], [tabindex]:not([tabindex="-1"])';
   const SHOW_DELAY = 2000;
@@ -10,6 +10,7 @@
   let x = $state(0);
   let y = $state(0);
   let above = $state(true);
+  let right = $state(false);
   let tooltipEl = $state(null);
   let activeTarget = null;
   let pendingTarget = null;
@@ -20,6 +21,7 @@
   }
 
   function readLabel(element) {
+    const explicitTooltip = element.hasAttribute('data-tooltip');
     const title = element.getAttribute('title');
     if (title) {
       element.setAttribute('data-tooltip', title);
@@ -35,7 +37,7 @@
 
     // A visible caption already explains the control; repeating it is noise.
     const visibleText = normalize(element.textContent);
-    if (visibleText && visibleText.toLocaleLowerCase() === label.toLocaleLowerCase()) return '';
+    if (!explicitTooltip && visibleText && visibleText.toLocaleLowerCase() === label.toLocaleLowerCase()) return '';
     return label.slice(0, 160);
   }
 
@@ -59,7 +61,19 @@
   function position(target) {
     if (!visible || activeTarget !== target) return;
     const rect = target.getBoundingClientRect();
-    const width = tooltipEl?.getBoundingClientRect().width || 160;
+    const tooltipRect = tooltipEl?.getBoundingClientRect();
+    const width = tooltipRect?.width || 160;
+    const height = tooltipRect?.height || 28;
+    const placement = target.getAttribute('data-tooltip-placement');
+    right = placement === 'right' || (!placement && target.closest('aside') !== null);
+
+    if (right) {
+      const maxLeft = Math.max(8, window.innerWidth - width - 8);
+      x = rect.right + 8 <= maxLeft ? rect.right + 8 : Math.max(8, rect.left - width - 8);
+      y = Math.max(height / 2 + 8, Math.min(window.innerHeight - height / 2 - 8, rect.top + rect.height / 2));
+      return;
+    }
+
     const maxLeft = Math.max(8, window.innerWidth - width - 8);
     x = Math.max(8, Math.min(maxLeft, rect.left + rect.width / 2 - width / 2));
     above = rect.top >= 44;
@@ -81,7 +95,7 @@
     }
 
     pendingTarget = target;
-    const delay = SHOW_DELAY;
+    const delay = Number(target.getAttribute('data-tooltip-delay')) || SHOW_DELAY;
     showTimer = setTimeout(() => {
       showTimer = null;
       if (pendingTarget !== target) return;
@@ -101,7 +115,7 @@
   function hide(event) {
     const related = event?.relatedTarget;
     if (related instanceof Node && (activeTarget?.contains(related) || pendingTarget?.contains(related))) return;
-    visible = false;
+    untrack(() => { visible = false; });
     activeTarget = null;
     cancelPending();
   }
@@ -155,7 +169,7 @@
     bind:this={tooltipEl}
     role="tooltip"
     class="rc-tooltip"
-    style="left: {x}px; top: {y}px; transform: {above ? 'translateY(-100%)' : 'translateY(0)'};"
+    style="left: {x}px; top: {y}px; transform: {right ? 'translateY(-50%)' : above ? 'translateY(-100%)' : 'translateY(0)'};"
   >{text}</div>
 {/if}
 

@@ -401,20 +401,22 @@ impl MimeFilter {
             return true;
         }
         let mime = if is_dir {
-            "httpd/unix-directory"
+            "httpd/unix-directory".to_lowercase()
         } else {
-            crate::util::guess_mime(name)
+            crate::util::guess_mime(name).to_lowercase()
         };
-        let exact_ok = self.exact.is_empty() || self.exact.iter().any(|m| m == mime);
+        let exact_ok = self.exact.is_empty()
+            || self.exact.iter().any(|m| m.eq_ignore_ascii_case(&mime));
         let prefix_ok = self.prefix.is_empty()
-            || self
-                .prefix
-                .iter()
-                .any(|p| mime.starts_with(&format!("{}/", p.trim_end_matches('/'))));
+            || self.prefix.iter().any(|p| {
+                let prefix = p.trim_end_matches('/').to_lowercase();
+                mime.starts_with(&format!("{prefix}/"))
+            });
         exact_ok && prefix_ok
     }
 }
 
+#[cfg(test)]
 fn search_index_db(
     db: &rusqlite::Connection,
     user: &str,
@@ -425,6 +427,22 @@ fn search_index_db(
     order: SearchOrder,
     mime: &MimeFilter,
 ) -> (Vec<serde_json::Value>, bool, Option<usize>) {
+    let (entries, has_more, cursor, _, _) = search_index_db_page(
+        db, user, user_root, term_lc, limit, offset, order, mime,
+    );
+    (entries, has_more, cursor)
+}
+
+fn search_index_db_page(
+    db: &rusqlite::Connection,
+    user: &str,
+    user_root: &Path,
+    term_lc: &str,
+    limit: usize,
+    offset: usize,
+    order: SearchOrder,
+    mime: &MimeFilter,
+) -> (Vec<serde_json::Value>, bool, Option<usize>, usize, usize) {
     let root_str = user_root.to_string_lossy();
     let prefix = if root_str.ends_with(['/', '\\']) {
         format!("{root_str}%")
@@ -478,13 +496,15 @@ fn search_index_db(
         let ord = if order.desc { ord.reverse() } else { ord };
         ord.then_with(|| a.1.cmp(&b.1))
     });
-    let has_more = matches.len() > offset + limit;
+    let total = matches.len();
+    let file_total = matches.iter().filter(|entry| !entry.0).count();
+    let has_more = total > offset + limit;
     let next_cursor = if has_more { Some(offset + limit) } else { None };
     let entries = matches
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|(is_dir, _nlc, name, rel, _size, _mtime)| {
+        .map(|(is_dir, _nlc, name, rel, size, mtime)| {
             let subline = match rel.rsplit_once('/') {
                 Some((parent, _)) => parent.to_string(),
                 None => String::new(),
@@ -499,13 +519,16 @@ fn search_index_db(
                 "subline": subline,
                 "resourceUrl": format!("/remote.php/dav/files/{user}/{encoded}"),
                 "resourceType": if is_dir { "collection" } else { "file" },
+                "size": size,
+                "mtime": mtime,
+                "mime": if is_dir { "httpd/unix-directory" } else { crate::util::guess_mime(&name) },
                 "icon": "",
                 "thumbnailUrl": "",
                 "rounded": false
             })
         })
         .collect();
-    (entries, has_more, next_cursor)
+    (entries, has_more, next_cursor, total, file_total)
 }
 
 /// GET /ocs/v2.php/search/providers/files/search?term=...&limit=30&cursor=0 — turbo SQLite search.
@@ -551,17 +574,19 @@ pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderM
     };
     let user_root = state.user_root(&user);
 
-    let (entries, is_paginated, cursor) = if term_lc.is_empty() {
-        (Vec::new(), false, None)
+    let (entries, is_paginated, cursor, total, file_total) = if term_lc.is_empty() {
+        (Vec::new(), false, None, 0, 0)
     } else {
         let db = state.db.lock().unwrap();
-        search_index_db(&db, &user, &user_root, &term_lc, limit, offset, order, &mime)
+        search_index_db_page(&db, &user, &user_root, &term_lc, limit, offset, order, &mime)
     };
     ocs_response(
         serde_json::json!({
             "entries": entries,
             "isPaginated": is_paginated,
-            "cursor": cursor
+            "cursor": cursor,
+            "total": total,
+            "fileTotal": file_total
         }),
         &headers,
         &uri,
@@ -639,6 +664,13 @@ mod search_tests {
         assert_eq!(page1[0]["resourceType"], "collection");
         assert_eq!(page1[1]["title"], "report-1.txt");
         assert_eq!(page1[1]["resourceUrl"], "/remote.php/dav/files/demo/report-1.txt");
+        assert_eq!(page1[1]["size"], 10);
+        assert_eq!(page1[1]["mtime"], 1);
+        let (_, _, _, total, file_total) = search_index_db_page(
+            &conn, "demo", root, "report", 2, 0, SearchOrder::default(), &MimeFilter::default(),
+        );
+        assert_eq!(total, 3);
+        assert_eq!(file_total, 2);
 
         let (page2, more2, cur2) = search_index_db(&conn, "demo", root, "report", 2, 2, SearchOrder::default(), &MimeFilter::default());
         assert_eq!(page2.len(), 1);
@@ -820,6 +852,10 @@ mod search_tests {
         // Exact MIME, several values are OR-ed; folders do not match.
         assert_eq!(
             titles(MimeFilter { exact: vec!["image/png".into()], prefix: vec![] }),
+            vec!["a.png"]
+        );
+        assert_eq!(
+            titles(MimeFilter { exact: vec!["IMAGE/PNG".into()], prefix: vec![] }),
             vec!["a.png"]
         );
         assert_eq!(

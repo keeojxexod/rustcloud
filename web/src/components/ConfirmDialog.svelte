@@ -37,7 +37,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-[100] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+    class="rc-modal-overlay fixed inset-0 z-[100] flex items-center justify-center p-4"
     onclick={() => !loading && onClose?.()}
   >
     <div
@@ -46,10 +46,10 @@
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
       aria-describedby="confirm-dialog-message"
-      class="w-full max-w-[420px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl p-5 text-left select-none"
+      class="rc-modal-panel w-full max-w-[420px] border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl text-left select-none overflow-hidden"
       onclick={(event) => event.stopPropagation()}
     >
-      <div class="flex items-start justify-between gap-3">
+      <div class="rc-modal-header justify-between">
         <h2 id="confirm-dialog-title" class="text-[16px] font-semibold text-[var(--text-primary)]">{title}</h2>
         <button
           type="button"
@@ -62,8 +62,8 @@
           <X size={16} />
         </button>
       </div>
-      <p id="confirm-dialog-message" class="mt-3 text-[13px] leading-5 text-[var(--text-secondary)] whitespace-pre-line">{message}</p>
-      <div class="mt-5 flex justify-end gap-2">
+      <p id="confirm-dialog-message" class="px-4 pt-4 text-[13px] leading-5 text-[var(--text-secondary)] whitespace-pre-line">{message}</p>
+      <div class="px-4 pb-4 pt-5 flex justify-end gap-2">
         <button
           type="button"
           bind:this={cancelButton}

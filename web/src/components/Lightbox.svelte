@@ -4,6 +4,9 @@
 
   let {
     items = [],
+    totalItems = undefined,
+    hasMore = false,
+    onLoadMore,
     currentIndex = -1,
     previewCache = {},
     fullImageCache = {},
@@ -11,14 +14,18 @@
     isImage = () => false,
     getFileUrl,
     onLoadFull,
+    onDownload,
     onChangeIndex,
     onOpenFolder,
     onClose,
   } = $props();
 
   let viewportWidth = $state(1280);
+  const LOAD_MORE_THRESHOLD = 10;
+  let lastLoadMoreIndex = -1;
 
   let item = $derived(currentIndex >= 0 && currentIndex < items.length ? items[currentIndex] : null);
+  let counterTotal = $derived(totalItems === undefined ? items.length : totalItems);
   let isImageItem = $derived(item ? isImage(item) : false);
   let displayUrl = $derived(
     item && isImageItem ? (fullImageCache[item.path] || previewCache[item.path] || '') : ''
@@ -64,6 +71,16 @@
   });
 
   $effect(() => {
+    const index = currentIndex;
+    const length = items.length;
+    if (!item || !hasMore || !onLoadMore || length === 0) return;
+    if (index >= Math.max(0, length - LOAD_MORE_THRESHOLD) && index !== lastLoadMoreIndex) {
+      lastLoadMoreIndex = index;
+      onLoadMore();
+    }
+  });
+
+  $effect(() => {
     if (item && isImageItem && !fullImageCache[item.path]) {
       onLoadFull?.(item);
     }
@@ -77,6 +94,14 @@
     }
   });
 
+  function handleDownload(event) {
+    event.stopPropagation();
+    if (onDownload) {
+      event.preventDefault();
+      onDownload(item);
+    }
+  }
+
   function prev() {
     if (items.length <= 1) return;
     onChangeIndex((currentIndex - 1 + items.length) % items.length);
@@ -84,6 +109,10 @@
 
   function next() {
     if (items.length <= 1) return;
+    if (currentIndex === items.length - 1 && hasMore) {
+      onLoadMore?.();
+      return;
+    }
     onChangeIndex((currentIndex + 1) % items.length);
   }
 
@@ -112,39 +141,40 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       onclick={(e) => e.stopPropagation()}
-      class="absolute top-0 left-0 right-0 h-12 px-4 flex items-center justify-between text-white/90 text-[13px] bg-gradient-to-b from-black/60 to-transparent"
+      class="absolute top-0 left-0 right-0 h-12 px-4 flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
     >
-      <div class="flex items-center gap-3 min-w-0 flex-1">
-        <nav aria-label="File path" class="flex items-center min-w-0 overflow-hidden">
+      <div class="flex items-center gap-3 min-w-0 flex-1 h-8">
+        <nav aria-label="File path" class="flex items-center min-w-0 overflow-hidden h-8">
           {#each breadcrumbs as crumb, index}
             {#if index > 0}
               <ChevronRight size={12} class="text-white/35 shrink-0" />
             {/if}
             {#if crumb.ellipsis}
-              <span class="px-1 text-white/45 shrink-0">...</span>
+              <span class="px-1 text-white/45 shrink-0 h-8 inline-flex items-center">...</span>
             {:else if crumb.isFile}
-              <span class="max-w-[220px] truncate font-medium text-white/90">{crumb.name}</span>
+              <span class="rc-preview-current max-w-[220px] truncate font-medium text-white/90 h-8 inline-flex items-center">{crumb.name}</span>
             {:else}
               <button
                 type="button"
                 onclick={(e) => { e.stopPropagation(); onOpenFolder?.(crumb.path); }}
-                class="max-w-[180px] truncate px-1 py-0.5 rounded text-white/65 hover:text-white hover:bg-white/10 cursor-pointer"
+                class="rc-preview-breadcrumb max-w-[180px] truncate px-1.5 h-8 inline-flex items-center rounded-md text-white/70 cursor-pointer"
               >{crumb.name}</button>
             {/if}
           {/each}
         </nav>
-        {#if items.length > 1}
-          <span class="text-white/50 text-xs tabular-nums shrink-0">{currentIndex + 1} / {items.length}</span>
+        {#if counterTotal > 1}
+          <span class="text-white/50 text-[13px] tabular-nums shrink-0 h-8 inline-flex items-center">{currentIndex + 1} / {counterTotal}</span>
         {/if}
         {#if isLoadingFull}
-          <span class="text-white/50 text-xs shrink-0">Loading full image...</span>
+          <span class="text-white/50 text-[13px] shrink-0 h-8 inline-flex items-center">Loading full image...</span>
         {/if}
       </div>
-      <div class="flex items-center gap-1.5 shrink-0">
+      <div class="flex items-center gap-1.5 shrink-0 h-8">
         <a
           href={downloadUrl}
           download={item.name}
-          class="h-8 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent-on-solid)]"
+          onclick={handleDownload}
+          class="rc-preview-download h-8 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent-on-solid)]"
         >
           <Download size={13} />
           <span class="hidden sm:inline">Download</span>
@@ -152,7 +182,7 @@
         <button
           onclick={onClose}
           title="Close (Esc)"
-          class="h-8 w-8 rounded-md bg-white/10 hover:bg-white/20 inline-flex items-center justify-center cursor-pointer"
+          class="rc-preview-close h-8 w-8 rounded-md bg-white/10 hover:bg-white/20 inline-flex items-center justify-center cursor-pointer"
         >
           <X size={16} />
         </button>
@@ -184,12 +214,18 @@
           <div class="text-white/60 text-sm">Loading image...</div>
         {/if}
       {:else}
-        <div class="w-44 h-52 rounded-xl border border-white/15 bg-white/10 flex flex-col items-center justify-center gap-3 p-4 text-center">
+        <a
+          href={downloadUrl}
+          download={item.name}
+          aria-label={`Download ${item.name}`}
+          onclick={handleDownload}
+          class="w-44 h-52 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 flex flex-col items-center justify-center gap-3 p-4 text-center cursor-pointer"
+        >
           <div class="px-3 py-2 rounded-md bg-white/10 text-white/85 text-lg font-semibold tracking-wider">
             {fileExtension}
           </div>
-          <div class="max-w-full truncate text-white/50 text-xs" title={item.name}>{item.name}</div>
-        </div>
+          <div class="max-w-full truncate text-white/50 hover:text-white text-xs" title={item.name}>{item.name}</div>
+        </a>
       {/if}
     {/key}
 
@@ -204,3 +240,70 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .rc-preview-breadcrumb {
+    position: relative;
+    transition: color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+  }
+  .rc-preview-breadcrumb::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    bottom: 2px;
+    height: 1px;
+    border-radius: 9999px;
+    background: var(--accent);
+    opacity: 0;
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition: transform 180ms ease, opacity 180ms ease;
+    pointer-events: none;
+  }
+  .rc-preview-breadcrumb:hover,
+  .rc-preview-breadcrumb:focus-visible {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    outline: none;
+  }
+  .rc-preview-breadcrumb:hover::after,
+  .rc-preview-breadcrumb:focus-visible::after {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+  .rc-preview-current {
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.35);
+  }
+  .rc-preview-download {
+    border: 1px solid transparent;
+    box-shadow: none;
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .rc-preview-download:hover,
+  .rc-preview-download:focus-visible {
+    transform: none;
+    border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+    outline: none;
+  }
+  .rc-preview-download:active {
+    transform: none;
+  }
+  .rc-preview-close {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  }
+  .rc-preview-close:hover,
+  .rc-preview-close:focus-visible {
+    background: rgba(255, 255, 255, 0.2);
+    border-color: rgba(255, 255, 255, 0.35);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
+    transform: scale(1.06);
+    outline: none;
+  }
+  .rc-preview-close:active {
+    transform: scale(0.94);
+  }
+</style>

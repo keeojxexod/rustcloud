@@ -1,5 +1,5 @@
 <script>
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     ChevronRight,
     ChevronDown,
@@ -24,12 +24,17 @@
     ArrowUp,
     ArrowDown,
     MoreHorizontal,
-    SlidersHorizontal,
     WifiOff,
     Tag,
     Clock,
     Star,
     Users,
+    Folder,
+    Image as ImageIcon,
+    AudioLines,
+    Video,
+    Archive,
+    FileText,
   } from 'lucide-svelte';
   import './lib/skins.css';
   import {
@@ -41,7 +46,7 @@
     moveItem,
     toggleFavorite,
     searchFiles,
-    searchFilesAll,
+    searchFilesPage,
     listShares,
     listSharedWithMe,
     searchSharees,
@@ -59,10 +64,16 @@
     addServerTag,
     removeServerTag,
     formatDate,
+    listFileVersions,
+    deleteFileVersion as deleteVersionRequest,
+    restoreFileVersion as restoreVersionRequest,
+    downloadFileVersion as downloadVersionRequest,
   } from './lib/api.js';
   import { sortItems } from './lib/sort.js';
+  import { FILE_TYPE_FILTERS, fileTypeMatches, fileTypeMime } from './lib/fileTypes.js';
   import Login from './components/Login.svelte';
   import Topbar from './components/Topbar.svelte';
+  import Breadcrumbs from './components/Breadcrumbs.svelte';
   import SidebarHeader from './components/SidebarHeader.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import FileList from './components/FileList.svelte';
@@ -79,6 +90,16 @@
   import DetailsModal from './components/DetailsModal.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import TrashInspector from './components/TrashInspector.svelte';
+
+  const FILE_TYPE_ICONS = {
+    all: LayoutGrid,
+    folders: Folder,
+    images: ImageIcon,
+    audio: AudioLines,
+    video: Video,
+    archives: Archive,
+    docs: FileText,
+  };
 
   const accentIds = new Set([
     'cobalt', 'sky', 'teal', 'emerald', 'indigo', 'violet',
@@ -104,6 +125,7 @@
     clearTimeout(scrollHideTimer);
     scrollHideTimer = setTimeout(() => { isScrolling = false; }, 900);
     if (marqueeSession?.active) queueMarqueeSelectionUpdate();
+    loadSearchMoreIfNeeded();
   }
 
   // Rubber-band (marquee) selection box. The session keeps content coordinates
@@ -350,11 +372,6 @@
     };
     marqueeAutoScrollFrame = requestAnimationFrame(step);
   }
-  let dateFilter = $state('any'); // 'any' | 'today' | '7d' | '30d'
-  let sizeFilter = $state('any'); // 'any' | 'small' | 'large'
-  let statusFilter = $state('any'); // 'any' | 'favorites' | 'folders'
-  let extraFilterOpen = $state(false);
-  let hasExtraFilters = $derived(dateFilter !== 'any' || sizeFilter !== 'any' || statusFilter !== 'any');
   let user = $state(localStorage.getItem('rc_user') || '');
   let auth = $state(localStorage.getItem('rc_auth') || '');
 
@@ -363,7 +380,7 @@
 
   let currentPath = $state('');
   let section = $state('files'); // 'files' | 'recent' | 'favorites' | 'tags' | 'shares' | 'activity' | 'search'
-  let typeFilter = $state('all'); // 'all' | 'images' | 'docs' | 'archives'
+  let typeFilter = $state('all'); // all | folders | images | audio | video | archives | docs
   let viewMode = $state('list'); // 'list' | 'grid'
   let sidebarExpanded = $state(true);
   let inspectorOpen = $state(false);
@@ -379,14 +396,41 @@
   let activityList = $state([]);
   let itemActivity = $state([]);
   let loading = $state(false);
+  let showLoadingIndicator = $state(false);
+  let loadingIndicatorTimer;
+  let directoryLoadSequence = 0;
   let busy = $state(false);
   let isBusy = $derived(loading || busy);
+
+  $effect(() => {
+    clearTimeout(loadingIndicatorTimer);
+    showLoadingIndicator = false;
+    if (!loading) return;
+    loadingIndicatorTimer = setTimeout(() => {
+      if (loading) showLoadingIndicator = true;
+    }, 1000);
+    return () => clearTimeout(loadingIndicatorTimer);
+  });
   let creatingFolder = $state(false);
   let errorMsg = $state('');
 
   let searchQuery = $state('');
   let searchResults = $state([]);
   let searchListItems = $state([]);
+  let searchListCursor = $state(0);
+  let searchListTotal = $state(null);
+  let searchListFileTotal = $state(null);
+  let searchListHasMore = $state(false);
+  let searchListLoadingMore = $state(false);
+  let searchListLoading = $state(false);
+  let searchListError = $state('');
+  let searchListSequence = 0;
+  let searchListQuery = '';
+  let searchListSort = 'name';
+  let searchListDirection = 'asc';
+  let searchListMime = '';
+  let searchListRequestKey = '';
+  const SEARCH_PAGE_SIZE = 100;
   let searching = $state(false);
   let newMenuOpen = $state(false);
   let userMenuOpen = $state(false);
@@ -421,12 +465,17 @@
   let ctrlHeld = $state(false);
   let renamingPath = $state('');
   let scrollContainerEl = $state(null);
+  let mainEl = $state(null);
 
   // Virtual clipboard for Move / Paste
   let clipboardPaths = $state([]);
 
   let selectedItem = $state(null);
   let targetShares = $state([]);
+  let fileVersions = $state([]);
+  let versionsLoading = $state(false);
+  let versionsError = $state('');
+  let versionsSequence = 0;
   let shareLoading = $state(false);
   let copiedId = $state(null);
   let previewCache = $state({});
@@ -612,28 +661,57 @@
     };
   });
 
-  function syncUrl(sec, path) {
+  function syncUrl(sec, path, state = {}) {
     const clean = path ? path.split('/').map(encodeURIComponent).join('/') : '';
     const hash = sec === 'files' ? (clean ? `#/files/${clean}` : '#/files') : `#/${sec}`;
     if (window.location.hash !== hash) {
-      history.pushState(null, '', hash);
+      history.pushState({ ...state }, '', hash);
     }
   }
 
-  function applyHashRoute() {
+  function isParentPath(parentPath, childPath) {
+    if (!childPath || childPath === parentPath) return false;
+    return parentPath ? childPath.startsWith(`${parentPath}/`) : true;
+  }
+
+  function childPathFromParent(parentPath, childPath) {
+    if (!isParentPath(parentPath, childPath)) return null;
+    const prefix = parentPath ? `${parentPath}/` : '';
+    const first = childPath.slice(prefix.length).split('/')[0];
+    return first ? `${prefix}${first}` : null;
+  }
+
+  function markCurrentEntryReturn(childPath) {
+    history.replaceState(
+      { ...(history.state || {}), returnSelection: childPath },
+      '',
+      window.location.href,
+    );
+  }
+
+  function applyHashRoute(fromHistory = false) {
+    const previousSection = section;
+    const previousPath = currentPath;
+    const loadFilesRoute = (path) => {
+      const restorePath = fromHistory && previousSection === 'files' && isParentPath(path, previousPath)
+        ? history.state?.returnSelection || null
+        : null;
+      section = 'files';
+      loadDirectory(path, null, false, {
+        restorePath,
+        updateUrl: !fromHistory,
+      });
+    };
     const raw = (window.location.hash || '').replace(/^#\/?/, '');
     if (!raw || raw === 'files') {
-      section = 'files';
-      loadDirectory('');
+      loadFilesRoute('');
     } else if (raw.startsWith('files/')) {
       const p = raw.slice('files/'.length).split('/').map(decodeURIComponent).join('/');
-      section = 'files';
-      loadDirectory(p);
+      loadFilesRoute(p);
     } else if (['recent', 'favorites', 'tags', 'shares', 'shared_others', 'shared_me', 'activity', 'trash'].includes(raw)) {
       switchSection(raw);
     } else {
-      section = 'files';
-      loadDirectory('');
+      loadFilesRoute('');
     }
   }
 
@@ -680,17 +758,52 @@
     return null;
   }
 
+  function blockMainWindowKeys(e) {
+    const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || previewIndex >= 0;
+    if (!modalOpen || e.key === 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  $effect(() => {
+    const item = selectedItem;
+    const shouldLoad = Boolean(
+      auth && user && inspectorOpen && item && !item.isDir && item.fileId &&
+      section !== 'trash' && section !== 'shares' && section !== 'activity' && checkedPaths.size <= 1,
+    );
+    untrack(() => {
+      if (!shouldLoad) {
+        versionsSequence += 1;
+        fileVersions = [];
+        versionsLoading = false;
+        versionsError = '';
+        return;
+      }
+      loadFileVersions(item);
+    });
+  });
+
   onMount(() => {
     if (auth && user) applyHashRoute();
 
-    const onHashChange = () => {
-      if (auth && user) applyHashRoute();
+    let historyNavigation = false;
+    const onPopState = () => {
+      historyNavigation = true;
+      if (auth && user) applyHashRoute(true);
+      setTimeout(() => { historyNavigation = false; }, 0);
     };
+    const onHashChange = () => {
+      if (historyNavigation) return;
+      if (auth && user) applyHashRoute(false);
+    };
+    window.addEventListener('popstate', onPopState);
     window.addEventListener('hashchange', onHashChange);
 
     const onKeyDown = (e) => {
       if (e.key === 'Shift') shiftHeld = true;
       if (e.key === 'Control' || e.key === 'Meta') ctrlHeld = true;
+      const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || previewIndex >= 0;
+      if (modalOpen && e.key !== 'Escape') return;
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
         e.preventDefault();
         const searchInput = document.querySelector('.rc-search-input');
@@ -858,7 +971,6 @@
       if (newMenuOpen && !e.target.closest('.new-btn-wrap')) newMenuOpen = false;
       if (sortMenuOpen && !e.target.closest('.sort-menu-wrap')) sortMenuOpen = false;
       if (filterMenuOpen && !e.target.closest('.filter-menu-wrap')) filterMenuOpen = false;
-      if (extraFilterOpen && !e.target.closest('.extra-filter-wrap')) extraFilterOpen = false;
       if (actionMoreOpen && !e.target.closest('.action-more-wrap')) actionMoreOpen = false;
       if (selMenuOpen && !e.target.closest('.sel-menu-wrap')) selMenuOpen = false;
     };
@@ -868,6 +980,7 @@
     window.addEventListener('blur', onBlur);
     window.addEventListener('click', onDocClick);
     return () => {
+      window.removeEventListener('popstate', onPopState);
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
@@ -894,6 +1007,7 @@
   }
 
   function logout() {
+    directoryLoadSequence += 1;
     onMarqueeUp();
     auth = '';
     user = '';
@@ -912,17 +1026,48 @@
 
   const inFlightPreview = new Set();
   const inFlightFull = new Set();
+  const previewQueue = [];
+  const PREVIEW_CONCURRENCY = 4;
+  const PREVIEW_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp']);
+  let activePreviewRequests = 0;
 
-  async function ensurePreview(item) {
-    if (section === 'trash' || !item || item.isDir || !isImage(item) || previewCache[item.path] || inFlightPreview.has(item.path)) return;
-    inFlightPreview.add(item.path);
-    try {
-      const url = item.fileId ? `/index.php/core/preview?fileId=${item.fileId}&x=256&y=256` : fileUrl(item);
-      const blobUrl = await fetchPreviewBlob(auth, url);
-      if (blobUrl) previewCache = { ...previewCache, [item.path]: blobUrl };
-    } finally {
-      inFlightPreview.delete(item.path);
+  function canGeneratePreview(item) {
+    const extension = item?.name?.includes('.') ? item.name.split('.').pop().toLowerCase() : '';
+    return PREVIEW_EXTENSIONS.has(extension);
+  }
+
+  function previewUrl(item) {
+    // Path-based lookup also works for search results, which do not have a fileId.
+    // Encoding the complete file parameter keeps spaces and reserved characters intact.
+    const file = encodeURIComponent(`files/${user}/${item.path}`);
+    return `/index.php/core/preview?file=${file}&x=256&y=256`;
+  }
+
+  function pumpPreviewQueue() {
+    while (activePreviewRequests < PREVIEW_CONCURRENCY && previewQueue.length > 0) {
+      const item = previewQueue.shift();
+      if (!item || previewCache[item.path] || inFlightPreview.has(item.path)) continue;
+      inFlightPreview.add(item.path);
+      activePreviewRequests += 1;
+      fetchPreviewBlob(auth, previewUrl(item))
+        .then((blobUrl) => {
+          if (blobUrl) previewCache = { ...previewCache, [item.path]: blobUrl };
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlightPreview.delete(item.path);
+          activePreviewRequests -= 1;
+          pumpPreviewQueue();
+        });
     }
+  }
+
+  function ensurePreview(item) {
+    if (section === 'trash' || !item || item.isDir || !isImage(item) || !canGeneratePreview(item)
+      || previewCache[item.path] || inFlightPreview.has(item.path)
+      || previewQueue.some((queued) => queued.path === item.path)) return;
+    previewQueue.push(item);
+    pumpPreviewQueue();
   }
 
   async function ensureFullImage(item) {
@@ -936,16 +1081,40 @@
     }
   }
 
-  async function loadDirectory(path, folderObj = null, preserveSelection = false) {
+  async function loadFileVersions(item) {
+    const sequence = ++versionsSequence;
+    fileVersions = [];
+    versionsError = '';
+    if (!item?.fileId || item.isDir) {
+      versionsLoading = false;
+      return;
+    }
+    versionsLoading = true;
+    try {
+      const versions = await listFileVersions(auth, user, item.fileId, item.lastModified);
+      if (sequence !== versionsSequence) return;
+      fileVersions = versions;
+    } catch (err) {
+      if (sequence !== versionsSequence) return;
+      versionsError = err.message || 'Failed to load versions';
+    } finally {
+      if (sequence === versionsSequence) versionsLoading = false;
+    }
+  }
+
+  async function loadDirectory(path, folderObj = null, preserveSelection = false, options = {}) {
+    const sequence = ++directoryLoadSequence;
+    const restorePath = options.restorePath || null;
     const prevSelectedPath = preserveSelection ? selectedItem?.path : null;
     const prevChecked = preserveSelection ? new Set(checkedPaths) : null;
     const prevScrollTop = preserveSelection ? (scrollContainerEl?.scrollTop || 0) : 0;
     loading = !preserveSelection;
     errorMsg = '';
     currentPath = path;
-    syncUrl('files', path);
+    if (options.updateUrl !== false) syncUrl('files', path, options.historyState || {});
     newMenuOpen = false;
     if (!preserveSelection) {
+      items = [];
       checkedPaths = new Set();
       lastCheckedPath = '';
       if (folderObj) selectItem(folderObj);
@@ -960,6 +1129,7 @@
         listFiles(user, auth, path),
         allShares.length > 0 ? Promise.resolve(allShares) : listShares(auth).catch(() => []),
       ]);
+      if (sequence !== directoryLoadSequence) return;
       if (allShares.length === 0 && sharesList.length > 0) allShares = sharesList;
       const shareMap = new Map();
       for (const s of sharesList) {
@@ -985,14 +1155,25 @@
         if (scrollContainerEl) scrollContainerEl.scrollTop = prevScrollTop;
       } else {
         if (scrollContainerEl) scrollContainerEl.scrollTop = 0;
+        if (restorePath) {
+          const restoredIndex = items.findIndex((item) => item.path === restorePath);
+          if (restoredIndex >= 0) {
+            const restored = items[restoredIndex];
+            selectItem(restored);
+            selectionAnchorIndex = restoredIndex;
+            await tick();
+            document.querySelector(`[data-path="${CSS.escape(restored.path)}"]`)?.scrollIntoView({ block: 'nearest' });
+          }
+        }
       }
       if (result.quotaUsed > 0) quotaUsed = result.quotaUsed;
       if (result.quotaAvailable > 0) quotaAvailable = result.quotaAvailable;
     } catch (err) {
+      if (sequence !== directoryLoadSequence) return;
       errorMsg = err.message;
       addToast(err.message, 'error');
     } finally {
-      loading = false;
+      if (sequence === directoryLoadSequence) loading = false;
     }
   }
 
@@ -1001,8 +1182,24 @@
       selectItem(item);
       return;
     }
+    const fromFiles = section === 'files';
+    const fromPath = currentPath;
+    if (fromFiles && item.isDir && isParentPath(fromPath, item.path)) {
+      markCurrentEntryReturn(item.path);
+    }
     section = 'files';
-    loadDirectory(item.path);
+    loadDirectory(item.path, null, false, {
+      historyState: fromFiles && item.isDir && isParentPath(fromPath, item.path)
+        ? { openedFromFolder: true, fromPath }
+        : {},
+    });
+  }
+
+  function navigateFromBreadcrumb(path) {
+    const restorePath = history.state?.openedFromFolder
+      ? childPathFromParent(path, currentPath)
+      : null;
+    loadDirectory(path, null, false, { restorePath });
   }
 
   function closeImagePreview() {
@@ -1026,9 +1223,9 @@
       return;
     }
     inspectorOpen = true;
-    selectItem(item);
     const idx = previewItems.findIndex((i) => i.path === item.path);
     previewIndex = idx >= 0 ? idx : 0;
+    selectItem(item);
   }
 
   async function loadTrash(preserveSelection = false) {
@@ -1060,10 +1257,13 @@
   }
 
   async function switchSection(sec) {
+    directoryLoadSequence += 1;
     if (previewIndex >= 0) closeImagePreview();
     trashLoadSequence += 1;
     if (sec !== 'trash' && sortBy === 'originalPath') sortBy = 'name';
     section = sec;
+    if (sec !== 'files' && sec !== 'tags') items = [];
+    errorMsg = '';
     selectedTag = '';
     syncUrl(sec, sec === 'files' ? '' : currentPath);
     selectedItem = null;
@@ -1086,9 +1286,10 @@
     } else if (sec === 'recent') {
       loading = true;
       try {
-        items = await fetchRecentFiles(auth, 60);
+        const recent = await fetchRecentFiles(auth, 60);
+        if (section === sec) items = recent;
       } finally {
-        loading = false;
+        if (section === sec) loading = false;
       }
     } else if (sec === 'shares' || sec === 'shared_others' || sec === 'shared_me') {
       loading = true;
@@ -1098,6 +1299,7 @@
           listFiles(user, auth, '').catch(() => ({ items: [] })),
         ]);
         const metaByPath = new Map((rootRes.items || []).map((it) => [it.path, it]));
+        if (section !== sec) return;
         allShares = raw;
         const map = new Map();
         for (const s of raw) {
@@ -1124,7 +1326,7 @@
         }
         items = [...map.values()];
       } finally {
-        loading = false;
+        if (section === sec) loading = false;
       }
     } else if (sec === 'activity') {
       loading = true;
@@ -1134,7 +1336,6 @@
         loading = false;
       }
     } else if (sec === 'trash') {
-      if (statusFilter === 'favorites') statusFilter = 'any';
       if (sortBy === 'name' && sortDir === 'asc') {
         sortBy = 'date';
         sortDir = 'desc';
@@ -1169,7 +1370,7 @@
     targetShares = [];
     itemActivity = [];
     if (section === 'trash') return;
-    ensurePreview(item);
+    if (previewIndex < 0) ensurePreview(item);
     if (inspectorOpen) {
       loadInspectorDetails(item);
     }
@@ -1650,6 +1851,43 @@
     setTimeout(() => (copiedId = null), 1800);
   }
 
+  async function restoreVersion(version) {
+    const item = selectedItem;
+    if (!item || version.isCurrent) return;
+    const path = currentPath;
+    try {
+      await restoreVersionRequest(auth, user, item.fileId, version.timestamp, item.name);
+      addToast('Version restored', 'success');
+      if (selectedItem?.path === item.path && currentPath === path) {
+        await loadDirectory(path, null, true);
+      }
+    } catch (err) {
+      addToast(err.message || 'Failed to restore version', 'error');
+    }
+  }
+
+  async function deleteVersion(version) {
+    const item = selectedItem;
+    if (!item || version.isCurrent) return;
+    try {
+      await deleteVersionRequest(auth, user, item.fileId, version.timestamp);
+      addToast('Version deleted', 'success');
+      if (selectedItem?.path === item.path) await loadFileVersions(item);
+    } catch (err) {
+      addToast(err.message || 'Failed to delete version', 'error');
+    }
+  }
+
+  async function downloadVersion(version) {
+    const item = selectedItem;
+    if (!item) return;
+    try {
+      await downloadVersionRequest(auth, user, item.fileId, version.timestamp, item.name);
+    } catch (err) {
+      addToast(err.message || 'Failed to download version', 'error');
+    }
+  }
+
   let searchTimer;
   let searchSequence = 0;
   let searchError = $state('');
@@ -1682,44 +1920,174 @@
     }, 200);
   }
 
-  async function openSearchResultsList() {
-    const q = searchQuery.trim();
-    searchOpen = false;
-    section = 'search';
-    loading = true;
-    try {
-      const raw = q ? await searchFilesAll(auth, q) : [...searchResults];
-      searchListItems = raw.map((res) => {
-        const cleaned = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
-        let p = cleaned;
-        try { p = decodeURIComponent(cleaned); } catch {}
-        p = p.replace(/^\/+|\/+$/g, '');
-        return {
-          name: res.title || p.split('/').pop() || p,
-          path: p,
-          isDir: res.resourceType === 'collection',
-          size: res.size ?? 0,
-          lastModified: res.mtime ?? res.lastModified ?? null,
-          contentType: '',
-          fileId: '',
-          favorite: false,
-        };
-      });
-    } finally {
-      loading = false;
+  function searchResultDate(res) {
+    const value = res.mtime ?? res.lastModified;
+    if (value == null) return null;
+    if (value instanceof Date) return value;
+    if (typeof value === 'number') {
+      const milliseconds = Math.abs(value) >= 1_000_000_000_000 ? value : value * 1000;
+      return new Date(milliseconds);
+    }
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  function mapSearchResult(res) {
+    const cleaned = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
+    let p = cleaned;
+    try { p = decodeURIComponent(cleaned); } catch {}
+    p = p.replace(/^\/+|\/+$/g, '');
+    return {
+      name: res.title || p.split('/').pop() || p,
+      path: p,
+      isDir: res.resourceType === 'collection',
+      size: res.size ?? 0,
+      lastModified: searchResultDate(res),
+      contentType: res.mime || res.contentType || '',
+      fileId: res.fileId || res.fileid || '',
+      favorite: false,
+    };
+  }
+
+  function loadSearchMoreIfNeeded() {
+    const el = scrollContainerEl;
+    if (section !== 'search' || searchOpen || previewIndex >= 0 || searchListError || !el) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+      loadSearchResultsPage();
     }
   }
 
+  async function loadSearchResultsPage({ reset = false, query = searchQuery.trim(), sort = sortBy, direction = sortDir, type = typeFilter, allowInPreview = false } = {}) {
+    if (reset && !query) {
+      searchListSequence += 1;
+      searchListItems = searchResults.map((result) => result.resourceUrl ? mapSearchResult(result) : result);
+      searchListCursor = 0;
+      searchListTotal = null;
+      searchListFileTotal = null;
+      searchListHasMore = false;
+      searchListLoading = false;
+      searchListLoadingMore = false;
+      searchListError = '';
+      searchListMime = '';
+      loading = false;
+      return;
+    }
+    if (!query) return;
+
+    if (reset) {
+      const sequence = ++searchListSequence;
+      searchListRequestKey = JSON.stringify([query, sort, direction, type]);
+      searchListQuery = query;
+      searchListSort = sort;
+      searchListDirection = direction;
+      searchListMime = fileTypeMime(type);
+      searchListItems = [];
+      searchListCursor = 0;
+      searchListTotal = null;
+      searchListFileTotal = null;
+      searchListHasMore = false;
+      searchListLoading = true;
+      searchListLoadingMore = false;
+      searchListError = '';
+      loading = true;
+      try {
+        const page = await searchFilesPage(auth, query, {
+          limit: SEARCH_PAGE_SIZE,
+          cursor: 0,
+          sort,
+          direction,
+          mime: searchListMime,
+        });
+        if (sequence !== searchListSequence) return;
+        searchListItems = page.entries.map(mapSearchResult);
+        searchListCursor = page.cursor;
+        if (page.total != null) searchListTotal = page.total;
+        if (page.fileTotal != null) searchListFileTotal = page.fileTotal;
+        searchListHasMore = page.isPaginated && page.cursor != null && page.entries.length > 0;
+      } catch (err) {
+        if (sequence === searchListSequence) searchListError = err.message || 'Search failed. Try again.';
+      } finally {
+        if (sequence === searchListSequence) {
+          searchListLoading = false;
+          loading = false;
+          // A sort/filter change can leave the scroller at its old bottom position.
+          // Re-check after the first page instead of dropping that scroll event.
+          tick().then(() => {
+            if (sequence === searchListSequence && section === 'search') loadSearchMoreIfNeeded();
+          });
+        }
+      }
+      return;
+    }
+
+    if (previewIndex >= 0 && !allowInPreview) return;
+    if (searchListLoading || searchListLoadingMore || !searchListHasMore) return;
+    const sequence = searchListSequence;
+    const requestKey = searchListRequestKey;
+    const cursor = searchListCursor;
+    const requestQuery = searchListQuery;
+    const requestSort = searchListSort;
+    const requestDirection = searchListDirection;
+    const requestMime = searchListMime;
+    searchListLoadingMore = true;
+    searchListError = '';
+    try {
+      const page = await searchFilesPage(auth, requestQuery, {
+        limit: SEARCH_PAGE_SIZE,
+        cursor,
+        sort: requestSort,
+        direction: requestDirection,
+        mime: requestMime,
+      });
+      if (sequence !== searchListSequence || requestKey !== searchListRequestKey) return;
+      searchListItems = [...searchListItems, ...page.entries.map(mapSearchResult)];
+      searchListCursor = page.cursor;
+      if (page.total != null) searchListTotal = page.total;
+      if (page.fileTotal != null) searchListFileTotal = page.fileTotal;
+      searchListHasMore = page.isPaginated && page.cursor != null && page.entries.length > 0;
+    } catch (err) {
+      if (sequence === searchListSequence && requestKey === searchListRequestKey) {
+        searchListError = err.message || 'Failed to load more results.';
+      }
+    } finally {
+      if (sequence === searchListSequence) {
+        searchListLoadingMore = false;
+      }
+    }
+  }
+
+  function openSearchResultsList() {
+    searchOpen = false;
+    section = 'search';
+    selectedItem = null;
+    checkedPaths = new Set();
+    lastCheckedPath = '';
+  }
+
+  $effect(() => {
+    if (section !== 'search') {
+      searchListSequence += 1;
+      searchListLoading = false;
+      searchListLoadingMore = false;
+      searchListRequestKey = '';
+      return;
+    }
+    if (searchOpen) {
+      searchListRequestKey = '';
+      return;
+    }
+    const query = searchQuery.trim();
+    const sort = sortBy;
+    const direction = sortDir;
+    const type = typeFilter;
+    const key = JSON.stringify([query, sort, direction, type]);
+    if (key === searchListRequestKey) return;
+    searchListRequestKey = key;
+    untrack(() => loadSearchResultsPage({ reset: true, query, sort, direction, type }));
+  });
+
   function isImage(item) {
-    return item.contentType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(item.name);
-  }
-
-  function isDoc(item) {
-    return /\.(pdf|docx?|xlsx?|pptx?|txt|md|csv|rtf|odt)$/i.test(item.name);
-  }
-
-  function isArchive(item) {
-    return /\.(zip|rar|7z|tar|gz|bz2|xz|tgz)$/i.test(item.name);
+    return item.contentType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg|tiff?|avif|heic|heif|ico)$/i.test(item.name);
   }
 
   function fileUrl(item) {
@@ -1740,26 +2108,16 @@
         : list.filter((i) => (tagsMap[i.path] || []).length > 0);
     }
 
-    if (typeFilter === 'images') list = list.filter((i) => !i.isDir && isImage(i));
-    else if (typeFilter === 'docs') list = list.filter((i) => !i.isDir && isDoc(i));
-    else if (typeFilter === 'archives') list = list.filter((i) => !i.isDir && isArchive(i));
-
-    if (dateFilter !== 'any') {
-      const now = Date.now();
-      const maxAge = dateFilter === 'today' ? 86400e3 : dateFilter === '7d' ? 7 * 86400e3 : 30 * 86400e3;
-      list = list.filter((i) => {
-        const value = section === 'trash' ? i.deletedAt : i.lastModified;
-        return value && now - value.getTime() <= maxAge;
-      });
-    }
-    if (sizeFilter === 'small') list = list.filter((i) => !i.isDir && i.size < 1024 * 1024);
-    else if (sizeFilter === 'large') list = list.filter((i) => !i.isDir && i.size >= 50 * 1024 * 1024);
-    if (section !== 'trash' && statusFilter === 'favorites') list = list.filter((i) => i.favorite);
-    else if (statusFilter === 'folders') list = list.filter((i) => i.isDir);
+    // Search results are already filtered by MIME on the server. Other
+    // sections still use their loaded WebDAV metadata for local filtering.
+    if (section !== 'search' && typeFilter !== 'all') list = list.filter((i) => fileTypeMatches(i, typeFilter));
 
     if (section === 'recent') {
       return [...list].sort((a, b) => (b.lastModified?.getTime() || 0) - (a.lastModified?.getTime() || 0));
     }
+    // Search pages arrive in the server's requested order. Sorting only the
+    // loaded subset here would break the global order across pages.
+    if (section === 'search') return list;
     return sortItems(list, sortBy, sortDir, section === 'trash');
   });
 
@@ -1768,6 +2126,26 @@
   let fileItems = $derived(displayedItems.filter((i) => !i.isDir));
   let previewItems = $derived(displayedItems.filter((i) => !i.isDir));
   let checkedItems = $derived(displayedItems.filter((i) => checkedPaths.has(i.path)));
+
+  async function downloadItem(item) {
+    if (!item) return;
+    try {
+      const blobUrl = await fetchPreviewBlob(auth, fileUrl(item));
+      if (!blobUrl) {
+        addToast('Download failed', 'error');
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = item.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    } catch {
+      addToast('Download failed', 'error');
+    }
+  }
 
   async function downloadSelectedItems() {
     if (checkedItems.length === 0) return;
@@ -1818,13 +2196,23 @@
                   : 'All files'
   );
 
+  $effect(() => {
+    let title = 'Rustcloud';
+    if (auth && user) {
+      if (previewIndex >= 0 && selectedItem) title = selectedItem.name;
+      else if (section === 'files' && currentPath) title = currentPath.split('/').pop();
+      else if (section === 'tags' && selectedTag) title = `#${selectedTag}`;
+      else title = sectionTitle;
+      document.title = `${title} — Rustcloud`;
+    } else {
+      document.title = 'Rustcloud';
+    }
+  });
+
   const trashMode = $derived(section === 'trash');
   const sortOptions = $derived(trashMode
     ? [['name', 'Name'], ['originalPath', 'Original path'], ['date', 'Deleted'], ['size', 'Size']]
     : [['name', 'Name'], ['date', 'Modified'], ['size', 'Size']]);
-  const statusOptions = $derived(trashMode
-    ? [['any', 'All'], ['folders', 'Folders only']]
-    : [['any', 'All'], ['favorites', 'Favorites'], ['folders', 'Folders only']]);
   const sortLabel = $derived(sortBy === 'name'
     ? 'Name'
     : sortBy === 'originalPath' && trashMode
@@ -1832,37 +2220,23 @@
       : sortBy === 'date'
         ? trashMode ? 'Deleted' : 'Modified'
         : 'Size');
-  const dateFilterLabel = $derived(trashMode ? 'Deleted' : 'Modified');
+  const typeFilterLabel = $derived(FILE_TYPE_FILTERS.find((filter) => filter.id === typeFilter)?.label || 'All types');
 </script>
 
 {#snippet commandPanel()}
         <!-- Header command panel: breadcrumbs + view switch -->
         <div class="h-[46px] px-0 flex items-center justify-between gap-2 w-full min-w-0 {previewIndex >= 0 ? 'hidden' : ''}">
-              <div class="flex items-center gap-0.5 min-w-0 overflow-hidden">
-                <button
-                  onclick={() => {
-                    if (section === 'tags' && selectedTag) selectedTag = '';
-                    else if (section === 'files') loadDirectory('');
-                    else switchSection(section);
-                  }}
-                  class="rc-ctrl-hover rc-breadcrumb text-[14.5px] px-0 py-1.5 rounded-[6px] cursor-pointer whitespace-nowrap {(breadcrumbs().length === 0 && !selectedTag) ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}"
-                >
-                  {sectionTitle}
-                </button>
-                {#if section === 'tags' && selectedTag}
-                  <ChevronRight size={14} class="text-[var(--text-tertiary)]/50 shrink-0" />
-                  <span class="text-[14.5px] px-1.5 py-1 font-semibold truncate">#{selectedTag}</span>
-                {/if}
+              <div class="flex items-center gap-0.5 min-w-0 overflow-hidden flex-1 pl-2.5">
                 {#if section === 'files'}
-                  {#each breadcrumbs() as b, i}
+                  <Breadcrumbs rootLabel={sectionTitle} items={breadcrumbs()} onNavigate={navigateFromBreadcrumb} />
+                {:else}
+                  <span class="text-[14.5px] px-0 py-1.5 whitespace-nowrap {(breadcrumbs().length === 0 && !selectedTag) ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}">
+                    {sectionTitle}
+                  </span>
+                  {#if section === 'tags' && selectedTag}
                     <ChevronRight size={14} class="text-[var(--text-tertiary)]/50 shrink-0" />
-                    <button
-                      onclick={() => loadDirectory(b.path)}
-                      class="rc-ctrl-hover rc-breadcrumb text-[14.5px] px-2.5 py-1.5 rounded-[6px] cursor-pointer truncate max-w-[130px] sm:max-w-[180px] {i === breadcrumbs().length - 1 ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}"
-                    >
-                      {b.name}
-                    </button>
-                  {/each}
+                    <span class="text-[14.5px] px-1.5 py-1 font-semibold truncate">#{selectedTag}</span>
+                  {/if}
                 {/if}
               </div>
 
@@ -1937,6 +2311,7 @@
     class="h-screen w-screen overflow-hidden flex flex-col bg-[var(--bg-app)] relative transition-[filter] duration-300 {wsOffline ? 'grayscale pointer-events-none select-none opacity-80' : ''}"
     role="application"
     onpointerdown={onMarqueeDown}
+    onkeydowncapture={blockMainWindowKeys}
     ondragenter={(e) => { if (section === 'trash') return; e.preventDefault(); dragCounter++; draggingOver = true; }}
     ondragover={(e) => { if (section === 'trash') return; e.preventDefault(); }}
     ondragleave={() => { if (section === 'trash') { dragCounter = 0; draggingOver = false; return; } dragCounter = Math.max(0, dragCounter - 1); if (dragCounter === 0) draggingOver = false; }}
@@ -1980,8 +2355,9 @@
       />
       </div>
 
-      <main class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
-        <div class="files-central-panel flex-1 min-h-0 flex flex-col">
+      <main bind:this={mainEl} class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
+        <div class="files-central-panel flex-1 min-h-0 flex flex-col {previewIndex >= 0 ? 'preview-active' : ''}">
+        {#if previewIndex < 0}
         <Topbar
           commandPanel={commandPanel}
           bind:searchQuery
@@ -2015,6 +2391,7 @@
           wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
           onOpenSearch={() => (searchOpen = true)}
         />
+        {/if}
 
         <div class="z-20 bg-[var(--bg-surface)] select-none shrink-0 {previewIndex >= 0 ? 'hidden' : ''}">
             <!-- Row 2: Filters & Sort OR Selection Action Bar (exact same h-[44px], zero jump) -->
@@ -2168,87 +2545,27 @@
                     <!-- Filter menu dropdown -->
                     <div class="relative flex items-center filter-menu-wrap">
                       <button
-                        onclick={() => { filterMenuOpen = !filterMenuOpen; sortMenuOpen = false; extraFilterOpen = false; }}
+                        onclick={() => { filterMenuOpen = !filterMenuOpen; sortMenuOpen = false; }}
                         class="rc-ctrl-hover h-[26px] inline-flex items-center gap-1.5 pl-2.5 pr-2 rounded-md border text-[12px] font-medium cursor-pointer {typeFilter !== 'all'
                           ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
                           : 'bg-transparent border-[var(--border-color)] text-[var(--text-primary)]'}"
                       >
-                        <span>{typeFilter === 'all' ? 'All types' : typeFilter === 'images' ? 'Images' : typeFilter === 'docs' ? 'Documents' : 'Archives'}</span>
+                        <span>{typeFilterLabel}</span>
                         <ChevronDown size={12} class={typeFilter !== 'all' ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'} />
                       </button>
                       {#if filterMenuOpen}
                         <div class="absolute left-0 top-[32px] w-40 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]">
-                          {#each [['all', 'All types'], ['images', 'Images'], ['docs', 'Documents'], ['archives', 'Archives']] as [val, label]}
+                          {#each FILE_TYPE_FILTERS as filter}
+                            {@const FilterIcon = FILE_TYPE_ICONS[filter.id]}
                             <button
-                              onclick={() => { typeFilter = val; filterMenuOpen = false; }}
-                              class="rc-menu-item flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-active)] text-left cursor-pointer text-[var(--text-primary)]"
+                              onclick={() => { typeFilter = filter.id; filterMenuOpen = false; }}
+                              class="rc-menu-item flex items-center gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-active)] text-left cursor-pointer text-[var(--text-primary)]"
                             >
-                              <span>{label}</span>
-                              {#if typeFilter === val}<Check size={13} class="text-[var(--accent)]" />{/if}
+                              <FilterIcon size={14} strokeWidth={1.5} class="shrink-0 text-[var(--text-secondary)]" />
+                              <span class="flex-1 text-left">{filter.label}</span>
+                              {#if typeFilter === filter.id}<Check size={13} class="shrink-0 text-[var(--accent)]" />{/if}
                             </button>
                           {/each}
-                        </div>
-                      {/if}
-                    </div>
-
-                    <!-- Extra filters popover -->
-                    <div class="relative hidden sm:flex items-center extra-filter-wrap">
-                      <button
-                        onclick={() => { extraFilterOpen = !extraFilterOpen; filterMenuOpen = false; sortMenuOpen = false; }}
-                        class="rc-ctrl-hover h-[26px] inline-flex items-center gap-1.5 px-2.5 rounded-md border text-[12px] font-medium cursor-pointer {hasExtraFilters
-                          ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                          : 'bg-transparent border-[var(--border-color)] text-[var(--text-primary)]'}"
-                      >
-                        <SlidersHorizontal size={12} />
-                        <span>Filters</span>
-                      </button>
-                      {#if extraFilterOpen}
-                        <div class="absolute left-0 top-[32px] w-64 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-xl shadow-xl p-3 z-40 flex flex-col gap-3 text-[12px]">
-                          <div class="flex flex-col gap-1.5">
-                            <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">{dateFilterLabel}</span>
-                            <div class="flex flex-wrap gap-1">
-                              {#each [['any', 'Any'], ['today', 'Today'], ['7d', '7 days'], ['30d', '30 days']] as [val, label]}
-                                <button
-                                  onclick={() => (dateFilter = val)}
-                                  class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {dateFilter === val
-                                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
-                                >{label}</button>
-                              {/each}
-                            </div>
-                          </div>
-                          <div class="flex flex-col gap-1.5">
-                            <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">Size</span>
-                            <div class="flex flex-wrap gap-1">
-                              {#each [['any', 'Any'], ['small', '< 1 MB'], ['large', '> 50 MB']] as [val, label]}
-                                <button
-                                  onclick={() => (sizeFilter = val)}
-                                  class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {sizeFilter === val
-                                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
-                                >{label}</button>
-                              {/each}
-                            </div>
-                          </div>
-                          <div class="flex flex-col gap-1.5">
-                            <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">Status</span>
-                            <div class="flex flex-wrap gap-1">
-                              {#each statusOptions as [val, label]}
-                                <button
-                                  onclick={() => (statusFilter = val)}
-                                  class="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer border {statusFilter === val
-                                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
-                                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]'}"
-                                >{label}</button>
-                              {/each}
-                            </div>
-                          </div>
-                          {#if hasExtraFilters}
-                            <button
-                              onclick={() => { dateFilter = 'any'; sizeFilter = 'any'; statusFilter = 'any'; }}
-                              class="text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] self-end cursor-pointer"
-                            >Reset filters</button>
-                          {/if}
                         </div>
                       {/if}
                     </div>
@@ -2259,7 +2576,7 @@
                     <div class="flex items-center gap-1">
                       <div class="relative sort-menu-wrap">
                         <button
-                          onclick={() => { sortMenuOpen = !sortMenuOpen; filterMenuOpen = false; extraFilterOpen = false; }}
+                          onclick={() => { sortMenuOpen = !sortMenuOpen; filterMenuOpen = false; }}
                           class="rc-ctrl-hover h-[26px] inline-flex items-center gap-1.5 pl-2.5 pr-2 rounded-md bg-transparent border border-[var(--border-color)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
                         >
                           <span>{sortLabel}</span>
@@ -2319,12 +2636,16 @@
             <Lightbox
               inline
               items={previewItems}
+              totalItems={section === 'search' ? searchListFileTotal : previewItems.length}
+              hasMore={section === 'search' && searchListHasMore}
+              onLoadMore={() => loadSearchResultsPage({ allowInPreview: true })}
               currentIndex={previewIndex}
               {previewCache}
               {fullImageCache}
               {isImage}
               getFileUrl={fileUrl}
               onLoadFull={ensureFullImage}
+              onDownload={downloadItem}
               onChangeIndex={(i) => {
                 previewIndex = i;
                 if (previewItems[i]) selectItem(previewItems[i]);
@@ -2373,7 +2694,7 @@
                   </div>
                   {#each tagFolders as tf (tf.tag)}
                     <button
-                      onclick={() => (selectedTag = tf.tag)}
+                      ondblclick={() => (selectedTag = tf.tag)}
                       class="w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] hover:bg-[var(--bg-hover)] cursor-pointer"
                     >
                       <div class="flex-1 min-w-0 flex items-center gap-2.5 pr-4">
@@ -2387,9 +2708,32 @@
                   {/each}
                 </div>
               {/if}
+            {:else if showLoadingIndicator && displayedItems.length === 0}
+              <div class="h-full min-h-[300px] flex flex-col items-center justify-center gap-3 px-6 text-center select-none" role="status" aria-live="polite">
+                <div class="w-6 h-6 rounded-full border-2 border-[var(--border-color)] border-t-[var(--accent)] animate-spin" aria-hidden="true"></div>
+                <div class="flex flex-col gap-1">
+                  <p class="text-[14px] font-medium text-[var(--text-primary)]">Loading...</p>
+                  <p class="text-[12.5px] text-[var(--text-secondary)]">{section === 'files' ? (currentPath ? '/' + currentPath : 'All files') : 'Please wait'}</p>
+                </div>
+              </div>
+            {:else if section === 'search' && searchListError && searchListItems.length === 0}
+              <div class="h-full min-h-[300px] flex flex-col items-center justify-center gap-3 px-6 text-center select-none" role="alert">
+                <p class="text-[14px] font-medium text-[var(--danger)]">{searchListError}</p>
+                <button
+                  type="button"
+                  onclick={() => loadSearchResultsPage({ reset: true })}
+                  class="h-8 px-3 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[12.5px] text-[var(--text-primary)] cursor-pointer"
+                >Retry</button>
+              </div>
             {:else if !loading && !creatingFolder && displayedItems.length === 0}
               <div class="h-full min-h-[300px] flex flex-col items-center justify-center gap-3 px-6 text-center select-none">
-                {#if section === 'trash'}
+                {#if section === 'search'}
+                  <FolderOpen size={44} strokeWidth={1.25} class="text-[var(--text-tertiary)] opacity-50" />
+                  <div class="flex flex-col gap-1">
+                    <p class="text-[14px] font-medium text-[var(--text-primary)]">No matching files found</p>
+                    <p class="text-[12.5px] text-[var(--text-secondary)]">Try a different search query.</p>
+                  </div>
+                {:else if section === 'trash'}
                   <Trash2 size={40} strokeWidth={1.25} class="text-[var(--text-tertiary)] opacity-50" />
                   <div class="flex flex-col gap-1">
                     <p class="text-[14px] font-medium text-[var(--text-primary)]">{trashItems.length === 0 ? 'Trash is empty' : 'No entries match the filters'}</p>
@@ -2499,11 +2843,31 @@
                 scrollContainer={scrollContainerEl}
               />
             {/if}
+            {#if section === 'search' && searchListItems.length > 0 && (searchListLoadingMore || searchListError || searchListHasMore)}
+              <div class="flex items-center justify-center gap-3 py-4 text-[12.5px] text-[var(--text-secondary)]">
+                {#if searchListLoadingMore}
+                  <span role="status">Loading more results...</span>
+                {:else if searchListError}
+                  <span class="text-[var(--danger)]">{searchListError}</span>
+                  <button
+                    type="button"
+                    onclick={() => loadSearchResultsPage()}
+                    class="h-8 px-3 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-primary)] cursor-pointer"
+                  >Retry</button>
+                {:else if searchListHasMore}
+                  <button
+                    type="button"
+                    onclick={() => loadSearchResultsPage()}
+                    class="h-8 px-3 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
+                  >Load more</button>
+                {/if}
+              </div>
+            {/if}
           {/if}
           {/if}
         </div>
         </div>
-        <AutoScrollbar scrollContainer={scrollContainerEl} active={isScrolling} zIndex={30} />
+        <AutoScrollbar scrollContainer={scrollContainerEl} trackContainer={mainEl} active={isScrolling} zIndex={30} />
 
         <!-- Floating Bulk Action Bar (hidden for now in favor of Row 2 command bar) -->
         {#if false && section !== 'activity' && section !== 'trash' && checkedPaths.size > 0}
@@ -2599,6 +2963,12 @@
           allTags={tagFolders.map((t) => t.tag)}
           {targetShares}
           {itemActivity}
+          {fileVersions}
+          {versionsLoading}
+          {versionsError}
+          onRestoreVersion={restoreVersion}
+          onDeleteVersion={deleteVersion}
+          onDownloadVersion={downloadVersion}
           {shareLoading}
           {copiedId}
           {isImage}

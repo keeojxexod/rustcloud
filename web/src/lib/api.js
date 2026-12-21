@@ -194,6 +194,33 @@ export async function searchFiles(auth, term, limit = 30, cursor = 0) {
   return data?.ocs?.data?.entries || [];
 }
 
+export async function searchFilesPage(auth, term, { limit = 100, cursor = 0, sort = 'name', direction = 'asc', type = '', mime = '' } = {}) {
+  const params = new URLSearchParams({
+    term,
+    limit: String(limit),
+    cursor: String(cursor),
+    sort,
+    direction,
+    format: 'json',
+  });
+  if (type) params.set('type', type);
+  if (mime) params.set('mime', mime);
+  const res = await fetch(
+    `/ocs/v2.php/search/providers/files/search?${params}`,
+    { headers: { Authorization: auth, 'OCS-APIRequest': 'true' } }
+  );
+  if (!res.ok) throw new Error(`Search failed: ${res.status}`);
+  const data = await res.json();
+  const payload = data?.ocs?.data || {};
+  return {
+    entries: payload.entries || [],
+    isPaginated: Boolean(payload.isPaginated),
+    cursor: payload.cursor ?? null,
+    total: typeof payload.total === 'number' ? payload.total : null,
+    fileTotal: typeof payload.fileTotal === 'number' ? payload.fileTotal : null,
+  };
+}
+
 export async function searchFilesAll(auth, term) {
   const all = [];
   let cursor = 0;
@@ -607,4 +634,104 @@ export async function emptyTrash(user, auth) {
     headers: { Authorization: auth },
   });
   if (res.status !== 204 && res.status !== 200) throw new Error(`Empty Trash failed: ${res.status}`);
+}
+
+function fileVersionUrl(user, fileId, timestamp = null) {
+  const base = `/remote.php/dav/versions/${encodeURIComponent(user)}/versions/${encodeURIComponent(fileId)}`;
+  return timestamp == null ? `${base}/` : `${base}/${encodeURIComponent(timestamp)}`;
+}
+
+export async function listFileVersions(auth, user, fileId, currentMtime = null) {
+  const res = await fetch(fileVersionUrl(user, fileId), {
+    method: 'PROPFIND',
+    headers: {
+      Authorization: auth,
+      Depth: '1',
+      'Content-Type': 'application/xml',
+    },
+    body: `<?xml version="1.0"?>
+<d:propfind xmlns:d="DAV:">
+  <d:prop>
+    <d:getlastmodified/>
+    <d:getcontentlength/>
+    <d:getcontenttype/>
+    <d:getetag/>
+    <d:resourcetype/>
+  </d:prop>
+</d:propfind>`,
+  });
+  if (!res.ok && res.status !== 207) throw new Error(`Version list failed: ${res.status}`);
+  const doc = new DOMParser().parseFromString(await res.text(), 'application/xml');
+  const entries = [];
+  for (const response of Array.from(doc.getElementsByTagNameNS('DAV:', 'response'))) {
+    const prop = response.getElementsByTagNameNS('DAV:', 'prop')[0];
+    if (!prop || prop.getElementsByTagNameNS('DAV:', 'collection').length > 0) continue;
+    const href = response.getElementsByTagNameNS('DAV:', 'href')[0]?.textContent || '';
+    const dateText = prop.getElementsByTagNameNS('DAV:', 'getlastmodified')[0]?.textContent || '';
+    const date = dateText ? new Date(dateText) : null;
+    const validDate = date && !isNaN(date.getTime()) ? date : null;
+    const hrefTimestamp = Number(href.split('/').filter(Boolean).pop());
+    const timestamp = Number.isFinite(hrefTimestamp) && hrefTimestamp > 0
+      ? hrefTimestamp
+      : validDate
+        ? Math.floor(validDate.getTime() / 1000)
+        : 0;
+    entries.push({
+      timestamp,
+      date: validDate,
+      size: parseInt(prop.getElementsByTagNameNS('DAV:', 'getcontentlength')[0]?.textContent || '0', 10) || 0,
+      contentType: prop.getElementsByTagNameNS('DAV:', 'getcontenttype')[0]?.textContent || '',
+      etag: prop.getElementsByTagNameNS('DAV:', 'getetag')[0]?.textContent || '',
+      href,
+    });
+  }
+  const currentTimestamp = currentMtime instanceof Date
+    ? Math.floor(currentMtime.getTime() / 1000)
+    : Number(currentMtime) || null;
+  const foundCurrent = currentTimestamp
+    ? entries.findIndex((entry) => entry.timestamp === currentTimestamp)
+    : -1;
+  const currentIndex = foundCurrent >= 0 ? foundCurrent : 0;
+  return entries
+    .map((entry, index) => ({ ...entry, isCurrent: index === currentIndex }))
+    .sort((a, b) => b.timestamp - a.timestamp);
+}
+
+export async function deleteFileVersion(auth, user, fileId, timestamp) {
+  const res = await fetch(fileVersionUrl(user, fileId, timestamp), {
+    method: 'DELETE',
+    headers: { Authorization: auth },
+  });
+  if (res.status !== 204 && res.status !== 200) throw new Error(`Delete version failed: ${res.status}`);
+}
+
+export async function restoreFileVersion(auth, user, fileId, timestamp, filename) {
+  const destination = `/remote.php/dav/versions/${encodeURIComponent(user)}/restore/${encodeURIComponent(filename)}`;
+  const res = await fetch(fileVersionUrl(user, fileId, timestamp), {
+    method: 'MOVE',
+    headers: {
+      Authorization: auth,
+      Destination: destination,
+    },
+  });
+  if (res.status !== 204 && res.status !== 200) throw new Error(`Restore version failed: ${res.status}`);
+}
+
+export async function downloadFileVersion(auth, user, fileId, timestamp, filename) {
+  const res = await fetch(fileVersionUrl(user, fileId, timestamp), {
+    headers: { Authorization: auth },
+  });
+  if (!res.ok) throw new Error(`Download version failed: ${res.status}`);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const dot = filename.lastIndexOf('.');
+  link.href = url;
+  link.download = dot > 0
+    ? `${filename.slice(0, dot)}-${timestamp}${filename.slice(dot)}`
+    : `${filename}-${timestamp}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

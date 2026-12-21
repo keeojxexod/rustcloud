@@ -3,6 +3,7 @@
     scrollContainer = null,
     active = false,
     zIndex = 30,
+    trackContainer = null,
   } = $props();
 
   let track = $state({ left: 0, top: 0, height: 0, thumbTop: 0, thumbHeight: 0, visible: false });
@@ -14,7 +15,8 @@
       track = { left: 0, top: 0, height: 0, thumbTop: 0, thumbHeight: 0, visible: false };
       return;
     }
-    const rect = el.getBoundingClientRect();
+    const scrollRect = el.getBoundingClientRect();
+    const trackRect = (trackContainer || el).getBoundingClientRect();
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
     const visible = maxScroll > 1 && el.clientHeight > 0;
     const thumbHeight = visible
@@ -25,8 +27,8 @@
       ? (el.scrollTop / maxScroll) * maxThumbTop
       : 0;
     track = {
-      left: rect.right - 6,
-      top: rect.top,
+      left: trackRect.right - 6,
+      top: scrollRect.top,
       height: el.clientHeight,
       thumbTop,
       thumbHeight,
@@ -49,6 +51,7 @@
     el.addEventListener('scroll', scheduleMeasure, { passive: true });
     const resizeObserver = new ResizeObserver(scheduleMeasure);
     resizeObserver.observe(el);
+    if (trackContainer && trackContainer !== el) resizeObserver.observe(trackContainer);
     if (el.firstElementChild) resizeObserver.observe(el.firstElementChild);
     const mutationObserver = new MutationObserver(scheduleMeasure);
     mutationObserver.observe(el, { childList: true, subtree: true });

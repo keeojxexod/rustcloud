@@ -90,22 +90,92 @@ pub(crate) fn http_date(path: &Path) -> String {
 pub(crate) fn guess_mime(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
+        // Text, PDF, office documents, spreadsheets and presentations.
         "txt" | "md" | "log" => "text/plain",
-        "html" | "htm" => "text/html",
-        "css" => "text/css",
-        "js" => "text/javascript",
-        "json" => "application/json",
-        "xml" => "application/xml",
+        "csv" => "text/csv",
         "pdf" => "application/pdf",
-        "zip" => "application/zip",
-        "gz" => "application/gzip",
+        "doc" | "dot" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "docm" => "application/vnd.ms-word.document.macroEnabled.12",
+        "dotx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "dotm" => "application/vnd.ms-word.template.macroEnabled.12",
+        "xls" | "xlt" | "xla" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xlam" => "application/vnd.ms-excel.addin.macroEnabled.12",
+        "xlsm" => "application/vnd.ms-excel.sheet.macroEnabled.12",
+        "xlsb" => "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+        "xltx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+        "xltm" => "application/vnd.ms-excel.template.macroEnabled.12",
+        "ppt" | "pps" | "pot" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "pptm" => "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+        "ppsx" => "application/vnd.openxmlformats-officedocument.presentationml.slideShow",
+        "ppsm" => "application/vnd.ms-powerpoint.slideShow.macroEnabled.12",
+        "potx" => "application/vnd.openxmlformats-officedocument.presentationml.template",
+        "potm" => "application/vnd.ms-powerpoint.template.macroEnabled.12",
+        "rtf" => "application/rtf",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "ott" => "application/vnd.oasis.opendocument.text-template",
+        "ots" => "application/vnd.oasis.opendocument.spreadsheet-template",
+        "otp" => "application/vnd.oasis.opendocument.presentation-template",
+        "epub" => "application/epub+zip",
+        // Images.
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "svg" => "image/svg+xml",
         "ico" => "image/vnd.microsoft.icon",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        // Audio.
         "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "m4a" | "m4b" => "audio/mp4",
+        "wma" => "audio/x-ms-wma",
+        "aif" | "aiff" => "audio/aiff",
+        "mid" | "midi" => "audio/midi",
+        "weba" => "audio/webm",
+        // Video.
         "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "mov" => "video/quicktime",
+        "mpeg" | "mpg" => "video/mpeg",
+        "ogv" => "video/ogg",
+        "wmv" => "video/x-ms-wmv",
+        "m4v" => "video/x-m4v",
+        "flv" => "video/x-flv",
+        "mts" | "m2ts" => "video/mp2t",
+        // Archives.
+        "zip" => "application/zip",
+        "rar" => "application/x-rar",
+        "7z" => "application/x-7z-compressed",
+        "tar" => "application/x-tar",
+        "gz" | "tgz" => "application/gzip",
+        "bz2" => "application/x-bzip2",
+        "xz" => "application/x-xz",
+        "bz" => "application/x-bzip",
+        "z" => "application/x-compress",
+        "lzma" => "application/x-lzma",
+        "lz4" => "application/lz4",
+        "zst" => "application/zstd",
+        "cab" => "application/vnd.ms-cab-compressed",
+        // Other text and structured formats.
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" => "text/javascript",
+        "json" => "application/json",
+        "xml" => "application/xml",
         _ => "application/octet-stream",
     }
 }
@@ -372,5 +442,40 @@ mod remote_id_tests {
         let pos = id.find("oc").unwrap();
         assert_eq!(&id[..pos], "01234567");
         assert_eq!(id[..pos].parse::<u64>().unwrap(), 1234567);
+    }
+}
+
+#[cfg(test)]
+mod mime_tests {
+    use super::guess_mime;
+
+    #[test]
+    fn mime_types_cover_search_filter_categories() {
+        assert_eq!(guess_mime("photo.webp"), "image/webp");
+        assert_eq!(guess_mime("song.flac"), "audio/flac");
+        assert_eq!(guess_mime("movie.mkv"), "video/x-matroska");
+        assert_eq!(guess_mime("archive.7z"), "application/x-7z-compressed");
+        assert_eq!(guess_mime("report.pdf"), "application/pdf");
+        assert_eq!(
+            guess_mime("report.docx"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+        assert_eq!(
+            guess_mime("table.xlsx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(
+            guess_mime("slides.pptx"),
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        );
+        assert_eq!(guess_mime("data.csv"), "text/csv");
+        assert_eq!(
+            guess_mime("template.potx"),
+            "application/vnd.openxmlformats-officedocument.presentationml.template"
+        );
+        assert_eq!(guess_mime("sound.aiff"), "audio/aiff");
+        assert_eq!(guess_mime("movie.flv"), "video/x-flv");
+        assert_eq!(guess_mime("archive.zst"), "application/zstd");
+        assert_eq!(guess_mime("unknown.extension"), "application/octet-stream");
     }
 }

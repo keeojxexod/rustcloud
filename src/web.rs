@@ -107,8 +107,35 @@ pub(crate) fn preview_allowed(state: &crate::state::AppState, user: &str, path: 
     })
 }
 
-/// GET /index.php/core/preview?fileId=... — preview: serve the file itself (no
-/// scaling; fast enough for mobile thumbnails).
+/// Resolve a file id through the indexed mapping first. The legacy scan is kept
+/// only as a compatibility fallback for files not present in that mapping yet.
+pub(crate) fn path_by_fileid(state: &crate::state::AppState, file_id: u64) -> Option<std::path::PathBuf> {
+    {
+        let conn = state.db.lock().unwrap();
+        if let Ok(path) = conn.query_row(
+            "SELECT path FROM fileids WHERE fid = ?1",
+            [file_id as i64],
+            |row| row.get::<_, String>(0),
+        ) {
+            return Some(std::path::PathBuf::from(path));
+        }
+    }
+
+    let paths: Vec<String> = {
+        let conn = state.db.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT path FROM files").ok()?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).ok()?;
+        rows.filter_map(|row| row.ok()).collect()
+    };
+    paths
+        .into_iter()
+        .find(|path| crate::util::file_id_of(state, std::path::Path::new(path)) == file_id)
+        .map(std::path::PathBuf::from)
+}
+
+/// GET /index.php/core/preview?fileId=... — generate a scaled JPEG thumbnail.
+/// The original is never used as a thumbnail fallback: full images are reserved
+/// for the explicit file-viewing/download endpoints.
 
 pub(crate) async fn preview(
     axum::extract::State(state): axum::extract::State<crate::state::AppState>,
@@ -169,23 +196,8 @@ pub(crate) async fn preview(
             return StatusCode::NOT_FOUND.into_response();
         }
     } else {
-        // Reverse lookup fileId -> path: our file_id is a hash of the full path.
-        let paths: Vec<String> = {
-            let conn = state.db.lock().unwrap();
-            let mut stmt = match conn.prepare("SELECT path FROM files") {
-                Ok(s) => s,
-                Err(_) => return StatusCode::NOT_FOUND.into_response(),
-            };
-            stmt.query_map([], |r| r.get::<_, String>(0))
-                .ok()
-                .map(|rows| rows.filter_map(|r| r.ok()).collect())
-                .unwrap_or_default()
-        };
-        match paths
-            .into_iter()
-            .find(|p| crate::util::file_id_of(&state, std::path::Path::new(p)) == file_id)
-        {
-            Some(p) => std::path::PathBuf::from(p),
+        match path_by_fileid(&state, file_id) {
+            Some(path) => path,
             None => {
                 eprintln!("preview: fileId {file_id} не найден в индексе");
                 return StatusCode::NOT_FOUND.into_response();
@@ -226,29 +238,9 @@ pub(crate) async fn preview(
             let _ = fs::write(&cache_path, &bytes);
             image_response(bytes)
         }
-        // Could not decode — stream the original instead of buffering it.
-        Ok(None) => {
-            let file = match tokio::fs::File::open(&path).await {
-                Ok(file) => file,
-                Err(_) => return StatusCode::NOT_FOUND.into_response(),
-            };
-            let mut response = Response::new(crate::streaming::file_body(file, md.len()));
-            response.headers_mut().insert(
-                "content-type",
-                guess_mime(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
-                    .parse()
-                    .unwrap(),
-            );
-            response.headers_mut().insert(
-                "cache-control",
-                "max-age=3600".parse().unwrap(),
-            );
-            response.headers_mut().insert(
-                "content-length",
-                md.len().to_string().parse().unwrap(),
-            );
-            response
-        }
+        // Unsupported or damaged images must not turn a thumbnail request into
+        // a full-file download. The client keeps its generic file icon instead.
+        Ok(None) => StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }

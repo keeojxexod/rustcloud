@@ -1,6 +1,6 @@
 <script>
-  import { Star, Download, Copy, Check, Trash2, X, Plus, Share2, FolderInput, MoreVertical } from 'lucide-svelte';
-  import { formatBytes, formatDate } from '../lib/api.js';
+  import { Star, Download, Copy, Check, Trash2, X, Plus, Share2, FolderInput, MoreVertical, RotateCcw } from 'lucide-svelte';
+  import { formatBytes, formatDate, formatSizeParts } from '../lib/api.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
 
   let {
@@ -12,6 +12,12 @@
     allTags = [],
     targetShares = [],
     itemActivity = [],
+    fileVersions = [],
+    versionsLoading = false,
+    versionsError = '',
+    onRestoreVersion,
+    onDeleteVersion,
+    onDownloadVersion,
     shareLoading = false,
     copiedId = null,
     isImage,
@@ -37,6 +43,7 @@
   let renameInputEl = $state(null);
   let tagInputEl = $state(null);
   let actionMenuOpen = $state(false);
+  let versionMenuId = $state(null);
 
   let itemTags = $derived(selectedItem ? (tagsMap[selectedItem.path] || []) : []);
   let tagSuggestions = $derived.by(() => {
@@ -103,9 +110,9 @@
   ></div>
 {/if}
 
-<svelte:window onclick={() => (actionMenuOpen = false)} />
+<svelte:window onclick={() => { actionMenuOpen = false; versionMenuId = null; }} />
 
-<aside class="fixed inset-y-0 right-0 z-50 w-[272px] max-w-[90vw] h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]/55 flex flex-col overflow-hidden text-left select-none shadow-2xl lg:static lg:z-auto lg:shadow-none shrink-0">
+<aside class="rc-inspector fixed inset-y-0 right-0 z-50 w-[272px] max-w-[90vw] h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]/55 flex flex-col overflow-hidden text-left select-none shadow-2xl lg:static lg:z-auto lg:shadow-none shrink-0">
   {#if !previewActive && checkedItems.length > 1}
     <div class="p-4 flex flex-col gap-4">
       <div class="flex items-center justify-between">
@@ -190,12 +197,12 @@
         </div>
       {/if}
 
-      <!-- Primary accent Download button placed below preview -->
+      <!-- Secondary Download button placed below preview -->
       {#if !selectedItem.isDir}
         <a
           href={fileUrl(selectedItem)}
           download={selectedItem.name}
-          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[12.5px] font-medium active:scale-[0.98] transition-all"
+          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[12.5px] font-medium active:scale-[0.98] transition-all"
         >
           <Download size={14} strokeWidth={1.5} />
           <span>Download</span>
@@ -203,7 +210,7 @@
       {:else}
         <button
           onclick={() => onDownloadZip?.(selectedItem)}
-          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[12.5px] font-medium active:scale-[0.98] transition-all cursor-pointer"
+          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[12.5px] font-medium active:scale-[0.98] transition-all cursor-pointer"
         >
           <Download size={14} strokeWidth={1.5} />
           <span>Download ZIP</span>
@@ -374,6 +381,84 @@
               </span>
             </div>
           {/each}
+        </div>
+      {/if}
+
+      {#if !selectedItem.isDir && selectedItem.fileId}
+        <div class="border-t border-[var(--border-subtle)] mt-2 pt-4 flex flex-col gap-2" data-testid="file-versions">
+          <div class="flex items-center justify-between">
+            <span class="text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">Versions</span>
+            {#if versionsLoading}<span class="text-[10.5px] text-[var(--text-tertiary)]">Loading...</span>{/if}
+          </div>
+          {#if versionsLoading}
+            <div class="py-3 text-center text-[11.5px] text-[var(--text-tertiary)]">Loading versions...</div>
+          {:else if versionsError}
+            <div class="py-2 text-[11.5px] text-[var(--danger)]">{versionsError}</div>
+          {:else if fileVersions.length === 0}
+            <div class="py-2 text-[11.5px] text-[var(--text-tertiary)]">No versions yet</div>
+          {:else}
+            <div class="flex flex-col gap-0.5">
+              {#each fileVersions as version (version.timestamp)}
+                <div
+                  class="group/version relative flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)]"
+                  data-version-timestamp={version.timestamp}
+                  data-version-current={version.isCurrent ? 'true' : 'false'}
+                >
+                  <FileTypeIcon item={selectedItem} size={14} {isImage} />
+                  <div class="flex-1 min-w-0 flex flex-col gap-0.5">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="text-[11.5px] text-[var(--text-primary)] tabular-nums truncate">{formatDate(version.date)}</span>
+                      {#if version.isCurrent}<span class="text-[9.5px] px-1 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">Current</span>{/if}
+                    </div>
+                    <span class="text-[10.5px] text-[var(--text-secondary)] tabular-nums">{formatSizeParts(version.size).num} {formatSizeParts(version.size).unit}</span>
+                  </div>
+                  <div class="relative shrink-0 opacity-0 group-hover/version:opacity-100 focus-within:opacity-100">
+                    <button
+                      type="button"
+                      title="Version actions"
+                      aria-label="Version actions"
+                      onclick={(e) => { e.stopPropagation(); versionMenuId = versionMenuId === version.timestamp ? null : version.timestamp; }}
+                      class="h-6 w-6 inline-flex items-center justify-center rounded hover:bg-[var(--bg-active)] text-[var(--text-secondary)] cursor-pointer"
+                    >
+                      <MoreVertical size={13} strokeWidth={1.75} />
+                    </button>
+                    {#if versionMenuId === version.timestamp}
+                      <div class="absolute right-0 top-[26px] z-50 min-w-[160px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg">
+                        <button
+                          type="button"
+                          disabled={version.isCurrent}
+                          title={version.isCurrent ? 'Current version cannot be restored' : 'Restore version'}
+                          onclick={(e) => { e.stopPropagation(); versionMenuId = null; onRestoreVersion?.(version); }}
+                          class="w-full px-3 py-1.5 text-left text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)] disabled:opacity-40 disabled:cursor-default inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <RotateCcw size={13} strokeWidth={1.5} />
+                          <span>Restore version</span>
+                        </button>
+                        <button
+                          type="button"
+                          onclick={(e) => { e.stopPropagation(); versionMenuId = null; onDownloadVersion?.(version); }}
+                          class="w-full px-3 py-1.5 text-left text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)] inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <Download size={13} strokeWidth={1.5} />
+                          <span>Download version</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={version.isCurrent}
+                          title={version.isCurrent ? 'Current version cannot be deleted' : 'Delete version'}
+                          onclick={(e) => { e.stopPropagation(); versionMenuId = null; onDeleteVersion?.(version); }}
+                          class="w-full px-3 py-1.5 text-left text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-hover-bg)] disabled:opacity-40 disabled:cursor-default inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <Trash2 size={13} strokeWidth={1.5} />
+                          <span>Delete version</span>
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/if}
     </div>

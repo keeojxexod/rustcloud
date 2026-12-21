@@ -61,7 +61,7 @@
 {/if}
 
 <aside
-  class="fixed inset-y-0 left-0 z-50 w-[224px] {expanded ? 'md:w-[224px]' : 'md:w-[58px]'} h-full md:h-auto md:flex-1 md:min-h-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)]/55 flex flex-col select-none transition-all duration-200 md:static md:translate-x-0 md:z-auto shrink-0 {mobileOpen
+  class="rc-sidebar-surface fixed inset-y-0 left-0 z-50 w-[224px] {expanded ? 'md:w-[224px]' : 'md:w-[58px]'} h-full md:h-auto md:flex-1 md:min-h-0 bg-white border-r border-[var(--border-subtle)]/55 flex flex-col select-none transition-all duration-200 md:static md:translate-x-0 md:z-auto shrink-0 {mobileOpen
     ? 'translate-x-0 shadow-2xl'
     : '-translate-x-full'}"
 >
@@ -72,65 +72,58 @@
       class="p-1 rounded hover:bg-[var(--bg-active)] text-[var(--text-primary)] cursor-pointer"
       title="Close menu"
     >
-      <X size={15} />
+      <X size={15} strokeWidth={1.25} />
     </button>
   </div>
 
-  <nav class="flex-1 overflow-y-auto px-2 {expanded ? 'md:px-2' : 'md:px-1.5'} pt-2.5 flex flex-col gap-1">
+  <nav class="flex-1 overflow-y-auto px-2 {expanded ? 'md:px-2' : 'md:px-1.5'} pt-1 flex flex-col gap-0">
     <button
       onclick={openSearch}
       aria-label="Search"
-      data-tooltip="off"
-      class="group relative w-full h-[36px] flex items-center {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 mb-1 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-active)] shadow-inner text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform text-[var(--text-secondary)] {expanded ? 'hover:bg-[var(--bg-surface)] rc-search-input' : 'hover:bg-[var(--bg-active)]'} hover:text-[var(--text-primary)] {expanded ? 'md:border md:bg-active md:shadow-inner md:mb-1' : 'md:border-0 md:bg-transparent md:shadow-none md:mb-0'}"
+      data-tooltip={expanded || mobileOpen ? 'off' : 'Search'}
+      data-tooltip-delay="1000"
+      data-tooltip-placement="right"
+      class="group relative w-full h-[32px] flex items-center font-normal {expanded ? 'mb-2 md:justify-start md:px-3' : 'mb-0 md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] shadow-none text-[13.5px] cursor-pointer text-left transition-colors text-[var(--text-secondary)] {expanded ? 'rc-search-input' : ''} hover:text-[var(--text-primary)] {expanded ? 'md:border' : 'md:border-0 md:bg-transparent'}"
     >
-      <Search size={17} strokeWidth={1.6} class="shrink-0" />
+      <Search size={16} strokeWidth={1.25} class="shrink-0" />
       <span class="truncate {expanded ? '' : 'md:hidden'}">Search</span>
       <kbd class="ml-auto px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-surface)] text-[10px] font-medium text-[var(--text-tertiary)] {expanded ? '' : 'md:hidden'}">Ctrl+K</kbd>
-      {#if !expanded}
-        <span class="pointer-events-none hidden md:group-hover:flex items-center absolute left-[calc(100%+10px)] top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)] text-[12px] font-medium text-[var(--text-primary)] whitespace-nowrap shadow-[0_4px_12px_rgba(31,29,26,0.10)]">
-          Search
-        </span>
-      {/if}
     </button>
     {#each mainNav as item}
       {@const Icon = item.icon}
       <button
         onclick={() => selectNav(item.id)}
         aria-label={item.label}
-        class="group relative w-full h-[36px] flex items-center {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === item.id
-          ? 'bg-[var(--accent-soft)] text-[var(--text-active)] font-semibold'
-          : 'text-[var(--text-primary)]/90 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] font-medium'}"
+        data-tooltip={!expanded && !mobileOpen ? item.label : 'off'}
+        data-tooltip-delay="1000"
+      data-tooltip-placement="right"
+        class="group relative w-full h-[32px] flex items-center font-normal {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === item.id
+          ? 'bg-[var(--accent-soft)] text-[var(--text-active)] font-normal'
+          : 'text-[var(--text-primary)]/90 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] font-normal'}"
       >
         {#if section === item.id}
           <span class="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
         {/if}
-        <Icon size={17} strokeWidth={1.6} class="shrink-0 {section === item.id ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
+        <Icon size={16} strokeWidth={1.25} class="shrink-0 {section === item.id ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
         <span class="truncate {expanded ? '' : 'md:hidden'}">{item.label}</span>
-        {#if !expanded}
-          <span class="pointer-events-none hidden md:group-hover:flex items-center absolute left-[calc(100%+10px)] top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)] text-[12px] font-medium text-[var(--text-primary)] whitespace-nowrap shadow-[0_4px_12px_rgba(31,29,26,0.10)]">
-            {item.label}
-          </span>
-        {/if}
       </button>
     {/each}
-    <div class="h-px mx-3 my-0 bg-[var(--border-color)]"></div>
+    <div class="h-px mx-3 my-0 bg-[var(--border-subtle)]/55"></div>
     <button
       onclick={() => selectNav('trash')}
       aria-label="Trash"
-      class="group relative w-full h-[36px] flex items-center {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === 'trash'
-        ? 'bg-[var(--accent-soft)] text-[var(--text-active)] font-semibold'
-        : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] font-medium'}"
+      data-tooltip={!expanded && !mobileOpen ? 'Trash' : 'off'}
+      data-tooltip-delay="1000"
+      data-tooltip-placement="right"
+      class="group relative w-full h-[32px] flex items-center font-normal {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === 'trash'
+        ? 'bg-[var(--accent-soft)] text-[var(--text-active)] font-normal'
+        : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] font-normal'}"
     >
       {#if section === 'trash'}
         <span class="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
       {/if}
-      <Trash2 size={17} strokeWidth={1.6} class="shrink-0 {section === 'trash' ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
+      <Trash2 size={16} strokeWidth={1.25} class="shrink-0 {section === 'trash' ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
       <span class="truncate {expanded ? '' : 'md:hidden'}">Trash</span>
-      {#if !expanded}
-        <span class="pointer-events-none hidden md:group-hover:flex items-center absolute left-[calc(100%+10px)] top-1/2 -translate-y-1/2 z-50 px-2.5 py-1 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)] text-[12px] font-medium text-[var(--text-primary)] whitespace-nowrap shadow-[0_4px_12px_rgba(31,29,26,0.10)]">
-          Trash
-        </span>
-      {/if}
     </button>
   </nav>
 
@@ -150,10 +143,10 @@
           class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
         >
           {#if theme === 'dark'}
-            <Sun size={14} class="text-[var(--text-secondary)]" />
+            <Sun size={14} strokeWidth={1.25} class="text-[var(--text-secondary)]" />
             <span>Light theme</span>
           {:else}
-            <Moon size={14} class="text-[var(--text-secondary)]" />
+            <Moon size={14} strokeWidth={1.25} class="text-[var(--text-secondary)]" />
             <span>Dark theme</span>
           {/if}
         </button>
@@ -161,7 +154,7 @@
           onclick={onOpenSettings}
           class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
         >
-          <Settings size={14} class="text-[var(--text-secondary)]" />
+          <Settings size={14} strokeWidth={1.25} class="text-[var(--text-secondary)]" />
           <span>Settings</span>
         </button>
         <div class="border-t border-[var(--border-subtle)] my-1"></div>
@@ -169,7 +162,7 @@
           onclick={onLogout}
           class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] text-[var(--danger)] hover:bg-[var(--bg-active)] text-left cursor-pointer"
         >
-          <LogOut size={14} />
+          <LogOut size={14} strokeWidth={1.25} />
           <span>Sign out</span>
         </button>
       </div>
@@ -180,12 +173,14 @@
         onclick={() => (userMenuOpen = !userMenuOpen)}
         aria-label={user}
         data-tooltip={expanded || mobileOpen ? 'off' : user}
-        class="min-w-0 flex-1 h-10 flex items-center {expanded ? 'md:justify-start md:px-2' : 'md:justify-center md:px-0'} gap-2.5 px-2 rounded-[6px] text-left cursor-pointer hover:bg-[var(--bg-active)]"
+        data-tooltip-delay="1000"
+      data-tooltip-placement="right"
+        class="rc-profile-button min-w-0 flex-1 h-10 flex items-center {expanded ? 'md:justify-start md:px-2' : 'md:justify-center md:px-0'} gap-2.5 px-2 rounded-[6px] text-left cursor-pointer hover:bg-[var(--bg-active)]"
       >
         <span class="w-8 h-8 rounded-full bg-[var(--accent)] text-[var(--accent-on-solid)] flex items-center justify-center text-[12px] font-semibold shrink-0 ring-1 ring-black/10">
           {initials}
         </span>
-        <span class="truncate text-[13px] font-medium text-[var(--text-primary)] {expanded ? '' : 'md:hidden'}">{user}</span>
+        <span class="truncate text-[13px] font-normal text-[var(--text-primary)] {expanded ? '' : 'md:hidden'}">{user}</span>
       </button>
     </div>
   </div>

@@ -32,6 +32,11 @@
   ];
 
   let activeTab = $state('appearance');
+  let dialogEl = $state(null);
+
+  $effect(() => {
+    if (open) setTimeout(() => dialogEl?.focus(), 0);
+  });
 
   const navItems = [
     { id: 'general', label: 'General', icon: SlidersHorizontal },
@@ -46,14 +51,20 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     onclick={onClose}
-    class="fixed inset-0 z-[80] bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+    class="rc-modal-overlay fixed inset-0 z-[80] flex items-center justify-center p-4"
   >
     <div
+      bind:this={dialogEl}
       onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => {
+        if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); }
+        else e.stopPropagation();
+      }}
       role="dialog"
+      tabindex="-1"
       aria-modal="true"
       aria-label="Settings"
-      class="w-full max-w-[820px] h-[540px] max-h-[90vh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-2xl overflow-hidden flex flex-col sm:flex-row select-none"
+      class="rc-modal-panel w-full max-w-[820px] h-[540px] max-h-[90vh] bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-2xl overflow-hidden flex flex-col sm:flex-row select-none"
     >
       <!-- Sidebar on desktop, horizontal tab bar on mobile -->
       <nav class="w-full sm:w-[210px] shrink-0 bg-[var(--bg-sidebar)] border-b sm:border-b-0 sm:border-r border-[var(--border-color)] p-2 sm:p-3 flex flex-row sm:flex-col gap-1 sm:gap-0.5 overflow-x-auto sm:overflow-x-visible">
@@ -76,7 +87,7 @@
 
       <!-- Right content pane -->
       <div class="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <div class="px-4 sm:px-7 pt-4 sm:pt-5 pb-3 flex items-center justify-between shrink-0">
+        <div class="rc-modal-header justify-between sm:px-7">
           <h2 class="text-[16px] sm:text-[18px] font-semibold text-[var(--text-primary)] tracking-tight">
             {#if activeTab === 'general'}
               General

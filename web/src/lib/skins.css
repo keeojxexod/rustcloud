@@ -139,6 +139,26 @@
     background-color: var(--bg-active);
   }
 
+  .rc-modal-overlay {
+    background-color: rgb(0 0 0 / 0.4);
+    backdrop-filter: blur(2px);
+  }
+
+  .rc-modal-panel {
+    border-radius: 8px;
+  }
+
+  .rc-modal-header {
+    box-sizing: border-box;
+    height: 48px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-inline: 16px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
   .rc-row-hover:hover {
     background-color: color-mix(in srgb, var(--bg-hover) 45%, transparent);
   }
@@ -187,6 +207,22 @@
 .files-central-panel {
   padding-inline: 16px;
 }
+.files-central-panel.preview-active {
+  padding-inline: 0;
+}
+
+/* Consistent tactile press feedback in the inspector and sidebar profile. */
+.rc-inspector button:not(:disabled),
+.rc-inspector a[download],
+.rc-profile-button {
+  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+.rc-inspector button:not(:disabled):active,
+.rc-inspector a[download]:active,
+.rc-profile-button:active {
+  transform: scale(0.98);
+}
+
 .files-central-content {
   padding-inline: 8px;
 }
@@ -271,10 +307,14 @@
   border-color: var(--border-color) !important;
 }
 
-/* Sidebar sections get a genuinely darker hover, including the active item. */
-aside nav button:hover,
-aside nav button.rc-search-input:hover {
+/* Sidebar sections get a darker hover; the search field stays white with a gray border. */
+aside nav button:not(.rc-search-input):hover {
   background-color: var(--bg-active) !important;
+}
+aside nav button.rc-search-input:hover {
+  background-color: #FFFFFF !important;
+  border-color: var(--border-color) !important;
+  box-shadow: none !important;
 }
 
 .rc-sel-bar {
@@ -372,4 +412,20 @@ aside nav button.rc-search-input:hover {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--text-tertiary) 70%, transparent);
+}
+
+/* The left sidebar keeps a light, readable surface in every theme. */
+.rc-sidebar-surface {
+  --bg-sidebar: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F5F5F5;
+  --bg-hover: #F3F4F6;
+  --bg-active: #ECECEC;
+  --text-primary: #1F1D1A;
+  --text-secondary: #5E5953;
+  --text-tertiary: #7A746D;
+  --text-active: #1F1D1A;
+  --border-color: #E8E5DF;
+  --border-subtle: #F2EFEA;
+  background-color: #FFFFFF;
 }

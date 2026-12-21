@@ -23,21 +23,7 @@ fn ext_of(p: &Path) -> String {
 
 /// Reverse lookup fileid -> path (as in web::preview).
 fn find_path_by_fileid(state: &AppState, user: &str, file_id: u64) -> Option<PathBuf> {
-    let paths: Vec<String> = {
-        let conn = state.db.lock().unwrap();
-        let mut stmt = match conn.prepare("SELECT path FROM files") {
-            Ok(s) => s,
-            Err(_) => return None,
-        };
-        stmt.query_map([], |r| r.get::<_, String>(0))
-            .ok()
-            .map(|rows| rows.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default()
-    };
-    paths
-        .into_iter()
-        .find(|p| crate::util::file_id_of(state, Path::new(p)) == file_id)
-        .map(PathBuf::from)
+    crate::web::path_by_fileid(state, file_id)
         .filter(|path| crate::web::preview_allowed(state, user, path))
 }
 
@@ -269,32 +255,8 @@ pub(crate) async fn preview(
             let _ = fs::write(&cache_path, &bytes);
             image_resp(bytes)
         }
-        Ok(None) => {
-            let path = find_path_by_fileid(&state, &user, fid).unwrap_or_default();
-            let file = match tokio::fs::File::open(&path).await {
-                Ok(file) => file,
-                Err(_) => return StatusCode::NOT_FOUND.into_response(),
-            };
-            let length = fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let mut response = Response::new(crate::streaming::file_body(file, length));
-            response.headers_mut().insert(
-                "content-type",
-                guess_mime(&name).parse().unwrap(),
-            );
-            response.headers_mut().insert(
-                "cache-control",
-                "private, max-age=86400".parse().unwrap(),
-            );
-            response.headers_mut().insert(
-                "content-length",
-                length.to_string().parse().unwrap(),
-            );
-            response
-        }
+        // A preview endpoint must never fall back to the original file.
+        Ok(None) => StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }

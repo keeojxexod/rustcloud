@@ -24,6 +24,11 @@
   let username = $state('');
   let shareeSuggestions = $state([]);
   let shareeTimer;
+  let dialogEl = $state(null);
+
+  $effect(() => {
+    if (open && item) setTimeout(() => dialogEl?.focus(), 0);
+  });
 
   async function onUsernameInput() {
     clearTimeout(shareeTimer);
@@ -77,9 +82,10 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     onclick={onClose}
-    class="fixed inset-0 z-[80] bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
+    class="rc-modal-overlay fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-4"
   >
     <div
+      bind:this={dialogEl}
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => {
         if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); }
@@ -89,10 +95,10 @@
       tabindex="-1"
       aria-modal="true"
       aria-label="Share"
-      class="w-full max-w-[440px] max-h-[90vh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-2xl overflow-hidden flex flex-col select-none"
+      class="rc-modal-panel w-full max-w-[440px] max-h-[90vh] bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-2xl overflow-hidden flex flex-col select-none"
     >
       <!-- Header -->
-      <div class="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center gap-2.5">
+      <div class="rc-modal-header">
         <FileTypeIcon {item} size={18} {isImage} />
         <div class="flex-1 min-w-0">
           <div class="text-[14px] font-semibold text-[var(--text-primary)] truncate">

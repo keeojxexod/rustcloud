@@ -106,15 +106,19 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     onpointerdown={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    class="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
+    class="rc-modal-overlay fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4"
   >
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       onclick={(e) => e.stopPropagation()}
-      class="w-full max-w-[560px] bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[68vh]"
+      role="dialog"
+      tabindex="-1"
+      aria-modal="true"
+      aria-label="Search"
+      class="rc-modal-panel w-full max-w-[560px] bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-2xl overflow-hidden flex flex-col max-h-[68vh]"
     >
-      <div class="h-12 px-4 flex items-center gap-3 shrink-0">
+      <div class="rc-modal-header">
         <Search size={16} class="text-[var(--text-tertiary)] shrink-0" />
         <input
           bind:this={inputEl}
@@ -165,7 +169,7 @@
               data-search-index="0"
               onclick={(e) => { e.stopPropagation(); onOpenSearchList(); }}
               onmouseenter={() => (hoverIndex = 0)}
-              class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-primary)] cursor-pointer {activeIndex === 0 ? 'bg-[var(--bg-active)] ring-1 ring-inset ring-[var(--accent-border)]' : hoverIndex === 0 ? 'bg-[var(--bg-hover)]' : ''}"
+              class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-primary)] cursor-pointer {activeIndex === 0 ? 'bg-[var(--accent-soft)]' : hoverIndex === 0 ? 'rc-row-hover' : ''}"
             >
               <Search size={14} class="shrink-0 text-[var(--text-secondary)]" />
               <span class="truncate">View all results for &quot;{searchQuery.trim()}&quot;</span>
@@ -179,11 +183,11 @@
                 data-search-index={idx + 1}
                 onclick={() => onSelectSearchResult(res)}
                 onmouseenter={() => (hoverIndex = idx + 1)}
-                class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx + 1 ? 'bg-[var(--bg-active)] ring-1 ring-inset ring-[var(--accent-border)]' : hoverIndex === idx + 1 ? 'bg-[var(--bg-hover)]' : ''}"
+                class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx + 1 ? 'bg-[var(--accent-soft)]' : hoverIndex === idx + 1 ? 'rc-row-hover' : ''}"
               >
                 <FileTypeIcon item={{ name: res.title || res.subline || '', isDir: res.resourceType === 'collection' }} size={15} />
                 <div class="flex-1 min-w-0">
-                  <div class="text-[13px] font-medium text-[var(--text-primary)] truncate">{res.title || res.subline}</div>
+                  <div class="text-[13px] font-normal text-[var(--text-primary)] truncate">{res.title || res.subline}</div>
                   {#if res.subline}
                     <div class="text-[11px] text-[var(--text-secondary)] truncate">{res.subline}</div>
                   {/if}
@@ -205,10 +209,10 @@
                 data-search-index={idx}
                 onclick={() => onSelectRecent(item)}
                 onmouseenter={() => (hoverIndex = idx)}
-                class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx ? 'bg-[var(--bg-active)] ring-1 ring-inset ring-[var(--accent-border)]' : hoverIndex === idx ? 'bg-[var(--bg-hover)]' : ''}"
+                class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx ? 'bg-[var(--accent-soft)]' : hoverIndex === idx ? 'rc-row-hover' : ''}"
               >
                 <FileTypeIcon {item} size={15} />
-                <span class="flex-1 text-[13px] font-medium text-[var(--text-primary)] truncate">{item.name}</span>
+                <span class="flex-1 text-[13px] font-normal text-[var(--text-primary)] truncate">{item.name}</span>
                 {#if item.lastModified}
                   <small class="text-[11px] text-[var(--text-secondary)] tabular-nums shrink-0">
                     {formatDate(item.lastModified)}
