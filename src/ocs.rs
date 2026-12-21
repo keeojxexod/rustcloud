@@ -339,6 +339,82 @@ fn term_matches(term_lc: &str, name_lc: &str) -> bool {
     }
 }
 
+/// Search result ordering. Folders are always returned first; the order
+/// applies to the entries inside each group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SearchSortKey {
+    Name,
+    Date,
+    Size,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SearchOrder {
+    pub(crate) key: SearchSortKey,
+    pub(crate) desc: bool,
+}
+
+impl Default for SearchOrder {
+    fn default() -> Self {
+        Self { key: SearchSortKey::Name, desc: false }
+    }
+}
+
+/// Parse sorting parameters like the Nextcloud unified search API:
+/// `sortOrder=1` means SORT_DATE_DESC (newest first). Additionally we accept
+/// `sort=name|date|size` and `direction=asc|desc` for name/date/size ordering.
+fn parse_search_order(
+    sort_order: Option<i64>,
+    sort: Option<String>,
+    direction: Option<String>,
+) -> SearchOrder {
+    if sort_order == Some(1) {
+        return SearchOrder { key: SearchSortKey::Date, desc: true };
+    }
+    let key = match sort.as_deref() {
+        Some("date") | Some("modified") => SearchSortKey::Date,
+        Some("size") => SearchSortKey::Size,
+        Some("name") => SearchSortKey::Name,
+        _ => SearchSortKey::Name,
+    };
+    let desc = matches!(direction.as_deref(), Some("desc") | Some("descending"));
+    SearchOrder { key, desc }
+}
+
+/// MIME filtering for file search (option A: by file name extension).
+/// `exact` comes from `mime=...`, `prefix` from `type=...` (NC: `mimetype LIKE 'type/%'`).
+/// Repeated parameters and comma-separated values are OR-ed inside each group;
+/// the two groups are AND-ed. Folders have the NC directory MIME type.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MimeFilter {
+    pub(crate) exact: Vec<String>,
+    pub(crate) prefix: Vec<String>,
+}
+
+impl MimeFilter {
+    fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.prefix.is_empty()
+    }
+
+    fn matches(&self, is_dir: bool, name: &str) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let mime = if is_dir {
+            "httpd/unix-directory"
+        } else {
+            crate::util::guess_mime(name)
+        };
+        let exact_ok = self.exact.is_empty() || self.exact.iter().any(|m| m == mime);
+        let prefix_ok = self.prefix.is_empty()
+            || self
+                .prefix
+                .iter()
+                .any(|p| mime.starts_with(&format!("{}/", p.trim_end_matches('/'))));
+        exact_ok && prefix_ok
+    }
+}
+
 fn search_index_db(
     db: &rusqlite::Connection,
     user: &str,
@@ -346,6 +422,8 @@ fn search_index_db(
     term_lc: &str,
     limit: usize,
     offset: usize,
+    order: SearchOrder,
+    mime: &MimeFilter,
 ) -> (Vec<serde_json::Value>, bool, Option<usize>) {
     let root_str = user_root.to_string_lossy();
     let prefix = if root_str.ends_with(['/', '\\']) {
@@ -353,16 +431,22 @@ fn search_index_db(
     } else {
         format!("{root_str}%",)
     };
-    let mut matches: Vec<(bool, String, String, String)> = Vec::new(); // (is_dir, name_lc, name, rel)
+    // (is_dir, name_lc, name, rel, size, mtime)
+    let mut matches: Vec<(bool, String, String, String, i64, i64)> = Vec::new();
     if let Ok(mut stmt) = db.prepare(
-        "SELECT path, 0 AS is_dir FROM files WHERE path LIKE ?1
+        "SELECT path, 0 AS is_dir, size, mtime FROM files WHERE path LIKE ?1
          UNION ALL
-         SELECT path, 1 AS is_dir FROM dirs WHERE path LIKE ?1",
+         SELECT path, 1 AS is_dir, size, maxmtime FROM dirs WHERE path LIKE ?1",
     ) {
         if let Ok(rows) = stmt.query_map([&prefix], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? != 0,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
         }) {
-            for (raw_path, is_dir) in rows.flatten() {
+            for (raw_path, is_dir, size, mtime) in rows.flatten() {
                 let p = Path::new(&raw_path);
                 let Ok(rel_p) = p.strip_prefix(user_root) else { continue };
                 let rel = rel_p.to_string_lossy().replace('\\', "/");
@@ -374,21 +458,33 @@ fn search_index_db(
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let name_lc = name.to_lowercase();
-                if term_matches(term_lc, &name_lc) {
-                    matches.push((is_dir, name_lc, name, rel));
+                if term_matches(term_lc, &name_lc) && mime.matches(is_dir, &name) {
+                    matches.push((is_dir, name_lc, name, rel, size, mtime));
                 }
             }
         }
     }
-    // Folders first, then alphabetical
-    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    // Folders first, then the requested key and direction (name as tie-breaker).
+    matches.sort_by(|a, b| {
+        let dirs = b.0.cmp(&a.0);
+        if dirs != std::cmp::Ordering::Equal {
+            return dirs;
+        }
+        let ord = match order.key {
+            SearchSortKey::Name => a.1.cmp(&b.1),
+            SearchSortKey::Date => a.5.cmp(&b.5),
+            SearchSortKey::Size => a.4.cmp(&b.4),
+        };
+        let ord = if order.desc { ord.reverse() } else { ord };
+        ord.then_with(|| a.1.cmp(&b.1))
+    });
     let has_more = matches.len() > offset + limit;
     let next_cursor = if has_more { Some(offset + limit) } else { None };
     let entries = matches
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|(is_dir, _nlc, name, rel)| {
+        .map(|(is_dir, _nlc, name, rel, _size, _mtime)| {
             let subline = match rel.rsplit_once('/') {
                 Some((parent, _)) => parent.to_string(),
                 None => String::new(),
@@ -423,6 +519,19 @@ pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderM
             .split('&')
             .find_map(|p| p.strip_prefix(&format!("{key}=")).map(url_decode))
     };
+    // Repeated parameters and comma-separated values: mime=a&mime=b or mime=a,b.
+    let get_params = |key: &str| -> Vec<String> {
+        query
+            .split('&')
+            .filter_map(|p| p.strip_prefix(&format!("{key}=")).map(url_decode))
+            .flat_map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
     let term_lc = get_param("term").unwrap_or_default().to_lowercase();
     let limit = get_param("limit")
         .and_then(|v| v.parse::<usize>().ok())
@@ -431,13 +540,22 @@ pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderM
     let offset = get_param("cursor")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
+    let order = parse_search_order(
+        get_param("sortOrder").and_then(|v| v.parse::<i64>().ok()),
+        get_param("sort"),
+        get_param("direction").or_else(|| get_param("dir")),
+    );
+    let mime = MimeFilter {
+        exact: get_params("mime"),
+        prefix: get_params("type"),
+    };
     let user_root = state.user_root(&user);
 
     let (entries, is_paginated, cursor) = if term_lc.is_empty() {
         (Vec::new(), false, None)
     } else {
         let db = state.db.lock().unwrap();
-        search_index_db(&db, &user, &user_root, &term_lc, limit, offset)
+        search_index_db(&db, &user, &user_root, &term_lc, limit, offset, order, &mime)
     };
     ocs_response(
         serde_json::json!({
@@ -512,7 +630,7 @@ mod search_tests {
         conn.execute("INSERT INTO files VALUES('/data/demo/Отчет.pdf', 10, 4)", []).unwrap();
         conn.execute("INSERT INTO dirs VALUES('/data/demo/reports', 0, 1, 5)", []).unwrap();
 
-        let (page1, more1, cur1) = search_index_db(&conn, "demo", root, "report", 2, 0);
+        let (page1, more1, cur1) = search_index_db(&conn, "demo", root, "report", 2, 0, SearchOrder::default(), &MimeFilter::default());
         assert_eq!(page1.len(), 2);
         assert!(more1);
         assert_eq!(cur1, Some(2));
@@ -522,14 +640,14 @@ mod search_tests {
         assert_eq!(page1[1]["title"], "report-1.txt");
         assert_eq!(page1[1]["resourceUrl"], "/remote.php/dav/files/demo/report-1.txt");
 
-        let (page2, more2, cur2) = search_index_db(&conn, "demo", root, "report", 2, 2);
+        let (page2, more2, cur2) = search_index_db(&conn, "demo", root, "report", 2, 2, SearchOrder::default(), &MimeFilter::default());
         assert_eq!(page2.len(), 1);
         assert!(!more2);
         assert_eq!(cur2, None);
         assert_eq!(page2[0]["title"], "report-2.txt");
 
         // Cyrillic case-insensitive match
-        let (cyr, _, _) = search_index_db(&conn, "demo", root, "отчет", 10, 0);
+        let (cyr, _, _) = search_index_db(&conn, "demo", root, "отчет", 10, 0, SearchOrder::default(), &MimeFilter::default());
         assert_eq!(cyr.len(), 1);
         assert_eq!(cyr[0]["title"], "Отчет.pdf");
     }
@@ -573,7 +691,7 @@ mod search_tests {
         }
         conn.execute("INSERT INTO dirs VALUES('/data/demo/reports', 0, 1, 5)", []).unwrap();
         let titles = |term: &str| -> Vec<String> {
-            let (entries, _, _) = search_index_db(&conn, "demo", root, term, 100, 0);
+            let (entries, _, _) = search_index_db(&conn, "demo", root, term, 100, 0, SearchOrder::default(), &MimeFilter::default());
             let mut t: Vec<String> = entries
                 .iter()
                 .map(|e| e["title"].as_str().unwrap().to_string())
@@ -598,6 +716,143 @@ mod search_tests {
         let all = titles("*");
         assert!(!all.iter().any(|t| t.contains("secret")));
         assert!(all.contains(&"notes.txt".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_order() {
+        use super::{parse_search_order, SearchSortKey};
+        // Nextcloud compatible: sortOrder=1 is SORT_DATE_DESC.
+        let o = parse_search_order(Some(1), None, None);
+        assert_eq!(o.key, SearchSortKey::Date);
+        assert!(o.desc);
+        // Extended parameters.
+        let o = parse_search_order(None, Some("size".into()), Some("desc".into()));
+        assert_eq!(o.key, SearchSortKey::Size);
+        assert!(o.desc);
+        let o = parse_search_order(None, Some("name".into()), None);
+        assert_eq!(o.key, SearchSortKey::Name);
+        assert!(!o.desc);
+        let o = parse_search_order(None, Some("date".into()), Some("asc".into()));
+        assert_eq!(o.key, SearchSortKey::Date);
+        assert!(!o.desc);
+        // Unknown values fall back to the default (name ascending).
+        let o = parse_search_order(None, Some("bogus".into()), None);
+        assert_eq!(o, SearchOrder::default());
+        let o = parse_search_order(Some(2), None, None);
+        assert_eq!(o, SearchOrder::default());
+    }
+
+    #[test]
+    fn test_search_sorting_by_name_date_size_with_folders_first() {
+        use super::{parse_search_order, SearchOrder, SearchSortKey};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL);
+             CREATE TABLE dirs(path TEXT PRIMARY KEY, size INTEGER NOT NULL, nfiles INTEGER NOT NULL, maxmtime INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let root = Path::new("/data/demo");
+        conn.execute("INSERT INTO files VALUES('/data/demo/b.txt', 300, 100)", []).unwrap();
+        conn.execute("INSERT INTO files VALUES('/data/demo/a.txt', 100, 300)", []).unwrap();
+        conn.execute("INSERT INTO files VALUES('/data/demo/c.txt', 200, 200)", []).unwrap();
+        conn.execute("INSERT INTO dirs VALUES('/data/demo/dir', 50, 1, 150)", []).unwrap();
+
+        let titles = |order: SearchOrder| -> Vec<String> {
+            let (entries, _, _) = search_index_db(&conn, "demo", root, "*", 100, 0, order, &MimeFilter::default());
+            entries.iter().map(|e| e["title"].as_str().unwrap().to_string()).collect()
+        };
+
+        // Default: folder first, then name ascending.
+        assert_eq!(titles(SearchOrder::default()), vec!["dir", "a.txt", "b.txt", "c.txt"]);
+        // Name descending, folder still first.
+        assert_eq!(
+            titles(SearchOrder { key: SearchSortKey::Name, desc: true }),
+            vec!["dir", "c.txt", "b.txt", "a.txt"]
+        );
+        // Nextcloud sortOrder=1: date descending.
+        assert_eq!(
+            titles(parse_search_order(Some(1), None, None)),
+            vec!["dir", "a.txt", "c.txt", "b.txt"]
+        );
+        // Size ascending / descending.
+        assert_eq!(
+            titles(SearchOrder { key: SearchSortKey::Size, desc: false }),
+            vec!["dir", "a.txt", "c.txt", "b.txt"]
+        );
+        assert_eq!(
+            titles(SearchOrder { key: SearchSortKey::Size, desc: true }),
+            vec!["dir", "b.txt", "c.txt", "a.txt"]
+        );
+        // Date ascending.
+        assert_eq!(
+            titles(SearchOrder { key: SearchSortKey::Date, desc: false }),
+            vec!["dir", "b.txt", "c.txt", "a.txt"]
+        );
+    }
+
+    #[test]
+    fn test_search_mime_and_type_filters() {
+        use super::MimeFilter;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL);
+             CREATE TABLE dirs(path TEXT PRIMARY KEY, size INTEGER NOT NULL, nfiles INTEGER NOT NULL, maxmtime INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let root = Path::new("/data/demo");
+        for p in [
+            "/data/demo/a.png",
+            "/data/demo/b.pdf",
+            "/data/demo/c.txt",
+            "/data/demo/d.jpg",
+            "/data/demo/noext",
+        ] {
+            conn.execute("INSERT INTO files VALUES(?1, 10, 1)", [p]).unwrap();
+        }
+        conn.execute("INSERT INTO dirs VALUES('/data/demo/dir', 0, 0, 1)", []).unwrap();
+
+        let titles = |mime: MimeFilter| -> Vec<String> {
+            let (entries, _, _) =
+                search_index_db(&conn, "demo", root, "*", 100, 0, SearchOrder::default(), &mime);
+            entries.iter().map(|e| e["title"].as_str().unwrap().to_string()).collect()
+        };
+
+        // Exact MIME, several values are OR-ed; folders do not match.
+        assert_eq!(
+            titles(MimeFilter { exact: vec!["image/png".into()], prefix: vec![] }),
+            vec!["a.png"]
+        );
+        assert_eq!(
+            titles(MimeFilter {
+                exact: vec!["image/png".into(), "application/pdf".into()],
+                prefix: vec![],
+            }),
+            vec!["a.png", "b.pdf"]
+        );
+        // MIME prefix filter (NC type=...).
+        assert_eq!(
+            titles(MimeFilter { exact: vec![], prefix: vec!["image".into()] }),
+            vec!["a.png", "d.jpg"]
+        );
+        assert_eq!(
+            titles(MimeFilter { exact: vec![], prefix: vec!["text".into()] }),
+            vec!["c.txt"]
+        );
+        // Unknown extensions fall back to application/octet-stream.
+        assert_eq!(
+            titles(MimeFilter { exact: vec![], prefix: vec!["application".into()] }),
+            vec!["b.pdf", "noext"]
+        );
+        // Exact and prefix groups are AND-ed.
+        assert_eq!(
+            titles(MimeFilter { exact: vec!["image/png".into()], prefix: vec!["text".into()] }),
+            Vec::<String>::new()
+        );
+        // Empty filter keeps everything, including the folder.
+        assert_eq!(
+            titles(MimeFilter::default()),
+            vec!["dir", "a.png", "b.pdf", "c.txt", "d.jpg", "noext"]
+        );
     }
 }
 

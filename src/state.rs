@@ -39,6 +39,8 @@ pub(crate) struct AppState {
     pub(crate) public_base_url: Option<String>,
     /// Actual listening port, used as a fallback for absolute links.
     pub(crate) port: u16,
+    /// Maximum versions kept per file (oldest evicted). 0 = keep all versions.
+    pub(crate) max_versions: usize,
     /// Temporary chunked upload folders (/remote.php/dav/uploads/...).
     pub(crate) uploads_root: PathBuf,
     /// Users: login -> PBKDF2 password hash (see users.rs; source is index.db).

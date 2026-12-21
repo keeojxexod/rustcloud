@@ -270,6 +270,7 @@ mod tests {
             data_dir: dir.clone(),
             public_base_url: None,
             port: 8080,
+            max_versions: crate::config::DEFAULT_MAX_VERSIONS,
             uploads_root: dir.join("uploads"),
             users: HashMap::new(),
             user_roots,

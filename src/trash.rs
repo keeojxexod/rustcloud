@@ -307,7 +307,10 @@ pub(crate) async fn handler(
             }
         }
         ("DELETE", None) => {
-            for (tpath, _, _, _) in trash_list(&state, &user) {
+            for (tpath, orig, _, _) in trash_list(&state, &user) {
+                // Emptying the trash bin also erases the versions of the
+                // deleted files, exactly like erasing a single entry.
+                crate::versions::purge(&state, &user, Path::new(&orig));
                 let _ = remove_recursive(&tpath);
                 trash_row_remove(&state, &tpath);
             }
@@ -450,7 +453,7 @@ pub(crate) fn migrate_old_trash(state: &AppState) {
 
 #[cfg(test)]
 mod tests {
-    use super::trash_entry_path;
+    use super::{move_to_trash, trash_root, trash_entry_path};
     use std::path::Path;
 
     #[test]
@@ -463,5 +466,110 @@ mod tests {
         for entry in ["", ".", "..", "../escape", "a/b", "a\\b", "C:/escape"] {
             assert!(trash_entry_path(root, entry).is_none(), "accepted {entry}");
         }
+    }
+
+    /// Permanent erase (single entry and emptying the trash bin) must also
+    /// delete the versions of the deleted files.
+    #[tokio::test]
+    async fn permanent_erase_removes_file_versions() {
+        use axum::extract::{Path as AxumPath, RawQuery, State};
+        use axum::http::{HeaderMap, Method, HeaderValue};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud-trash-versions-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("demo");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut user_roots = HashMap::new();
+        user_roots.insert("demo".to_string(), root.clone());
+        let mut users = HashMap::new();
+        users.insert("demo".to_string(), crate::users::hash_password("test"));
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL);
+             CREATE TABLE dirs(path TEXT PRIMARY KEY, size INTEGER NOT NULL, nfiles INTEGER NOT NULL, maxmtime INTEGER NOT NULL);
+             CREATE TABLE favorites(path TEXT PRIMARY KEY, fav INTEGER NOT NULL);
+             CREATE TABLE fileids(path TEXT PRIMARY KEY, fid INTEGER NOT NULL);
+             CREATE TABLE trashbin(tpath TEXT PRIMARY KEY, orig TEXT NOT NULL, name TEXT NOT NULL, deleted_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let state = crate::state::AppState {
+            data_dir: dir.clone(),
+            public_base_url: None,
+            port: 8080,
+            max_versions: 20,
+            uploads_root: dir.join("uploads"),
+            users,
+            user_roots,
+            login_flow: Arc::new(Mutex::new(HashMap::new())),
+            push_tx: tokio::sync::broadcast::channel::<Arc<crate::state::PushPayload>>(16).0,
+            db: Arc::new(Mutex::new(db)),
+            db_read: Arc::new(Mutex::new(Vec::new())),
+            locks: Arc::new(Mutex::new(HashMap::new())),
+        };
+
+        // Two trashed files, each with two stored versions.
+        let mut entries = Vec::new();
+        for name in ["a.txt", "b.txt"] {
+            let current = root.join(name);
+            std::fs::write(&current, b"content").unwrap();
+            let vdir = root.join(crate::versions::VERSIONS_DIR);
+            std::fs::create_dir_all(&vdir).unwrap();
+            for ts in [100, 101] {
+                std::fs::write(vdir.join(format!("{name}.v{ts}")), b"old").unwrap();
+            }
+            let tpath = move_to_trash(&state, "demo", &current).unwrap();
+            entries.push((name.to_string(), tpath));
+        }
+        let vdir = root.join(crate::versions::VERSIONS_DIR);
+        assert_eq!(std::fs::read_dir(&vdir).unwrap().count(), 4);
+
+        let mut headers = HeaderMap::new();
+        // Basic auth for demo:test
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Basic ZGVtbzp0ZXN0"),
+        );
+
+        // 1) Permanent erase of a single entry removes only its versions.
+        let (name_a, tpath_a) = &entries[0];
+        let entry = tpath_a.file_name().unwrap().to_string_lossy().into_owned();
+        let resp = super::handler(
+            State(state.clone()),
+            Method::DELETE,
+            AxumPath(format!("demo/trash/{entry}")),
+            headers.clone(),
+            RawQuery(None),
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::NO_CONTENT);
+        let left: Vec<String> = std::fs::read_dir(&vdir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!left.iter().any(|n| n.starts_with(&format!("{name_a}.v"))), "versions of {name_a} not purged: {left:?}");
+        assert!(left.iter().any(|n| n.starts_with("b.txt.v")), "versions of b.txt must be kept: {left:?}");
+
+        // 2) Emptying the whole trash bin removes the remaining versions.
+        let resp = super::handler(
+            State(state.clone()),
+            Method::DELETE,
+            AxumPath("demo/trash".to_string()),
+            headers,
+            RawQuery(None),
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::NO_CONTENT);
+        assert_eq!(std::fs::read_dir(&vdir).unwrap().count(), 0, "versions left after empty trash");
+        assert_eq!(std::fs::read_dir(trash_root(&state, "demo")).unwrap().count(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

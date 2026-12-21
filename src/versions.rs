@@ -19,8 +19,6 @@ use crate::util::*;
 
 pub(crate) const VERSIONS_DIR: &str = ".rustcloud/versions";
 pub(crate) const OLD_VERSIONS_DIR: &str = ".rc-versions";
-/// Maximum versions per file (oldest are evicted).
-const MAX_VERSIONS: usize = 20;
 
 /// One-time migration of the old versions directory .rc-versions -> .rustcloud/versions.
 pub(crate) fn migrate_old_versions(state: &AppState) {
@@ -89,17 +87,21 @@ pub(crate) fn save(state: &AppState, user: &str, current: &Path) {
     }
 }
 
-/// Keep only the last MAX_VERSIONS of the file.
+/// Keep only the last `max_versions` of the file. 0 means keep all versions.
 fn prune(state: &AppState, user: &str, current: &Path) {
+    let max = state.max_versions;
+    if max == 0 {
+        return;
+    }
     let mut vers: Vec<(u64, PathBuf)> = list_versions(state, user, current)
         .into_iter()
         .map(|(ts, _size, p)| (ts, p))
         .collect();
-    if vers.len() <= MAX_VERSIONS {
+    if vers.len() <= max {
         return;
     }
     vers.sort_by_key(|(ts, _)| *ts);
-    let extra = vers.len() - MAX_VERSIONS;
+    let extra = vers.len() - max;
     for (_, p) in vers.into_iter().take(extra) {
         let _ = fs::remove_file(p);
     }
@@ -431,7 +433,104 @@ pub(crate) async fn handler(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_restore_destination;
+    use super::{prune, valid_restore_destination, VERSIONS_DIR};
+    use crate::state::AppState;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    fn test_state(tag: &str, max_versions: usize) -> (AppState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud-versions-test-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("demo");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut user_roots = HashMap::new();
+        user_roots.insert("demo".to_string(), root);
+        let state = AppState {
+            data_dir: dir.clone(),
+            public_base_url: None,
+            port: 8080,
+            max_versions,
+            uploads_root: dir.join("uploads"),
+            users: HashMap::new(),
+            user_roots,
+            login_flow: Arc::new(Mutex::new(HashMap::new())),
+            push_tx: tokio::sync::broadcast::channel::<Arc<crate::state::PushPayload>>(16).0,
+            db: Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+            db_read: Arc::new(Mutex::new(Vec::new())),
+            locks: Arc::new(Mutex::new(HashMap::new())),
+        };
+        (state, dir)
+    }
+
+    /// Creates a current file and `count` versions with ascending timestamps.
+    fn make_versions(state: &AppState, count: u64) -> PathBuf {
+        let root = state.user_root("demo");
+        let current = root.join("file.txt");
+        std::fs::write(&current, b"current").unwrap();
+        let vdir = root.join(VERSIONS_DIR);
+        std::fs::create_dir_all(&vdir).unwrap();
+        for i in 0..count {
+            std::fs::write(vdir.join(format!("file.txt.v{}", 100 + i)), b"old").unwrap();
+        }
+        current
+    }
+
+    fn remaining(state: &AppState, current: &std::path::Path) -> Vec<u64> {
+        let mut out: Vec<u64> = super::list_versions(state, "demo", current)
+            .into_iter()
+            .map(|(ts, _, _)| ts)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn prune_keeps_newest_versions_and_evicts_oldest() {
+        let (state, dir) = test_state("prune", 3);
+        let current = make_versions(&state, 5);
+        prune(&state, "demo", &current);
+        assert_eq!(remaining(&state, &current), vec![102, 103, 104]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_zero_keeps_all_versions() {
+        let (state, dir) = test_state("unlimited", 0);
+        let current = make_versions(&state, 25);
+        prune(&state, "demo", &current);
+        assert_eq!(remaining(&state, &current).len(), 25);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_default_limit_is_twenty() {
+        let (state, dir) = test_state("default", crate::config::DEFAULT_MAX_VERSIONS);
+        let current = make_versions(&state, 25);
+        prune(&state, "demo", &current);
+        let left = remaining(&state, &current);
+        assert_eq!(left.len(), 20);
+        assert_eq!(left[0], 105); // versions 100..104 were evicted
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_max_versions_defaults_and_accepts_zero() {
+        let base = r#"{"host":"127.0.0.1","port":8080,"storage_root":"files"}"#;
+        let cfg: crate::config::Config = serde_json::from_str(base).unwrap();
+        assert_eq!(cfg.max_versions, 20);
+        let cfg: crate::config::Config =
+            serde_json::from_str(r#"{"host":"h","port":1,"storage_root":"f","max_versions":0}"#)
+                .unwrap();
+        assert_eq!(cfg.max_versions, 0);
+        let cfg: crate::config::Config =
+            serde_json::from_str(r#"{"host":"h","port":1,"storage_root":"f","max_versions":5}"#)
+                .unwrap();
+        assert_eq!(cfg.max_versions, 5);
+    }
 
     #[test]
     fn restore_destination_must_stay_in_owner_restore_namespace() {

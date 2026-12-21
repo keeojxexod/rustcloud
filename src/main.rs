@@ -217,10 +217,10 @@ async fn main() {
         return;
     }
 
-    let (cfg_host, cfg_port, users, user_roots, uploads_root, public_config) = {
+    let (cfg_host, cfg_port, users, user_roots, uploads_root, public_config, cfg_max_versions) = {
         // config.json lives in the app data directory.
         let config_path = data_dir.join("config.json");
-        let (cfg_host, cfg_port, cfg_users, cfg_root, public_config) = if config_path.exists() {
+        let (cfg_host, cfg_port, cfg_users, cfg_root, public_config, cfg_max_versions) = if config_path.exists() {
             let raw = fs::read_to_string(&config_path).expect("не удалось прочитать config.json");
             let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
             let public_config = if config.public_host.is_some()
@@ -238,7 +238,7 @@ async fn main() {
             // storage_root from old configs — base for migrating old users' folders.
             let root = data_dir.join(&config.storage_root);
             let root = root.canonicalize().unwrap_or(root);
-            (config.host, config.port, config.users, root, public_config)
+            (config.host, config.port, config.users, root, public_config, config.max_versions)
         } else {
             (
                 "0.0.0.0".to_string(),
@@ -246,6 +246,7 @@ async fn main() {
                 HashMap::new(),
                 data_dir.join("data"),
                 None,
+                config::DEFAULT_MAX_VERSIONS,
             )
         };
 
@@ -312,6 +313,7 @@ async fn main() {
             user_roots,
             uploads_root,
             public_config,
+            cfg_max_versions,
         )
     };
     let host = cli_host.unwrap_or(cfg_host);
@@ -325,6 +327,7 @@ async fn main() {
         data_dir: data_dir.clone(),
         public_base_url,
         port,
+        max_versions: cfg_max_versions,
         user_roots,
         uploads_root,
         users,
