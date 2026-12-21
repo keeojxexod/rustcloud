@@ -293,6 +293,52 @@ fn is_hidden_rel(rel: &str) -> bool {
     rel.split(['/', '\\']).any(|seg| seg.starts_with('.'))
 }
 
+/// Windows Explorer-style wildcard match over the whole name, case-insensitive
+/// (both inputs are expected to be lowercased already):
+/// `*` matches any sequence (including empty), `?` matches exactly one character.
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    let pat: Vec<char> = pattern.chars().collect();
+    let nam: Vec<char> = name.chars().collect();
+    let mut dp = vec![vec![false; nam.len() + 1]; pat.len() + 1];
+    dp[0][0] = true;
+    for i in 0..pat.len() {
+        for j in 0..=nam.len() {
+            if !dp[i][j] {
+                continue;
+            }
+            match pat[i] {
+                '*' => {
+                    dp[i + 1][j] = true;
+                    if j < nam.len() {
+                        dp[i][j + 1] = true;
+                    }
+                }
+                '?' => {
+                    if j < nam.len() {
+                        dp[i + 1][j + 1] = true;
+                    }
+                }
+                c => {
+                    if j < nam.len() && nam[j] == c {
+                        dp[i + 1][j + 1] = true;
+                    }
+                }
+            }
+        }
+    }
+    dp[pat.len()][nam.len()]
+}
+
+/// Search term semantics: a term containing `*` or `?` is a mask matched
+/// against the whole file/folder name; otherwise it is a substring match.
+fn term_matches(term_lc: &str, name_lc: &str) -> bool {
+    if term_lc.contains(['*', '?']) {
+        wildcard_match(term_lc, name_lc)
+    } else {
+        name_lc.contains(term_lc)
+    }
+}
+
 fn search_index_db(
     db: &rusqlite::Connection,
     user: &str,
@@ -328,7 +374,7 @@ fn search_index_db(
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let name_lc = name.to_lowercase();
-                if name_lc.contains(term_lc) {
+                if term_matches(term_lc, &name_lc) {
                     matches.push((is_dir, name_lc, name, rel));
                 }
             }
@@ -426,7 +472,7 @@ pub(crate) fn search_collect(
         if name.starts_with('.') {
             continue;
         }
-        if name.to_lowercase().contains(term_lc) {
+        if term_matches(term_lc, &name.to_lowercase()) {
             let subline = p
                 .parent()
                 .and_then(|pp| pp.strip_prefix(user_root).ok())
@@ -486,6 +532,72 @@ mod search_tests {
         let (cyr, _, _) = search_index_db(&conn, "demo", root, "отчет", 10, 0);
         assert_eq!(cyr.len(), 1);
         assert_eq!(cyr[0]["title"], "Отчет.pdf");
+    }
+
+    #[test]
+    fn test_wildcard_match_semantics() {
+        assert!(wildcard_match("report*.txt", "report-1.txt"));
+        assert!(wildcard_match("report*.txt", "report.txt"));
+        assert!(wildcard_match("report-?.txt", "report-1.txt"));
+        assert!(!wildcard_match("report-?.txt", "report-12.txt"));
+        assert!(!wildcard_match("report-?.txt", "report-.txt"));
+        assert!(wildcard_match("*.pdf", "отчет.pdf"));
+        assert!(wildcard_match("re?orts", "reports"));
+        assert!(wildcard_match("*", "anything.at.all"));
+        assert!(!wildcard_match("?", "ab"));
+        assert!(wildcard_match("?", "я"));
+        // Mask matches the whole name, not a substring
+        assert!(!wildcard_match("report", "my-report.txt"));
+        assert!(wildcard_match("*report*", "my-report.txt"));
+    }
+
+    #[test]
+    fn test_search_mask_and_plain_search_do_not_interfere() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL);
+             CREATE TABLE dirs(path TEXT PRIMARY KEY, size INTEGER NOT NULL, nfiles INTEGER NOT NULL, maxmtime INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let root = Path::new("/data/demo");
+        for p in [
+            "/data/demo/report-1.txt",
+            "/data/demo/report-12.txt",
+            "/data/demo/report.txt",
+            "/data/demo/docs/report-2.txt",
+            "/data/demo/Отчет.pdf",
+            "/data/demo/notes.txt",
+            "/data/demo/.rustcloud/report-secret.txt",
+        ] {
+            conn.execute("INSERT INTO files VALUES(?1, 10, 1)", [p]).unwrap();
+        }
+        conn.execute("INSERT INTO dirs VALUES('/data/demo/reports', 0, 1, 5)", []).unwrap();
+        let titles = |term: &str| -> Vec<String> {
+            let (entries, _, _) = search_index_db(&conn, "demo", root, term, 100, 0);
+            let mut t: Vec<String> = entries
+                .iter()
+                .map(|e| e["title"].as_str().unwrap().to_string())
+                .collect();
+            t.sort();
+            t
+        };
+
+        // Plain substring search still works and is case-insensitive
+        assert_eq!(titles("report"), vec!["report-1.txt", "report-12.txt", "report-2.txt", "report.txt", "reports"]);
+        assert_eq!(titles("отчет"), vec!["Отчет.pdf"]);
+
+        // Masks match the whole name
+        assert_eq!(titles("report*.txt"), vec!["report-1.txt", "report-12.txt", "report-2.txt", "report.txt"]);
+        assert_eq!(titles("report-?.txt"), vec!["report-1.txt", "report-2.txt"]);
+        assert_eq!(titles("report-??.txt"), vec!["report-12.txt"]);
+        assert_eq!(titles("*.pdf"), vec!["Отчет.pdf"]);
+        assert_eq!(titles("re?orts"), vec!["reports"]);
+        assert_eq!(titles("notes.?xt"), vec!["notes.txt"]);
+        assert_eq!(titles("notes.??xt"), Vec::<String>::new());
+        // Hidden entries stay excluded even for a match-all mask
+        let all = titles("*");
+        assert!(!all.iter().any(|t| t.contains("secret")));
+        assert!(all.contains(&"notes.txt".to_string()));
     }
 }
 

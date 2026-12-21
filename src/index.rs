@@ -72,6 +72,8 @@ pub(crate) fn db_init(state: &AppState) {
          CREATE INDEX IF NOT EXISTS activity_user ON activity(user, id DESC);",
     )
     .expect("index: схема");
+    #[cfg(windows)]
+    normalize_db_separators(&conn);
     // Full walk — only at startup. The tree is scanned in several threads
     // (one per top-level branch of each root); aggregates are computed in a
     // single bottom-up pass. While the rebuild is running, clients wait on
@@ -234,7 +236,39 @@ pub(crate) fn open_with_defaults(conn: rusqlite::Connection) -> rusqlite::Connec
 }
 
 pub(crate) fn path_str(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    let s = p.to_string_lossy().into_owned();
+    // The index key must use one separator style. On Windows, paths built via
+    // `root.join("a/b")` keep the forward slash while `read_dir` yields
+    // backslashes; without normalization the same file gets two DB rows.
+    #[cfg(windows)]
+    let s = s.replace('/', "\\");
+    s
+}
+
+/// One-time cleanup of index rows written with mixed separators (old Windows
+/// builds). Merges duplicates instead of keeping both spellings of a path.
+#[cfg(windows)]
+fn normalize_db_separators(conn: &rusqlite::Connection) {
+    for table in ["files", "dirs", "favorites", "fileids"] {
+        let _ = conn.execute(
+            &format!("UPDATE OR IGNORE {table} SET path = REPLACE(path, '/', '\\') WHERE path LIKE '%/%'"),
+            [],
+        );
+        let _ = conn.execute(
+            &format!(
+                "DELETE FROM {table} WHERE path LIKE '%/%' AND EXISTS \
+                 (SELECT 1 FROM {table} t2 WHERE t2.path = REPLACE({table}.path, '/', '\\'))"
+            ),
+            [],
+        );
+    }
+    let _ = conn.execute("UPDATE OR IGNORE trashbin SET tpath = REPLACE(tpath, '/', '\\') WHERE tpath LIKE '%/%'", []);
+    let _ = conn.execute(
+        "DELETE FROM trashbin WHERE tpath LIKE '%/%' AND EXISTS \
+         (SELECT 1 FROM trashbin t2 WHERE t2.tpath = REPLACE(trashbin.tpath, '/', '\\'))",
+        [],
+    );
+    let _ = conn.execute("UPDATE trashbin SET orig = REPLACE(orig, '/', '\\') WHERE orig LIKE '%/%'", []);
 }
 
 /// Local time for log lines: "2026-12-11 09:41:23".
@@ -812,5 +846,54 @@ mod tests {
         });
         assert_eq!(state.db_read.lock().unwrap().len(), pool_len);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_str_uses_backslashes() {
+        assert_eq!(
+            super::path_str(Path::new("C:\\root/docs/file.txt")),
+            "C:\\root\\docs\\file.txt"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalize_db_separators_merges_duplicates() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL);
+             CREATE TABLE dirs(path TEXT PRIMARY KEY, size INTEGER NOT NULL, nfiles INTEGER NOT NULL, maxmtime INTEGER NOT NULL);
+             CREATE TABLE favorites(path TEXT PRIMARY KEY, fav INTEGER NOT NULL);
+             CREATE TABLE fileids(path TEXT PRIMARY KEY, fid INTEGER NOT NULL);
+             CREATE TABLE trashbin(tpath TEXT PRIMARY KEY, orig TEXT NOT NULL, name TEXT NOT NULL, deleted_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO files VALUES('C:\\root/docs/a.txt', 1, 1)", []).unwrap();
+        conn.execute("INSERT INTO files VALUES('C:\\root\\docs\\a.txt', 2, 2)", []).unwrap();
+        conn.execute("INSERT INTO files VALUES('C:\\root/b.txt', 1, 1)", []).unwrap();
+        conn.execute(
+            "INSERT INTO trashbin VALUES('C:\\root/.trash/a.d1', 'C:\\root/docs/a.txt', 'a', 1)",
+            [],
+        )
+        .unwrap();
+
+        super::normalize_db_separators(&conn);
+
+        let mut stmt = conn.prepare("SELECT path FROM files ORDER BY path").unwrap();
+        let paths: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(
+            paths,
+            vec!["C:\\root\\b.txt".to_string(), "C:\\root\\docs\\a.txt".to_string()]
+        );
+        let (tpath, orig): (String, String) = conn
+            .query_row("SELECT tpath, orig FROM trashbin", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(tpath, "C:\\root\\.trash\\a.d1");
+        assert_eq!(orig, "C:\\root\\docs\\a.txt");
     }
 }

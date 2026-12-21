@@ -56,7 +56,7 @@ pub(crate) fn move_to_trash(state: &AppState, user: &str, target: &Path) -> std:
     }
     fs::rename(target, &tpath)?;
     // Record for restoration: path in the trash bin -> original location.
-    let orig = target.to_string_lossy().into_owned();
+    let orig = path_str(&target);
     {
         let conn = state.db.lock().unwrap();
         let _ = conn.execute(
