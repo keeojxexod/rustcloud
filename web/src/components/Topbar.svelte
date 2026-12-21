@@ -1,10 +1,6 @@
 <script>
   import {
     Menu,
-    Plus,
-    ChevronDown,
-    FolderPlus,
-    Upload,
     Search,
     Sun,
     Moon,
@@ -32,7 +28,6 @@
     theme,
     sidebarExpanded = true,
     onToggleSidebar,
-    newMenuOpen = $bindable(false),
     userMenuOpen = $bindable(false),
     searchQuery = $bindable(''),
     searchResults = [],
@@ -44,10 +39,7 @@
     onOpenMobileMenu,
     onGoHome,
     wide = false,
-    isTrash = false,
     onOpenSearch,
-    onCreateFolder,
-    onUploadFiles,
     onToggleTheme,
     onToggleSkin,
     onOpenSettings,
@@ -127,7 +119,7 @@
     </button>
   </div>
 
-  <!-- Main Header Zone: Mobile menu + New (left) + Search (center) + Avatar (right) -->
+  <!-- Main Header Zone: Mobile menu + Search (center) + Avatar (right) -->
   <div class="flex-1 min-w-0 h-full flex items-center justify-between px-4 gap-3 relative">
   <div class="flex items-center gap-2.5 shrink-0">
     <button
@@ -137,36 +129,6 @@
     >
       <Menu size={19} />
     </button>
-
-    {#if !isTrash}
-    <div class="relative new-btn-wrap shrink-0">
-      <button
-        onclick={() => (newMenuOpen = !newMenuOpen)}
-        title="Create or upload"
-        class="h-[32px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-medium cursor-pointer"
-      >
-        <Plus size={15} />
-        <span>New</span>
-        <ChevronDown size={12} class="opacity-80" />
-      </button>
-      {#if newMenuOpen}
-        <div class="absolute left-0 top-[33px] w-44 bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-50 flex flex-col gap-0.5">
-          <button
-            onclick={onCreateFolder}
-            class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
-          >
-            <FolderPlus size={14} class="text-[var(--text-secondary)]" />
-            <span>New folder</span>
-          </button>
-          <label class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer">
-            <Upload size={14} class="text-[var(--text-secondary)]" />
-            <span>Upload files</span>
-            <input type="file" multiple hidden onchange={(e) => onUploadFiles(e.target.files)} />
-          </label>
-        </div>
-      {/if}
-    </div>
-    {/if}
   </div>
 
   <!-- Center: Google Drive-style live search bar dead-center in the header -->

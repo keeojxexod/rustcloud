@@ -3,6 +3,7 @@
   import {
     ChevronRight,
     ChevronDown,
+    Plus,
     List,
     LayoutGrid,
     Info,
@@ -68,6 +69,7 @@
   import Inspector from './components/Inspector.svelte';
   import SearchDialog from './components/SearchDialog.svelte';
   import Lightbox from './components/Lightbox.svelte';
+  import Tooltip from './components/Tooltip.svelte';
   import Toasts from './components/Toasts.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import SettingsModal from './components/SettingsModal.svelte';
@@ -350,7 +352,7 @@
   let typeFilter = $state('all'); // 'all' | 'images' | 'docs' | 'archives'
   let viewMode = $state('list'); // 'list' | 'grid'
   let sidebarExpanded = $state(true);
-  let inspectorOpen = $state(true);
+  let inspectorOpen = $state(false);
   let selMenuOpen = $state(false);
   let mobileMenuOpen = $state(false);
   let searchOpen = $state(false);
@@ -682,6 +684,10 @@
           onMarqueeUp();
           return;
         }
+        if (previewIndex >= 0) {
+          closeImagePreview();
+          return;
+        }
         if (trashConfirm) {
           trashConfirm = null;
           return;
@@ -868,6 +874,8 @@
     trashItems = [];
     trashConfirm = null;
     selectedItem = null;
+    previewIndex = -1;
+    inspectorOpen = false;
     userMenuOpen = false;
     checkedPaths = new Set();
     clipboardPaths = [];
@@ -970,17 +978,30 @@
     loadDirectory(item.path);
   }
 
+  function closeImagePreview() {
+    previewIndex = -1;
+    inspectorOpen = false;
+  }
+
+  function openPreviewFolder(path) {
+    closeImagePreview();
+    section = 'files';
+    loadDirectory(path);
+  }
+
+  function closeInspector() {
+    if (previewIndex < 0) inspectorOpen = false;
+  }
+
   function openFile(item) {
     if (section === 'trash') {
       selectItem(item);
       return;
     }
-    if (isImage(item)) {
-      const idx = imageItems.findIndex((i) => i.path === item.path);
-      previewIndex = idx >= 0 ? idx : 0;
-    } else {
-      window.open(fileUrl(item), '_blank');
-    }
+    inspectorOpen = true;
+    selectItem(item);
+    const idx = previewItems.findIndex((i) => i.path === item.path);
+    previewIndex = idx >= 0 ? idx : 0;
   }
 
   async function loadTrash(preserveSelection = false) {
@@ -1012,6 +1033,7 @@
   }
 
   async function switchSection(sec) {
+    if (previewIndex >= 0) closeImagePreview();
     trashLoadSequence += 1;
     if (sec !== 'trash' && sortBy === 'originalPath') sortBy = 'name';
     section = sec;
@@ -1703,7 +1725,7 @@
   let displayedPathSet = $derived.by(() => new Set(displayedItems.map((item) => item.path)));
   let folderItems = $derived(displayedItems.filter((i) => i.isDir));
   let fileItems = $derived(displayedItems.filter((i) => !i.isDir));
-  let imageItems = $derived(displayedItems.filter((i) => !i.isDir && isImage(i)));
+  let previewItems = $derived(displayedItems.filter((i) => !i.isDir));
   let checkedItems = $derived(displayedItems.filter((i) => checkedPaths.has(i.path)));
 
   async function downloadSelectedItems() {
@@ -1803,7 +1825,6 @@
       {theme}
       {sidebarExpanded}
       onToggleSidebar={() => (sidebarExpanded = !sidebarExpanded)}
-      bind:newMenuOpen
       bind:userMenuOpen
       bind:searchQuery
       {searchResults}
@@ -1835,10 +1856,7 @@
       onSwitchSection={switchSection}
       onGoHome={() => switchSection('files')}
       wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
-      isTrash={section === 'trash'}
       onOpenSearch={() => (searchOpen = true)}
-      onCreateFolder={handleCreateFolder}
-      onUploadFiles={handleUploadFiles}
       onToggleTheme={() => {
         theme = theme === 'dark' ? 'light' : 'dark';
         userMenuOpen = false;
@@ -1867,7 +1885,7 @@
 
       <main class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
         <!-- Fixed sub-header Row 1: Breadcrumbs + View Switch + Inspector Toggle -->
-        <div class="z-20 bg-[var(--bg-surface)] select-none px-2 shrink-0">
+        <div class="z-20 bg-[var(--bg-surface)] select-none px-2 shrink-0 {previewIndex >= 0 ? 'hidden' : ''}">
             <div class="h-[46px] px-2 flex items-center justify-between gap-2">
               <div class="flex items-center gap-0.5 min-w-0 overflow-hidden">
                 <button
@@ -1919,6 +1937,35 @@
                       <LayoutGrid size={13} />
                     </button>
                   </div>
+                  {#if section === 'files'}
+                    <div class="relative new-btn-wrap shrink-0">
+                      <button
+                        onclick={() => (newMenuOpen = !newMenuOpen)}
+                        title="Create or upload"
+                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-medium cursor-pointer"
+                      >
+                        <Plus size={14} />
+                        <span>New</span>
+                        <ChevronDown size={12} class="opacity-80" />
+                      </button>
+                      {#if newMenuOpen}
+                        <div class="absolute right-0 top-[32px] w-44 bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-50 flex flex-col gap-0.5">
+                          <button
+                            onclick={handleCreateFolder}
+                            class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
+                          >
+                            <FolderPlus size={14} class="text-[var(--text-secondary)]" />
+                            <span>New folder</span>
+                          </button>
+                          <label class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer">
+                            <Upload size={14} class="text-[var(--text-secondary)]" />
+                            <span>Upload files</span>
+                            <input type="file" multiple hidden onchange={(e) => handleUploadFiles(e.target.files)} />
+                          </label>
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
                 </div>
               {/if}
             </div>
@@ -2219,8 +2266,26 @@
         <div
           bind:this={scrollContainerEl}
           onscroll={onListScroll}
-          class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 overflow-y-auto px-2 {section !== 'activity' && section !== 'trash' && checkedPaths.size > 0 ? 'pb-20' : ''}"
+          class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 min-h-0 {previewIndex >= 0 ? 'overflow-hidden p-0' : 'overflow-y-auto px-2'} {section !== 'activity' && section !== 'trash' && checkedPaths.size > 0 ? 'pb-20' : ''}"
         >
+          {#if previewIndex >= 0}
+            <Lightbox
+              inline
+              items={previewItems}
+              currentIndex={previewIndex}
+              {previewCache}
+              {fullImageCache}
+              {isImage}
+              getFileUrl={fileUrl}
+              onLoadFull={ensureFullImage}
+              onChangeIndex={(i) => {
+                previewIndex = i;
+                if (previewItems[i]) selectItem(previewItems[i]);
+              }}
+              onOpenFolder={openPreviewFolder}
+              onClose={closeImagePreview}
+            />
+          {:else}
           {#if section === 'activity'}
             {#if !loading && activityList.length === 0}
               <div class="py-16 px-6 text-[13px] text-[var(--text-tertiary)]">No recent activity</div>
@@ -2388,6 +2453,7 @@
               />
             {/if}
           {/if}
+          {/if}
         </div>
 
         <!-- Floating Bulk Action Bar (hidden for now in favor of Row 2 command bar) -->
@@ -2471,7 +2537,7 @@
             onPermanentDelete={requestTrashPermanentDelete}
             onEmptyTrash={requestEmptyTrash}
             onClearChecks={() => (checkedPaths = new Set())}
-            onClose={() => (inspectorOpen = false)}
+            onClose={closeInspector}
           />
         {:else}
         <Inspector
@@ -2479,6 +2545,7 @@
           {checkedItems}
           {currentPath}
           {previewCache}
+          previewActive={previewIndex >= 0}
           {tagsMap}
           allTags={tagFolders.map((t) => t.tag)}
           {targetShares}
@@ -2498,7 +2565,7 @@
           onDeleteShare={handleDeleteShare}
           onDelete={handleDelete}
           onClearChecks={() => (checkedPaths = new Set())}
-          onClose={() => (inspectorOpen = false)}
+          onClose={closeInspector}
         />
         {/if}
       {/if}
@@ -2537,20 +2604,6 @@
       else selectItem(item);
     }}
     onClose={() => (searchOpen = false)}
-  />
-
-  <Lightbox
-    items={imageItems}
-    currentIndex={previewIndex}
-    {previewCache}
-    {fullImageCache}
-    getFileUrl={fileUrl}
-    onLoadFull={ensureFullImage}
-    onChangeIndex={(i) => {
-      previewIndex = i;
-      if (imageItems[i]) ensurePreview(imageItems[i]);
-    }}
-    onClose={() => (previewIndex = -1)}
   />
 
   <Toasts {toasts} onDismiss={dismissToast} />
@@ -2671,6 +2724,8 @@
     </div>
   {/if}
 {/if}
+
+<Tooltip />
 
 <style>
   .rc-shimmer {

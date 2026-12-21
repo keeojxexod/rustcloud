@@ -7,6 +7,7 @@
     selectedItem = null,
     checkedItems = [],
     previewCache = {},
+    previewActive = false,
     tagsMap = {},
     allTags = [],
     targetShares = [],
@@ -92,13 +93,15 @@
   }
 </script>
 
-<!-- Mobile backdrop -->
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div
-  onclick={onClose}
-  onkeydown={(e) => e.key === 'Escape' && onClose?.()}
-  class="fixed inset-0 z-40 bg-black/40 lg:hidden"
-></div>
+{#if !previewActive}
+  <!-- Mobile backdrop -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    onclick={onClose}
+    onkeydown={(e) => e.key === 'Escape' && onClose?.()}
+    class="fixed inset-0 z-40 bg-black/40 lg:hidden"
+  ></div>
+{/if}
 
 <svelte:window onclick={() => (actionMenuOpen = false)} />
 
@@ -181,7 +184,7 @@
     </div>
 
     <div class="flex-1 overflow-y-auto px-4 pb-4 flex flex-col gap-4">
-      {#if !selectedItem.isDir && isImage(selectedItem) && previewCache[selectedItem.path]}
+      {#if !previewActive && !selectedItem.isDir && isImage(selectedItem) && previewCache[selectedItem.path]}
         <div class="rounded-lg overflow-hidden bg-[var(--bg-subtle)] max-h-40 flex items-center justify-center">
           <img src={previewCache[selectedItem.path]} alt={selectedItem.name} class="w-full h-full object-cover" />
         </div>
