@@ -96,8 +96,8 @@
 
 <div class="w-full select-none">
   <!-- Column header bar -->
-  <div class="group/header sticky top-0 z-10 h-[32px] mx-2 px-2 bg-[var(--bg-surface)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)] select-none">
-    <div class="w-6 shrink-0 flex items-center justify-center transition-opacity duration-150 {showChecks ? 'opacity-100' : 'opacity-0 pointer-events-none'}">
+  <div class="group/header sticky top-0 z-10 h-[32px] w-full ml-0 mr-0 px-0 bg-[var(--bg-surface)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)] select-none">
+    <div class="absolute left-0 w-4 shrink-0 flex items-center justify-center transition-opacity duration-150 {showChecks ? 'opacity-100' : 'opacity-0 pointer-events-none'}">
       <input
         type="checkbox"
         checked={allChecked}
@@ -106,7 +106,7 @@
         aria-label="Select all"
       />
     </div>
-    <div class="flex-1 min-w-0">
+    <div class="flex-1 min-w-0 pl-10">
       <button onclick={() => onToggleSort('name')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
         <span>Name</span>
         {#if sortBy === 'name'}
@@ -220,17 +220,10 @@
       ondblclick={() => (item.isDir ? onOpenFolder(item) : onDoubleClickFile(item))}
       oncontextmenu={(e) => { e.preventDefault(); onContextMenu?.(e, item); }}
       onkeydown={(e) => e.key === 'Enter' && (item.isDir ? onOpenFolder(item) : onDoubleClickFile(item))}
-      class="rc-row relative w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] cursor-pointer {isFocused
-        ? 'bg-[var(--accent-soft)]'
-        : isChecked
-          ? 'bg-[var(--bg-selected)]'
-          : 'rc-row-hover'}"
+      class="rc-row relative w-full ml-0 mr-0 h-[38px] pl-6 pr-0 flex items-center text-left text-[13px] cursor-pointer"
     >
-      {#if isFocused && renamingPath !== item.path}
-        <span class="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
-      {/if}
       <div
-        class="w-6 shrink-0 flex items-center justify-center {showChecks ? 'rc-row-check' : 'opacity-0 pointer-events-none'} {isChecked || (showChecks && isFocused) ? 'rc-check-visible' : ''}"
+        class="absolute left-0 w-4 h-full bg-[var(--bg-surface)] shrink-0 flex items-center justify-center {showChecks ? 'rc-row-check' : 'opacity-0 pointer-events-none'} {isChecked || (showChecks && isFocused) ? 'rc-check-visible' : ''}"
         role="presentation"
         onclick={(e) => e.stopPropagation()}
         onkeydown={(e) => e.stopPropagation()}
@@ -244,7 +237,15 @@
           aria-label="Select {item.name}"
         />
       </div>
-      <div class="flex-1 min-w-0 flex items-center gap-2.5 pr-3">
+      <div class="relative flex-1 min-w-0 h-full border-b border-[var(--border-subtle)]/55 flex items-center {isFocused
+        ? 'bg-[var(--accent-soft)]'
+        : isChecked
+          ? 'bg-[var(--bg-selected)]'
+          : 'rc-row-hover'}">
+        {#if isFocused && renamingPath !== item.path}
+          <span class="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
+        {/if}
+      <div class="flex-1 min-w-0 flex items-center gap-2 pl-2 pr-3">
         {#if !item.isDir && isImage(item)}
           <div use:lazyLoadPreview={item} class="w-5 h-5 shrink-0 flex items-center justify-center rounded overflow-hidden">
             {#if previewCache[item.path]}
@@ -311,6 +312,7 @@
       <div class="w-24 sm:w-28 grid grid-cols-[1fr_24px] items-baseline gap-1 text-[12px] tabular-nums whitespace-nowrap shrink-0">
         <span class="text-right text-[var(--text-primary)]/90">{sz.num}</span>
         <span class="text-left text-[11px] text-[var(--text-secondary)]">{sz.unit}</span>
+      </div>
       </div>
     </div>
     {/snippet}

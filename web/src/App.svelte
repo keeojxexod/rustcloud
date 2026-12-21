@@ -827,7 +827,7 @@
     };
 
     const onDocClick = (e) => {
-      if (userMenuOpen && !e.target.closest('.avatar-wrap')) userMenuOpen = false;
+      if (userMenuOpen && !e.target.closest('.profile-menu-wrap')) userMenuOpen = false;
       if (newMenuOpen && !e.target.closest('.new-btn-wrap')) newMenuOpen = false;
       if (sortMenuOpen && !e.target.closest('.sort-menu-wrap')) sortMenuOpen = false;
       if (filterMenuOpen && !e.target.closest('.filter-menu-wrap')) filterMenuOpen = false;
@@ -1794,100 +1794,10 @@
   const dateFilterLabel = $derived(trashMode ? 'Deleted' : 'Modified');
 </script>
 
-{#if !auth}
-  <Login onLogin={handleLogin} loading={loginLoading} error={loginError} />
-{:else}
-  {#if wsOffline}
-    <div class="fixed top-3 left-1/2 -translate-x-1/2 z-[120] max-w-[calc(100vw-24px)] px-3.5 sm:px-4 py-2 rounded-full bg-amber-500 text-white shadow-xl text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-2 whitespace-nowrap select-none pointer-events-auto">
-      <WifiOff size={14} class="shrink-0" />
-      <span class="rc-text-shimmer sm:hidden">Reconnecting...</span>
-      <span class="rc-text-shimmer hidden sm:inline">Connection lost — reconnecting...</span>
-    </div>
-  {/if}
-  <div
-    class="h-screen w-screen overflow-hidden flex flex-col bg-[var(--bg-app)] relative transition-[filter] duration-300 {wsOffline ? 'grayscale pointer-events-none select-none opacity-80' : ''}"
-    role="application"
-    onpointerdown={onMarqueeDown}
-    ondragenter={(e) => { if (section === 'trash') return; e.preventDefault(); dragCounter++; draggingOver = true; }}
-    ondragover={(e) => { if (section === 'trash') return; e.preventDefault(); }}
-    ondragleave={() => { if (section === 'trash') { dragCounter = 0; draggingOver = false; return; } dragCounter = Math.max(0, dragCounter - 1); if (dragCounter === 0) draggingOver = false; }}
-    ondrop={handleDrop}
-  >
-    {#if draggingOver}
-      <div class="fixed inset-2 z-[70] rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent)]/10 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 pointer-events-none">
-        <Upload size={36} class="text-[var(--accent)]" />
-        <span class="text-[15px] font-semibold text-[var(--accent)]">Drop files to upload</span>
-      </div>
-    {/if}
-    <Topbar
-      {user}
-      {skin}
-      {theme}
-      {sidebarExpanded}
-      onToggleSidebar={() => (sidebarExpanded = !sidebarExpanded)}
-      bind:userMenuOpen
-      bind:searchQuery
-      {searchResults}
-      {searching}
-      {onSearchInput}
-      onOpenSearchList={openSearchResultsList}
-      onSelectSearchResult={async (res) => {
-        const fromUrl = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
-        const dir = fromUrl
-          ? (fromUrl.includes('/') ? fromUrl.slice(0, fromUrl.lastIndexOf('/')) : '')
-          : (res.subline || '').replace(/^\/+|\/+$/g, '');
-        const targetName = res.title || '';
-        const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
-        section = 'files';
-        searchOpen = false;
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-        await loadDirectory(dir);
-        const found = items.find((i) => i.path === targetPath || i.name === targetName);
-        if (found) {
-          selectItem(found);
-          await tick();
-          const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
-          el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        }
-      }}
-      onOpenMobileMenu={() => (mobileMenuOpen = true)}
-      onSwitchSection={switchSection}
-      onGoHome={() => switchSection('files')}
-      wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
-      onOpenSearch={() => (searchOpen = true)}
-      onToggleTheme={() => {
-        theme = theme === 'dark' ? 'light' : 'dark';
-        userMenuOpen = false;
-      }}
-      onToggleSkin={() => {
-        skin = skin === 'modern' ? 'classic' : 'modern';
-        userMenuOpen = false;
-      }}
-      onOpenSettings={() => {
-        userMenuOpen = false;
-        settingsOpen = true;
-      }}
-      onLogout={logout}
-    />
-
-    <div class="flex-1 min-h-0 w-full max-w-[1312px] mx-auto border-x border-[var(--border-subtle)]/55 flex overflow-hidden">
-      <Sidebar
-        {section}
-        expanded={sidebarExpanded}
-        mobileOpen={mobileMenuOpen}
-        {quotaUsed}
-        {quotaAvailable}
-        onSwitchSection={switchSection}
-        onCloseMobile={() => (mobileMenuOpen = false)}
-      />
-
-      <main class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
-        <!-- Fixed sub-header Row 1: Breadcrumbs + View Switch + Inspector Toggle -->
-        <div class="z-20 bg-[var(--bg-surface)] select-none px-2 shrink-0 {previewIndex >= 0 ? 'hidden' : ''}">
-            <div class="h-[46px] px-2 flex items-center justify-between gap-2">
-              <div class="flex items-center gap-0.5 min-w-0 overflow-hidden">
+{#snippet commandPanel()}
+        <!-- Header command panel: breadcrumbs + view switch -->
+        <div class="h-[46px] px-2.5 flex items-center justify-between gap-2 w-full min-w-0 {previewIndex >= 0 ? 'hidden' : ''}">
+              <div class="flex items-center gap-0.5 min-w-0 overflow-hidden pl-3.5">
                 <button
                   onclick={() => {
                     if (section === 'tags' && selectedTag) selectedTag = '';
@@ -1922,7 +1832,7 @@
                       <button
                         onclick={() => (newMenuOpen = !newMenuOpen)}
                         title="Create or upload"
-                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-medium cursor-pointer"
+                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12.5px] font-medium cursor-pointer {checkedPaths.size > 0 ? 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-color)]' : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white'}"
                       >
                         <Plus size={14} />
                         <span>New</span>
@@ -1970,16 +1880,111 @@
               {/if}
             </div>
 
+{/snippet}
+
+{#if !auth}
+  <Login onLogin={handleLogin} loading={loginLoading} error={loginError} />
+{:else}
+  {#if wsOffline}
+    <div class="fixed top-3 left-1/2 -translate-x-1/2 z-[120] max-w-[calc(100vw-24px)] px-3.5 sm:px-4 py-2 rounded-full bg-amber-500 text-white shadow-xl text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-2 whitespace-nowrap select-none pointer-events-auto">
+      <WifiOff size={14} class="shrink-0" />
+      <span class="rc-text-shimmer sm:hidden">Reconnecting...</span>
+      <span class="rc-text-shimmer hidden sm:inline">Connection lost — reconnecting...</span>
+    </div>
+  {/if}
+  <div
+    class="h-screen w-screen overflow-hidden flex flex-col bg-[var(--bg-app)] relative transition-[filter] duration-300 {wsOffline ? 'grayscale pointer-events-none select-none opacity-80' : ''}"
+    role="application"
+    onpointerdown={onMarqueeDown}
+    ondragenter={(e) => { if (section === 'trash') return; e.preventDefault(); dragCounter++; draggingOver = true; }}
+    ondragover={(e) => { if (section === 'trash') return; e.preventDefault(); }}
+    ondragleave={() => { if (section === 'trash') { dragCounter = 0; draggingOver = false; return; } dragCounter = Math.max(0, dragCounter - 1); if (dragCounter === 0) draggingOver = false; }}
+    ondrop={handleDrop}
+  >
+    {#if draggingOver}
+      <div class="fixed inset-2 z-[70] rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent)]/10 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 pointer-events-none">
+        <Upload size={36} class="text-[var(--accent)]" />
+        <span class="text-[15px] font-semibold text-[var(--accent)]">Drop files to upload</span>
+      </div>
+    {/if}
+    <Topbar
+      commandPanel={commandPanel}
+      {sidebarExpanded}
+      onToggleSidebar={() => (sidebarExpanded = !sidebarExpanded)}
+      bind:searchQuery
+      {searchResults}
+      {searching}
+      {onSearchInput}
+      onOpenSearchList={openSearchResultsList}
+      onSelectSearchResult={async (res) => {
+        const fromUrl = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
+        const dir = fromUrl
+          ? (fromUrl.includes('/') ? fromUrl.slice(0, fromUrl.lastIndexOf('/')) : '')
+          : (res.subline || '').replace(/^\/+|\/+$/g, '');
+        const targetName = res.title || '';
+        const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
+        section = 'files';
+        searchOpen = false;
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        await loadDirectory(dir);
+        const found = items.find((i) => i.path === targetPath || i.name === targetName);
+        if (found) {
+          selectItem(found);
+          await tick();
+          const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
+          el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+      }}
+      onOpenMobileMenu={() => (mobileMenuOpen = true)}
+      onSwitchSection={switchSection}
+      onGoHome={() => switchSection('files')}
+      wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
+      onOpenSearch={() => (searchOpen = true)}
+    />
+
+    <div class="flex-1 min-h-0 w-full max-w-[1312px] mx-auto border-x border-[var(--border-subtle)]/55 flex overflow-hidden">
+      <Sidebar
+        {section}
+        {user}
+        {skin}
+        {theme}
+        expanded={sidebarExpanded}
+        mobileOpen={mobileMenuOpen}
+        {quotaUsed}
+        {quotaAvailable}
+        bind:userMenuOpen
+        onSwitchSection={switchSection}
+        onCloseMobile={() => (mobileMenuOpen = false)}
+        onOpenSearch={() => (searchOpen = true)}
+        onOpenSettings={() => {
+          userMenuOpen = false;
+          settingsOpen = true;
+        }}
+        onToggleTheme={() => {
+          theme = theme === 'dark' ? 'light' : 'dark';
+          userMenuOpen = false;
+        }}
+        onToggleSkin={() => {
+          skin = skin === 'modern' ? 'classic' : 'modern';
+          userMenuOpen = false;
+        }}
+        onLogout={logout}
+      />
+
+      <main class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
+        <div class="z-20 bg-[var(--bg-surface)] select-none px-2 shrink-0 {previewIndex >= 0 ? 'hidden' : ''}">
             <!-- Row 2: Filters & Sort OR Selection Action Bar (exact same h-[44px], zero jump) -->
             {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
-              <div class="relative h-[44px] px-2.5 flex items-center justify-between gap-2 {checkedPaths.size > 0 ? 'rc-sel-bar' : ''}">
+              <div class="relative h-[44px] flex items-center justify-between gap-2 {checkedPaths.size > 0 ? 'ml-6 mr-2.5 pl-1 pr-2.5 rc-sel-bar' : 'pl-6 pr-2.5'}">
                 {#if checkedPaths.size > 0}
                   {@const activeSingle = checkedPaths.size === 1 ? checkedItems[0] : null}
-                  <div class="flex items-center gap-1.5 min-w-0">
+                  <div class="flex items-center gap-1.5 min-w-0 pl-5">
                     <button
                       onclick={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
                       title="Clear selection"
-                      class="rc-sel-btn-close h-[30px] w-[30px] flex items-center justify-center rounded-[6px] cursor-pointer shrink-0"
+                      class="rc-sel-btn-close h-[28px] w-[26px] flex items-center justify-center rounded-[6px] cursor-pointer shrink-0"
                     >
                       <X size={15} strokeWidth={1.75} />
                     </button>
@@ -1993,7 +1998,7 @@
                       </span>
                     {/if}
                   </div>
-                  <div class="flex items-center gap-1 shrink-0">
+                  <div class="flex items-center gap-1 shrink-0 pr-[2px]">
                     {#if section === 'trash'}
                       <button
                         onclick={() => restoreTrashItems(checkedItems)}

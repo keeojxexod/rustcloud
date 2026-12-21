@@ -319,6 +319,21 @@ Offline mode intentionally disables editing because changes cannot be applied wi
 
 **Constraints:** do not change server source code as part of this backlog item without separate authorization.
 
+### Task 12: Emulate Nextcloud Talk text messaging API
+
+**Status:** deferred; backlog only, no implementation requested.
+
+**Goal:** allow standard Nextcloud Talk Android/iOS clients to exchange text messages with Rustcloud, while the project's own web client uses the same server API.
+
+**Required work:**
+
+- Select a reference Android/iOS client and version, then document the minimal Talk-compatible OCS contract required for text messaging.
+- Implement the required authentication, capabilities, conversation/participant, message history/send, and long-polling behavior in Rustcloud.
+- Add a small Talk section to the existing web UI using the same server API.
+- Verify the contract with actual Android/iOS clients and web end-to-end tests.
+
+**Constraints:** do not implement the entire Talk application. Official Nextcloud web Talk, PHP Talk integration, calls, WebRTC, HPB, TURN, and signaling are out of scope. Do not start this task without separate authorization.
+
 ---
 
 ## Definition of done for all tasks

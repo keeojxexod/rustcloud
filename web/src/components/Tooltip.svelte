@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
 
   const INTERACTIVE = 'button, a[href], input, select, textarea, [role="button"], [role="link"], [role="switch"], [tabindex]:not([tabindex="-1"])';
-  const SHOW_DELAY = 400;
+  const SHOW_DELAY = 2000;
   const OBVIOUS_LABELS = new Set(['close', 'delete', 'clear', 'more actions']);
 
   let visible = $state(false);
@@ -81,7 +81,7 @@
     }
 
     pendingTarget = target;
-    const delay = event.type === 'focusin' ? 0 : SHOW_DELAY;
+    const delay = SHOW_DELAY;
     showTimer = setTimeout(() => {
       showTimer = null;
       if (pendingTarget !== target) return;

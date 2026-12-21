@@ -5,6 +5,7 @@
     items = [],
     itemHeight = 38,
     gap = 0,
+    columnGap = null,
     columns = 1,
     scrollContainer = null,
     selectedPath = null,
@@ -118,7 +119,7 @@
 <div bind:this={containerEl} class="relative w-full" style="height:{totalHeight}px">
   <div
     class="grid"
-    style="grid-template-columns:repeat({Math.max(1, columns)},minmax(0,1fr));grid-auto-rows:{itemHeight}px;gap:{gap}px;height:{totalHeight}px;align-content:start"
+    style="grid-template-columns:repeat({Math.max(1, columns)},minmax(0,1fr));grid-auto-rows:{itemHeight}px;row-gap:{gap}px;column-gap:{columnGap ?? gap}px;height:{totalHeight}px;align-content:start"
   >
     {#each visibleEntries as entry (entry.item.path)}
       <div

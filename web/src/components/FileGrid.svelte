@@ -118,13 +118,14 @@
   }
 </script>
 
-<div class="p-5 select-none">
+<div class="pl-6 pr-0.5 py-5 select-none">
   {#if folderItems.length > 0}
     <div class="mb-5">
       <VirtualCollection
         items={folderItems}
         itemHeight={40}
         gap={12}
+        columnGap={16}
         {columns}
         {scrollContainer}
         selectedPath={selectedItem?.path}
@@ -201,6 +202,7 @@
       items={fileItems}
       itemHeight={156}
       gap={16}
+      columnGap={16}
       {columns}
       {scrollContainer}
       selectedPath={selectedItem?.path}

@@ -2,12 +2,6 @@
   import {
     Menu,
     Search,
-    Sun,
-    Moon,
-    Palette,
-    Sparkles,
-    Settings,
-    LogOut,
     X,
     Share2,
     Users,
@@ -23,12 +17,8 @@
   import FileTypeIcon from './FileTypeIcon.svelte';
 
   let {
-    user,
-    skin,
-    theme,
     sidebarExpanded = true,
     onToggleSidebar,
-    userMenuOpen = $bindable(false),
     searchQuery = $bindable(''),
     searchResults = [],
     searching = false,
@@ -40,10 +30,7 @@
     onGoHome,
     wide = false,
     onOpenSearch,
-    onToggleTheme,
-    onToggleSkin,
-    onOpenSettings,
-    onLogout,
+    commandPanel,
   } = $props();
 
   const quickSections = [
@@ -88,7 +75,7 @@
   }
 </script>
 
-<header class="h-[54px] w-full shrink-0 bg-[var(--bg-header)] text-[var(--text-header)] select-none z-30">
+<header class="h-[54px] w-full shrink-0 bg-[var(--bg-surface)] text-[var(--text-header)] select-none z-30">
   <div class="relative max-w-[1312px] mx-auto w-full h-full flex items-center">
   <!-- Left: Sidebar Header Zone (same width & background as sidebar, with continuous right divider) -->
   <div class="hidden md:flex items-center {sidebarExpanded ? 'w-[224px] justify-between px-3.5' : 'w-[58px] justify-center px-1'} h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)]/55 shrink-0 transition-all duration-200">
@@ -119,8 +106,8 @@
     </button>
   </div>
 
-  <!-- Main Header Zone: Mobile menu + Search (center) + Avatar (right) -->
-  <div class="flex-1 min-w-0 h-full flex items-center justify-between px-4 gap-3 relative">
+  <!-- Main Header Zone: Mobile menu + Command panel + Search actions -->
+  <div class="flex-1 min-w-0 h-full flex items-center justify-between px-4 gap-3 relative md:mx-px md:px-0 md:gap-0">
   <div class="flex items-center gap-2.5 shrink-0">
     <button
       onclick={onOpenMobileMenu}
@@ -131,8 +118,12 @@
     </button>
   </div>
 
-  <!-- Center: Google Drive-style live search bar dead-center in the header -->
-  <div class="hidden md:block absolute left-1/2 -translate-x-1/2 w-[420px] lg:w-[480px] z-40">
+  <div class="flex-1 min-w-0 h-full flex items-center px-2 bg-[var(--bg-surface)]">
+    {@render commandPanel?.()}
+  </div>
+
+  <!-- Center: Google Drive-style live search bar temporarily hidden -->
+  <div class="hidden absolute left-1/2 -translate-x-1/2 w-[420px] lg:w-[480px] z-40">
     <div class="relative flex items-center">
       <Search size={15} class="absolute left-3.5 text-[var(--text-tertiary)] pointer-events-none" />
       <input
@@ -233,8 +224,8 @@
     {/if}
   </div>
 
-  <!-- Right: Mobile search icon button + User Profile Avatar -->
-  <div class="flex items-center justify-end gap-2 shrink-0 relative avatar-wrap">
+  <!-- Right: Mobile search icon button -->
+  <div class="flex items-center justify-end gap-2 shrink-0">
     <button
       onclick={onOpenSearch}
       title="Search (Ctrl+K)"
@@ -243,59 +234,6 @@
     >
       <Search size={16} />
     </button>
-    <button
-      onclick={() => (userMenuOpen = !userMenuOpen)}
-      title={user}
-      class="w-8 h-8 rounded-full bg-[var(--accent)] text-white flex items-center justify-center text-[12px] font-semibold cursor-pointer hover:opacity-90 ring-1 ring-black/10"
-    >
-      {user.slice(0, 2).toUpperCase()}
-    </button>
-    {#if userMenuOpen}
-      <div class="absolute right-0 top-[36px] w-56 bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-50 flex flex-col gap-0.5">
-        <div class="px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] border-b border-[var(--border-subtle)] mb-1">
-          Signed in as <strong class="text-[var(--text-primary)] font-medium">{user}</strong>
-        </div>
-        <button
-          onclick={onOpenSettings}
-          class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
-        >
-          <Settings size={14} class="text-[var(--text-secondary)]" />
-          <span>Settings</span>
-        </button>
-        <button
-          onclick={onToggleTheme}
-          class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
-        >
-          {#if theme === 'dark'}
-            <Sun size={14} class="text-[var(--text-secondary)]" />
-            <span>Light theme</span>
-          {:else}
-            <Moon size={14} class="text-[var(--text-secondary)]" />
-            <span>Dark theme</span>
-          {/if}
-        </button>
-        <button
-          onclick={onToggleSkin}
-          class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
-        >
-          {#if skin === 'modern'}
-            <Palette size={14} class="text-[var(--text-secondary)]" />
-            <span>Switch to Classic skin</span>
-          {:else}
-            <Sparkles size={14} class="text-[var(--text-secondary)]" />
-            <span>Switch to Modern skin</span>
-          {/if}
-        </button>
-        <div class="border-t border-[var(--border-subtle)] my-1"></div>
-        <button
-          onclick={onLogout}
-          class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] text-[var(--danger)] hover:bg-[var(--bg-active)] text-left cursor-pointer"
-        >
-          <LogOut size={14} />
-          <span>Sign out</span>
-        </button>
-      </div>
-    {/if}
   </div>
   </div>
   </div>

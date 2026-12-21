@@ -1,4 +1,5 @@
 <script>
+  import { tick } from 'svelte';
   import { Search, Clock, X } from 'lucide-svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import { formatDate } from '../lib/api.js';
@@ -17,9 +18,15 @@
   } = $props();
 
   let inputEl = $state(null);
+  let resultsEl = $state(null);
   let activeIndex = $state(0);
 
-  let activeList = $derived(searchQuery.trim() ? searchResults : recentItems.slice(0, 10));
+  let showViewAll = $derived(!searching && !!searchQuery.trim() && searchResults.length > 0);
+  let activeList = $derived.by(() => {
+    if (searching) return [];
+    const items = searchQuery.trim() ? searchResults : recentItems.slice(0, 10);
+    return showViewAll ? [{ viewAll: true }, ...items] : items;
+  });
 
   $effect(() => {
     if (open) {
@@ -32,6 +39,14 @@
     searchQuery;
     searchResults;
     activeIndex = 0;
+  });
+
+  $effect(() => {
+    activeIndex;
+    if (!open) return;
+    tick().then(() => {
+      resultsEl?.querySelector(`[data-search-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' });
+    });
   });
 
   function handleWindowKey(e) {
@@ -49,7 +64,8 @@
     } else if (e.key === 'Enter' && activeList.length > 0) {
       e.preventDefault();
       const target = activeList[activeIndex];
-      if (searchQuery.trim()) onSelectSearchResult(target);
+      if (target?.viewAll) onOpenSearchList();
+      else if (searchQuery.trim()) onSelectSearchResult(target);
       else onSelectRecent(target);
     }
   }
@@ -61,7 +77,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    onclick={onClose}
+    onpointerdown={(e) => { if (e.target === e.currentTarget) onClose(); }}
     class="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
   >
     <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -89,34 +105,35 @@
             <X size={14} />
           </button>
         {/if}
-        <kbd class="text-[10px] font-medium text-[var(--text-tertiary)] bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded px-1.5 py-0.5 hidden sm:inline">
-          ESC
-        </kbd>
       </div>
 
-      <div class="flex-1 overflow-y-auto p-1.5">
+      <div bind:this={resultsEl} class="flex-1 overflow-y-auto p-1.5">
         {#if searchQuery.trim()}
           {#if searching}
             <div class="py-8 text-center text-[12.5px] text-[var(--text-tertiary)]">Searching...</div>
           {:else if searchResults.length === 0}
             <div class="py-8 text-center text-[12.5px] text-[var(--text-tertiary)]">No matching files found</div>
           {:else}
-            <div class="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-              <span>{searchResults.length} results</span>
-              <button
-                type="button"
-                onclick={(e) => { e.stopPropagation(); onOpenSearchList(); }}
-                class="text-[var(--accent)] font-semibold hover:underline cursor-pointer"
-              >
-                Open list view
-              </button>
+            <button
+              type="button"
+              data-search-index="0"
+              onclick={(e) => { e.stopPropagation(); onOpenSearchList(); }}
+              onmouseenter={() => (activeIndex = 0)}
+              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-primary)] cursor-pointer {activeIndex === 0 ? 'bg-[var(--bg-hover)]' : ''}"
+            >
+              <Search size={14} class="shrink-0 text-[var(--text-secondary)]" />
+              <span class="truncate">View all results for &quot;{searchQuery.trim()}&quot;</span>
+            </button>
+            <div class="px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+              {searchResults.length} results found
             </div>
             {#each searchResults as res, idx}
               <button
                 type="button"
+                data-search-index={idx + 1}
                 onclick={() => onSelectSearchResult(res)}
-                onmouseenter={() => (activeIndex = idx)}
-                class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx ? 'bg-[var(--bg-hover)]' : ''}"
+                onmouseenter={() => (activeIndex = idx + 1)}
+                class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx + 1 ? 'bg-[var(--bg-hover)]' : ''}"
               >
                 <FileTypeIcon item={{ name: res.title || res.subline || '', isDir: res.resourceType === 'collection' }} size={15} />
                 <div class="flex-1 min-w-0">
@@ -139,6 +156,7 @@
             {#each recentItems.slice(0, 10) as item, idx}
               <button
                 type="button"
+                data-search-index={idx}
                 onclick={() => onSelectRecent(item)}
                 onmouseenter={() => (activeIndex = idx)}
                 class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx ? 'bg-[var(--bg-hover)]' : ''}"
