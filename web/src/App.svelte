@@ -1917,6 +1917,35 @@
 
               {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
                 <div class="flex items-center gap-2 shrink-0">
+                  {#if section === 'files'}
+                    <div class="relative new-btn-wrap shrink-0">
+                      <button
+                        onclick={() => (newMenuOpen = !newMenuOpen)}
+                        title="Create or upload"
+                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-medium cursor-pointer"
+                      >
+                        <Plus size={14} />
+                        <span>New</span>
+                        <ChevronDown size={12} class="opacity-80" />
+                      </button>
+                      {#if newMenuOpen}
+                        <div class="absolute left-0 top-[32px] w-44 bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-50 flex flex-col gap-0.5">
+                          <button
+                            onclick={handleCreateFolder}
+                            class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
+                          >
+                            <FolderPlus size={14} class="text-[var(--text-secondary)]" />
+                            <span>New folder</span>
+                          </button>
+                          <label class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer">
+                            <Upload size={14} class="text-[var(--text-secondary)]" />
+                            <span>Upload files</span>
+                            <input type="file" multiple hidden onchange={(e) => handleUploadFiles(e.target.files)} />
+                          </label>
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
                   <div class="inline-flex items-center bg-[var(--bg-subtle)] rounded-md p-0.5 border border-[var(--border-color)]">
                     <button
                       onclick={() => (viewMode = 'list')}
@@ -1937,35 +1966,6 @@
                       <LayoutGrid size={13} />
                     </button>
                   </div>
-                  {#if section === 'files'}
-                    <div class="relative new-btn-wrap shrink-0">
-                      <button
-                        onclick={() => (newMenuOpen = !newMenuOpen)}
-                        title="Create or upload"
-                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-medium cursor-pointer"
-                      >
-                        <Plus size={14} />
-                        <span>New</span>
-                        <ChevronDown size={12} class="opacity-80" />
-                      </button>
-                      {#if newMenuOpen}
-                        <div class="absolute right-0 top-[32px] w-44 bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-50 flex flex-col gap-0.5">
-                          <button
-                            onclick={handleCreateFolder}
-                            class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
-                          >
-                            <FolderPlus size={14} class="text-[var(--text-secondary)]" />
-                            <span>New folder</span>
-                          </button>
-                          <label class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer">
-                            <Upload size={14} class="text-[var(--text-secondary)]" />
-                            <span>Upload files</span>
-                            <input type="file" multiple hidden onchange={(e) => handleUploadFiles(e.target.files)} />
-                          </label>
-                        </div>
-                      {/if}
-                    </div>
-                  {/if}
                 </div>
               {/if}
             </div>
