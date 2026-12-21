@@ -98,6 +98,9 @@ fn share_expired(s: &Share) -> bool {
     let Some(exp) = s.expiration.as_deref().filter(|e| e.len() >= 10) else {
         return false;
     };
+    let Some(exp_date) = exp.get(..10) else {
+        return false;
+    };
     let today = {
         let d = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -108,7 +111,7 @@ fn share_expired(s: &Share) -> bool {
         let (y, m, dd) = civil_from_days(days);
         format!("{y:04}-{m:02}-{dd:02}")
     };
-    &exp[..10] < today.as_str()
+    exp_date < today.as_str()
 }
 
 /// Days -> (year, month, day), Howard Hinnant's algorithm.
@@ -244,6 +247,16 @@ fn share_json(state: &AppState, s: &Share, base_url: &str) -> serde_json::Value 
         3 => format!("{}/s/{}", base_url.trim_end_matches('/'), s.token.clone().unwrap_or_default()),
         _ => String::new(),
     };
+    let item_path = share_fs_path(state, s, None);
+    let file_id = item_path
+        .as_ref()
+        .map(|path| crate::util::file_id_of(state, path))
+        .unwrap_or(0);
+    let client_path = item_path
+        .as_ref()
+        .and_then(|path| crate::security::relative_user_path(state, &s.uid_initiator, path))
+        .map(|path| if path.is_empty() { String::new() } else { format!("/{path}") })
+        .unwrap_or_default();
     serde_json::json!({
         "id": s.id.to_string(),
         "share_type": s.share_type,
@@ -257,13 +270,11 @@ fn share_json(state: &AppState, s: &Share, base_url: &str) -> serde_json::Value 
         "expiration": s.expiration,
         "token": s.token,
         "uid_file_owner": s.uid_initiator,
-        "note": "",
-        "label": null,
         "displayname_file_owner": s.uid_initiator,
-        "path": format!("/{}", s.item_source.replace('\\', "/")),
+        "path": client_path,
         "item_type": s.item_type,
-        "item_source": s.id,
-        "file_source": s.id,
+        "item_source": file_id,
+        "file_source": file_id,
         "file_parent": 0,
         "file_target": s.file_target,
         "share_with": s.share_with,
@@ -291,10 +302,17 @@ pub(crate) async fn shares_list(
     let base_url = public_base_url(&state, &headers, &uri);
     let q = uri.query().unwrap_or_default();
     let shared_with_me = q.contains("shared_with_me=true");
-    let path_filter = q
+    let path_filter = match q
         .split('&')
         .find_map(|kv| kv.strip_prefix("path="))
-        .map(url_decode);
+        .map(url_decode)
+    {
+        Some(path) => match crate::security::normalize_client_path(&path) {
+            Some(path) => Some(path),
+            None => return crate::ocs::ocs_error("unsafe path", StatusCode::BAD_REQUEST, &headers, &uri),
+        },
+        None => None,
+    };
     let shares = if shared_with_me {
         shares_for_user(&state, &user)
     } else {
@@ -303,7 +321,9 @@ pub(crate) async fn shares_list(
     let list: Vec<serde_json::Value> = shares
         .iter()
         .filter(|s| match &path_filter {
-            Some(f) => format!("/{}", s.item_source.replace('\\', "/")).ends_with(f.as_str()),
+            Some(filter) => crate::security::normalize_client_path(&s.item_source)
+                .as_deref()
+                == Some(filter.as_str()),
             None => true,
         })
         .map(|s| share_json(&state, s, &base_url))
@@ -326,38 +346,41 @@ pub(crate) async fn shares_create(
     let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
 
     let Some(path) = get("path") else {
-        return ocs_json(
-            serde_json::json!({"message": "please specify a file or folder"}),
-            &headers,
-            &uri,
-        )
-        .with_status(StatusCode::BAD_REQUEST);
+        return crate::ocs::ocs_error("please specify a file or folder", StatusCode::BAD_REQUEST, &headers, &uri);
     };
     let share_type: i64 = get("shareType").and_then(|v| v.parse().ok()).unwrap_or(-1);
-    let permissions: i64 = get("permissions").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let permissions: i64 = match get("permissions") {
+        Some(value) => match value.parse::<i64>() {
+            Ok(permissions) if (0..=31).contains(&permissions) => permissions,
+            _ => return crate::ocs::ocs_error("invalid permissions", StatusCode::BAD_REQUEST, &headers, &uri),
+        },
+        None => 1,
+    };
+    let expiration = get("expireDate").filter(|value| !value.is_empty());
+    if expiration.as_ref().is_some_and(|value| !valid_expiration(value)) {
+        return crate::ocs::ocs_error("invalid expiration date", StatusCode::BAD_REQUEST, &headers, &uri);
+    }
+    let hide_download = match get("hideDownload") {
+        Some(value) => match parse_share_bool(&value) {
+            Some(value) => value,
+            None => return crate::ocs::ocs_error("invalid hideDownload value", StatusCode::BAD_REQUEST, &headers, &uri),
+        },
+        None => false,
+    };
 
     let root = state.user_root(&user);
-    let rel = path.trim_start_matches('/');
-    let target = match crate::security::safe_join(&root, rel) {
+    let rel = match crate::security::normalize_client_path(&path) {
+        Some(rel) => rel,
+        None => return crate::ocs::ocs_error("unsafe path", StatusCode::BAD_REQUEST, &headers, &uri),
+    };
+    let target = match crate::security::safe_join(&root, &rel) {
         Some(target) => target,
-        None => {
-            return ocs_json(
-                serde_json::json!({"message": "unsafe path"}),
-                &headers,
-                &uri,
-            )
-            .with_status(StatusCode::BAD_REQUEST)
-        }
+        None => return crate::ocs::ocs_error("unsafe path", StatusCode::BAD_REQUEST, &headers, &uri),
     };
     let md = match fs::metadata(&target) {
         Ok(m) => m,
         Err(_) => {
-            return ocs_json(
-                serde_json::json!({"message": "wrong path, file/folder does not exist"}),
-                &headers,
-                &uri,
-            )
-            .with_status(StatusCode::NOT_FOUND)
+            return crate::ocs::ocs_error("wrong path, file/folder does not exist", StatusCode::NOT_FOUND, &headers, &uri);
         }
     };
     let item_type = if md.is_dir() { "folder" } else { "file" };
@@ -373,20 +396,10 @@ pub(crate) async fn shares_create(
     // accepting them as the recipient is the next step.
     if share_type == 0 {
         let Some(share_with) = get("shareWith") else {
-            return ocs_json(
-                serde_json::json!({"message": "please specify a valid user"}),
-                &headers,
-                &uri,
-            )
-            .with_status(StatusCode::BAD_REQUEST);
+            return crate::ocs::ocs_error("please specify a valid user", StatusCode::BAD_REQUEST, &headers, &uri);
         };
         if !state.users.contains_key(&share_with) {
-            return ocs_json(
-                serde_json::json!({"message": "user does not exist"}),
-                &headers,
-                &uri,
-            )
-            .with_status(StatusCode::NOT_FOUND);
+            return crate::ocs::ocs_error("user does not exist", StatusCode::NOT_FOUND, &headers, &uri);
         }
         // Unique file_target for the recipient (like real Nextcloud): if they
         // already have an own item or another share with the same name, the
@@ -411,35 +424,30 @@ pub(crate) async fn shares_create(
             rusqlite::params![
                 user,
                 item_type,
-                rel,
+                rel.as_str(),
                 file_target,
                 permissions,
                 now_secs(),
                 share_with,
                 get("note").filter(|v: &String| !v.is_empty()),
-                i64::from(get("hideDownload").map(|v| v == "true" || v == "1").unwrap_or(false)),
-                get("expireDate").filter(|v: &String| !v.is_empty())
+                i64::from(hide_download),
+                expiration
             ],
         );
         if res.is_err() {
-            return ocs_json(
-                serde_json::json!({"message": "failed to create share"}),
-                &headers,
-                &uri,
-            )
-            .with_status(StatusCode::INTERNAL_SERVER_ERROR);
+            return crate::ocs::ocs_error("failed to create share", StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri);
         }
         let id = conn.last_insert_rowid();
         drop(conn);
         let Some(s) = share_by_id(&state, id) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return crate::ocs::ocs_error("failed to create share", StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri);
         };
-        crate::activity::log(&state, &user, "share_created", &name, Path::new(rel), 0);
+        crate::activity::log(&state, &user, "share_created", &name, Path::new(&rel), 0);
         // Event for the recipient: "user X shared with you".
         crate::activity::log(
             &state, &share_with, "file_shared",
             &format!("{} shared {} with you", user, name),
-            Path::new(rel), 0,
+            Path::new(&rel), 0,
         );
         // Tell the recipient's client to rescan: it will discover the new mount.
         let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
@@ -451,12 +459,7 @@ pub(crate) async fn shares_create(
     }
 
     if share_type != 3 {
-        return ocs_json(
-            serde_json::json!({"message": "unknown share type"}),
-            &headers,
-            &uri,
-        )
-        .with_status(StatusCode::BAD_REQUEST);
+        return crate::ocs::ocs_error("unknown share type", StatusCode::BAD_REQUEST, &headers, &uri);
     }
 
     // Public link.
@@ -471,31 +474,26 @@ pub(crate) async fn shares_create(
         rusqlite::params![
             user,
             item_type,
-            rel,
+            rel.as_str(),
             format!("/{name}"),
             permissions,
             token,
             now_secs(),
             get("note").filter(|v: &String| !v.is_empty()),
-            i64::from(get("hideDownload").map(|v| v == "true" || v == "1").unwrap_or(false)),
-            get("expireDate").filter(|v: &String| !v.is_empty()),
+            i64::from(hide_download),
+            expiration,
             password
         ],
     );
     if res.is_err() {
-        return ocs_json(
-            serde_json::json!({"message": "failed to create share"}),
-            &headers,
-            &uri,
-        )
-        .with_status(StatusCode::INTERNAL_SERVER_ERROR);
+        return crate::ocs::ocs_error("failed to create share", StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri);
     }
     let id = conn.last_insert_rowid();
     drop(conn);
     let Some(s) = share_by_id(&state, id) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return crate::ocs::ocs_error("failed to create share", StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri);
     };
-    crate::activity::log(&state, &user, "link_created", &name, Path::new(rel), 0);
+    crate::activity::log(&state, &user, "link_created", &name, Path::new(&rel), 0);
     let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
         owner: user.clone(),
         path: rel.to_string(),
@@ -517,13 +515,60 @@ pub(crate) async fn shares_get(
         return crate::auth::unauthorized();
     };
     let Ok(id) = id.parse::<i64>() else {
-        return StatusCode::NOT_FOUND.into_response();
+        return crate::ocs::ocs_error("invalid share id", StatusCode::BAD_REQUEST, &headers, &uri);
     };
     let Some(s) = share_by_id(&state, id).filter(|s| s.uid_initiator == user) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return crate::ocs::ocs_error("share not found", StatusCode::NOT_FOUND, &headers, &uri);
     };
     let base_url = public_base_url(&state, &headers, &uri);
     ocs_json(share_json(&state, &s, &base_url), &headers, &uri)
+}
+
+fn valid_expiration(value: &str) -> bool {
+    let Some(date) = value.get(..10) else {
+        return false;
+    };
+    let mut parts = date.split('-');
+    let (Some(year), Some(month), Some(day), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    let (Ok(year), Ok(month), Ok(day)) = (
+        year.parse::<i64>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    if year < 1 || !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day == 0 || day > max_day {
+        return false;
+    }
+    value.len() == 10
+        || value
+            .get(10..)
+            .is_some_and(|suffix| suffix.starts_with('T') || suffix.starts_with(' '))
+}
+
+fn parse_share_bool(value: &str) -> Option<bool> {
+    match value {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// PUT /shares/{id} — update share settings (permissions, password, expiry, note).
@@ -539,10 +584,10 @@ pub(crate) async fn shares_update(
         return crate::auth::unauthorized();
     };
     let Ok(id) = id.parse::<i64>() else {
-        return StatusCode::NOT_FOUND.into_response();
+        return crate::ocs::ocs_error("invalid share id", StatusCode::BAD_REQUEST, &headers, &uri);
     };
     let Some(s) = share_by_id(&state, id).filter(|s| s.uid_initiator == user) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return crate::ocs::ocs_error("share not found", StatusCode::NOT_FOUND, &headers, &uri);
     };
 
     // Parameters: try JSON first, then form.
@@ -564,42 +609,85 @@ pub(crate) async fn shares_update(
         params = parse_form(&body, uri.query());
     }
 
-    let sets: &[(&str, &str)] = &[
-        ("permissions", "permissions"),
-        ("expireDate", "expiration"),
-        ("note", "note"),
-        ("label", "label"),
-        ("hideDownload", "hide_download"),
-        ("password", "password"),
-    ];
-    let conn = state.db.lock().unwrap();
-    for (param, col) in sets {
-        if let Some((_, v)) = params.iter().find(|(k, _)| k == param) {
-            let val: String = if *param == "password" {
-                // Public link password: an empty value removes it.
-                if v.is_empty() {
-                    String::new()
-                } else {
-                    crate::users::hash_password(v)
+    let mut assignments = Vec::new();
+    let mut values = Vec::new();
+    for (param, value) in &params {
+        match param.as_str() {
+            "permissions" => {
+                let Ok(permissions) = value.parse::<i64>() else {
+                    return crate::ocs::ocs_error("invalid permissions", StatusCode::BAD_REQUEST, &headers, &uri);
+                };
+                if !(0..=31).contains(&permissions) {
+                    return crate::ocs::ocs_error("invalid permissions", StatusCode::BAD_REQUEST, &headers, &uri);
                 }
-            } else if *param == "hideDownload" {
-                // INTEGER column: "true"/"false" -> 1/0.
-                if v == "true" || v == "1" {
-                    "1".into()
-                } else {
-                    "0".into()
+                assignments.push("permissions = ?".to_string());
+                values.push(rusqlite::types::Value::Integer(permissions));
+            }
+            "expireDate" => {
+                if !value.is_empty() && !valid_expiration(value) {
+                    return crate::ocs::ocs_error("invalid expiration date", StatusCode::BAD_REQUEST, &headers, &uri);
                 }
-            } else {
-                v.clone()
-            };
-            let _ = conn.execute(
-                &format!("UPDATE shares SET {col} = ?1 WHERE id = ?2"),
-                rusqlite::params![val, id],
-            );
+                assignments.push("expiration = ?".to_string());
+                values.push(if value.is_empty() {
+                    rusqlite::types::Value::Null
+                } else {
+                    rusqlite::types::Value::Text(value.clone())
+                });
+            }
+            "note" | "label" => {
+                assignments.push(format!("{param} = ?"));
+                values.push(rusqlite::types::Value::Text(value.clone()));
+            }
+            "hideDownload" => {
+                let Some(hide) = parse_share_bool(value) else {
+                    return crate::ocs::ocs_error("invalid hideDownload value", StatusCode::BAD_REQUEST, &headers, &uri);
+                };
+                assignments.push("hide_download = ?".to_string());
+                values.push(rusqlite::types::Value::Integer(i64::from(hide)));
+            }
+            "password" => {
+                if s.share_type != 3 {
+                    return crate::ocs::ocs_error("password is only supported for public links", StatusCode::BAD_REQUEST, &headers, &uri);
+                }
+                assignments.push("password = ?".to_string());
+                values.push(if value.is_empty() {
+                    rusqlite::types::Value::Null
+                } else {
+                    rusqlite::types::Value::Text(crate::users::hash_password(value))
+                });
+            }
+            _ => {}
         }
     }
-    // Separately: a permission change recalculates can_edit/can_delete at response time.
+    if assignments.is_empty() {
+        return crate::ocs::ocs_error("no valid share fields supplied", StatusCode::BAD_REQUEST, &headers, &uri);
+    }
+
+    let sql = format!(
+        "UPDATE shares SET {} WHERE id = ?{}",
+        assignments.join(", "),
+        values.len() + 1
+    );
+    let conn = state.db.lock().unwrap();
+    let result = {
+        let mut stmt = match conn.prepare(&sql) {
+            Ok(stmt) => stmt,
+            Err(_) => {
+                return crate::ocs::ocs_error("failed to update share", StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri);
+            }
+        };
+        let mut params: Vec<&dyn rusqlite::ToSql> = values
+            .iter()
+            .map(|value| value as &dyn rusqlite::ToSql)
+            .collect();
+        params.push(&id);
+        stmt.execute(rusqlite::params_from_iter(params))
+    };
     drop(conn);
+    if result.is_err() {
+        return crate::ocs::ocs_error("failed to update share", StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri);
+    }
+
     let s = share_by_id(&state, id).unwrap_or(s);
     // Permission/expiry change affects the recipient: tell clients to rescan.
     let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
@@ -621,31 +709,32 @@ pub(crate) async fn shares_delete(
         return crate::auth::unauthorized();
     };
     let Ok(id) = id.parse::<i64>() else {
-        return StatusCode::NOT_FOUND.into_response();
+        return crate::ocs::ocs_error("invalid share id", StatusCode::BAD_REQUEST, &headers, &uri);
     };
-    match share_by_id(&state, id) {
-        Some(s) if s.uid_initiator == user => {
-            let conn = state.db.lock().unwrap();
-            let _ = conn.execute("DELETE FROM shares WHERE id = ?1", [id]);
-            drop(conn);
-            crate::activity::log(
-                &state,
-                &user,
-                "share_removed",
-                s.file_target.trim_start_matches('/'),
-                Path::new(&s.item_source),
-                0,
-            );
-            // The mount disappears for the recipient: tell clients to rescan.
-            let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
-                owner: s.uid_initiator.clone(),
-                path: s.item_source.clone(),
-                recipient: s.share_with.clone(),
-            }));
-            ocs_json(serde_json::json!({}), &headers, &uri)
-        }
-        _ => StatusCode::NOT_FOUND.into_response(),
+    let Some(s) = share_by_id(&state, id).filter(|s| s.uid_initiator == user) else {
+        return crate::ocs::ocs_error("share not found", StatusCode::NOT_FOUND, &headers, &uri);
+    };
+    let conn = state.db.lock().unwrap();
+    let result = conn.execute("DELETE FROM shares WHERE id = ?1", [id]);
+    drop(conn);
+    if result.is_err() {
+        return crate::ocs::ocs_error("failed to delete share", StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri);
     }
+    crate::activity::log(
+        &state,
+        &user,
+        "share_removed",
+        s.file_target.trim_start_matches('/'),
+        Path::new(&s.item_source),
+        0,
+    );
+    // The mount disappears for the recipient: tell clients to rescan.
+    let _ = state.push_tx.send(Arc::new(crate::state::PushPayload::Share {
+        owner: s.uid_initiator.clone(),
+        path: s.item_source.clone(),
+        recipient: s.share_with.clone(),
+    }));
+    ocs_json(serde_json::json!({}), &headers, &uri)
 }
 
 /// GET /sharees — recipient search: all users matching the string.
@@ -689,27 +778,6 @@ pub(crate) async fn sharees(
     )
 }
 
-fn public_base_url(state: &AppState, headers: &HeaderMap, uri: &Uri) -> String {
-    if let Some(configured) = &state.public_base_url {
-        return configured.trim_end_matches('/').to_string();
-    }
-
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("http");
-    let host = headers
-        .get(axum::http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
-        .or_else(|| uri.host().map(str::to_string));
-    match host {
-        Some(host) if host.contains(':') => format!("{}://{}", scheme, host),
-        Some(host) => format!("{}://{}:{}", scheme, host, state.port),
-        None => format!("{}://127.0.0.1:{}", scheme, state.port),
-    }
-}
-
 fn parse_form(body: &Bytes, query: Option<&str>) -> Vec<(String, String)> {
     let mut out = vec![];
     let text = String::from_utf8_lossy(body);
@@ -738,16 +806,6 @@ fn rand_token() -> u64 {
         .map(|d| d.subsec_nanos() as u64)
         .unwrap_or(0);
     t.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(ms)
-}
-
-trait WithStatus {
-    fn with_status(self, code: StatusCode) -> Response;
-}
-impl WithStatus for Response {
-    fn with_status(mut self, code: StatusCode) -> Response {
-        *self.status_mut() = code;
-        self
-    }
 }
 
 // ---------------------------------------------------------------- public page
@@ -1033,6 +1091,9 @@ p{{color:#789}}</style></head><body><div class="card"><h1>&#128273; Link unavail
 
 /// Download: a file as is; a folder as zip (store, no compression).
 async fn public_download(state: &AppState, share: &Share, rel: &str) -> Response {
+    if share.hide_download != 0 {
+        return (StatusCode::FORBIDDEN, "Download is disabled for this share.").into_response();
+    }
     let Some(full) = share_fs_path(state, share, Some(rel)) else {
         return not_found_page("Invalid path.");
     };
@@ -1154,6 +1215,9 @@ pub(crate) async fn public_webdav(
     let Some(full) = share_fs_path(&state, &share, Some(&rel)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if share.hide_download != 0 && matches!(method.as_str(), "GET" | "HEAD") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     match method.as_str() {
         "GET" | "HEAD" => {
             if !full.is_file() {
@@ -1348,5 +1412,174 @@ pub(crate) async fn public_webdav(
             }
         }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    fn test_state(tag: &str) -> (AppState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud-share-test-{tag}-{}",
+            rand::random::<u64>()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("non-standard-root");
+        fs::create_dir_all(&root).unwrap();
+        let mut user_roots = HashMap::new();
+        user_roots.insert("test".to_string(), root);
+        let state = AppState {
+            data_dir: dir.clone(),
+            public_base_url: None,
+            port: 8080,
+            uploads_root: dir.join("uploads"),
+            users: HashMap::new(),
+            user_roots,
+            login_flow: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            push_tx: tokio::sync::broadcast::channel::<Arc<crate::state::PushPayload>>(16).0,
+            db: Arc::new(std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
+            db_read: Arc::new(std::sync::Mutex::new(Vec::new())),
+            locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        };
+        crate::index::db_init(&state);
+        db_init(&state);
+        (state, dir)
+    }
+
+    #[test]
+    fn share_json_uses_file_id_and_relative_path() {
+        let (state, dir) = test_state("json");
+        let path = state.user_root("test").join("docs/file.txt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"content").unwrap();
+        let expected = crate::index::fileid_get_or_create(&state, &path, 12345);
+        let share = Share {
+            id: 99,
+            share_type: 3,
+            uid_initiator: "test".into(),
+            item_type: "file".into(),
+            item_source: "docs/file.txt".into(),
+            file_target: "/file.txt".into(),
+            permissions: 1,
+            token: Some("token".into()),
+            stime: 0,
+            note: None,
+            label: None,
+            hide_download: 0,
+            password: None,
+            expiration: None,
+            share_with: None,
+        };
+        let json = share_json(&state, &share, "https://public.example");
+        assert_eq!(json["item_source"], expected);
+        assert_eq!(json["file_source"], expected);
+        assert_ne!(json["item_source"], share.id);
+        assert_eq!(json["path"], "/docs/file.txt");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn public_url_uses_configuration_and_forwarded_authority() {
+        let (mut state, dir) = test_state("url");
+        let uri: Uri = "/ocs/v2.php/apps/files_sharing/api/v1/shares".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "cloud.example".parse().unwrap());
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(public_base_url(&state, &headers, &uri), "https://cloud.example");
+
+        state.public_base_url = Some("https://public.example:444/".into());
+        assert_eq!(
+            public_base_url(&state, &headers, &uri),
+            "https://public.example:444"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn hide_download_blocks_direct_and_webdav_downloads() {
+        let (state, dir) = test_state("hide-download");
+        let path = state.user_root("test").join("file.txt");
+        fs::write(&path, b"secret").unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, hide_download)
+                 VALUES (3, 'test', 'file', 'file.txt', '/file.txt', 1, 'token', 0, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let share = share_by_token(&state, "token").unwrap();
+        let response = public_download(&state, &share, "").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Basic dG9rZW46".parse().unwrap());
+        let response = public_webdav(
+            State(state),
+            axum::http::Method::GET,
+            headers,
+            "/public.php/webdav/file.txt".parse().unwrap(),
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_persists_fields_and_clears_password() {
+        let (mut state, dir) = test_state("update");
+        state.users.insert("test".into(), crate::users::hash_password("secret"));
+        let path = state.user_root("test").join("file.txt");
+        fs::write(&path, b"content").unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO shares(id, share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, note, label, hide_download, password, expiration, share_with)
+                 VALUES (1, 3, 'test', 'file', 'file.txt', '/file.txt', 1, 'token', 0, NULL, NULL, 0, ?1, NULL, NULL)",
+                [crate::users::hash_password("old")],
+            )
+            .unwrap();
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer secret".parse().unwrap());
+        let uri: Uri = "/ocs/v2.php/apps/files_sharing/api/v1/shares/1?format=json".parse().unwrap();
+        let response = shares_update(
+            State(state.clone()),
+            headers,
+            uri,
+            AxumPath("1".into()),
+            Bytes::from_static(
+                b"password=&hideDownload=true&permissions=3&expireDate=2099-01-01&note=new&label=label",
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated = share_by_id(&state, 1).unwrap();
+        assert!(updated.password.is_none());
+        assert_eq!(updated.hide_download, 1);
+        assert_eq!(updated.permissions, 3);
+        assert_eq!(updated.expiration.as_deref(), Some("2099-01-01"));
+        assert_eq!(updated.note.as_deref(), Some("new"));
+        assert_eq!(updated.label.as_deref(), Some("label"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn share_update_validation_rejects_invalid_values() {
+        assert!(valid_expiration("2024-02-29"));
+        assert!(valid_expiration("2099-01-01T00:00:00Z"));
+        for value in ["2023-02-29", "not-a-date", "2024-13-01", "2024-01-32"] {
+            assert!(!valid_expiration(value), "accepted {value}");
+        }
+        assert_eq!(parse_share_bool("true"), Some(true));
+        assert_eq!(parse_share_bool("0"), Some(false));
+        assert_eq!(parse_share_bool("yes"), None);
     }
 }

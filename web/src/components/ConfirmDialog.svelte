@@ -77,7 +77,7 @@
           type="button"
           disabled={loading}
           onclick={onConfirm}
-          class="h-8 px-3 rounded-md {danger ? 'bg-[var(--danger)] hover:bg-red-700' : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'} text-white text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
+          class="h-8 px-3 rounded-md {danger ? 'bg-[var(--danger)] hover:bg-red-700 text-white' : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)]'} text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
         >
           {loading ? 'Working…' : confirmLabel}
         </button>

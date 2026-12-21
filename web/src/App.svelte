@@ -63,6 +63,7 @@
   import { sortItems } from './lib/sort.js';
   import Login from './components/Login.svelte';
   import Topbar from './components/Topbar.svelte';
+  import SidebarHeader from './components/SidebarHeader.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import FileList from './components/FileList.svelte';
   import FileGrid from './components/FileGrid.svelte';
@@ -70,6 +71,7 @@
   import SearchDialog from './components/SearchDialog.svelte';
   import Lightbox from './components/Lightbox.svelte';
   import Tooltip from './components/Tooltip.svelte';
+  import AutoScrollbar from './components/AutoScrollbar.svelte';
   import Toasts from './components/Toasts.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import SettingsModal from './components/SettingsModal.svelte';
@@ -78,9 +80,21 @@
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import TrashInspector from './components/TrashInspector.svelte';
 
+  const accentIds = new Set([
+    'cobalt', 'sky', 'teal', 'emerald', 'indigo', 'violet',
+    'orchid', 'rose', 'coral', 'amber', 'slate',
+  ]);
+  const legacyAccentAliases = {
+    bronze: 'coral', honey: 'amber', terracotta: 'coral', plum: 'violet',
+    blue: 'cobalt', cyan: 'sky', olive: 'emerald', graphite: 'slate',
+  };
+  const storedAccent = localStorage.getItem('rc_accent');
+
   let skin = $state(localStorage.getItem('rc_skin') || 'modern');
   let theme = $state(localStorage.getItem('rc_theme') || 'light');
-  let accent = $state(localStorage.getItem('rc_accent') || 'bronze');
+  let accent = $state(
+    legacyAccentAliases[storedAccent] || (accentIds.has(storedAccent) ? storedAccent : 'cobalt'),
+  );
   let alwaysShowChecks = $state(localStorage.getItem('rc_always_checks') === '1');
   let wsOffline = $state(false);
   let isScrolling = $state(false);
@@ -194,13 +208,13 @@
       session.anchorX = e.clientX;
       session.anchorContentY = e.clientY - listRect.top + (scrollContainerEl?.scrollTop || 0);
     }
-    if (session.active && session.inside && !session.initialized) {
+    if (session.active && session.anchorX != null && !session.initialized) {
       session.initialized = true;
       session.geometry.clear();
       checkedPaths = new Set();
     }
     syncMarqueeVisual();
-    if (!session.active || !session.inside || !session.contentRect) {
+    if (!session.active || !session.contentRect) {
       stopMarqueeAutoScroll();
       return;
     }
@@ -228,7 +242,7 @@
   function updateMarqueeSelection(contentRect) {
     const session = marqueeSession;
     const scroller = scrollContainerEl;
-    if (!session?.active || !session.inside || !contentRect || !scroller) return;
+    if (!session?.active || !contentRect || !scroller) return;
     const scrollerRect = scroller.getBoundingClientRect();
     const scrollTop = scroller.scrollTop;
     const currentPaths = displayedPathSet;
@@ -276,9 +290,9 @@
     marqueeUpdateFrame = requestAnimationFrame(() => {
       marqueeUpdateFrame = 0;
       const session = marqueeSession;
-      if (!session?.active || !session.inside) return;
+      if (!session?.active) return;
       tick().then(() => {
-        if (marqueeSession !== session || !session.active || !session.inside) return;
+        if (marqueeSession !== session || !session.active) return;
         syncMarqueeVisual();
         if (session.contentRect) updateMarqueeSelection(session.contentRect);
       });
@@ -294,7 +308,7 @@
   function updateMarqueeAutoScroll() {
     const session = marqueeSession;
     const scroller = scrollContainerEl;
-    if (!session?.active || !session.inside || !scroller) {
+    if (!session?.active || !scroller) {
       stopMarqueeAutoScroll();
       return;
     }
@@ -313,7 +327,7 @@
       marqueeAutoScrollFrame = 0;
       const currentSession = marqueeSession;
       const currentScroller = scrollContainerEl;
-      if (!currentSession?.active || !currentSession.inside || !currentSession.autoScroll || !currentScroller) return;
+      if (!currentSession?.active || !currentSession.autoScroll || !currentScroller) return;
       const currentRect = currentScroller.getBoundingClientRect();
       const distance = currentSession.autoScroll > 0
         ? currentRect.bottom - currentSession.pointerY
@@ -629,6 +643,13 @@
     const folderIndex = folderItems.findIndex((item) => item.path === currentPath);
     const fileIndex = fileItems.findIndex((item) => item.path === currentPath);
 
+    // After a reload or a view switch there may be no keyboard-current item.
+    // Start from an edge instead of doing nothing until the user clicks a card.
+    if (folderIndex < 0 && fileIndex < 0) {
+      if (displayedItems.length === 0) return null;
+      return direction === 'up' ? displayedItems[displayedItems.length - 1] : displayedItems[0];
+    }
+
     if (folderIndex >= 0) {
       if (direction === 'down') {
         const next = folderIndex + columns;
@@ -731,9 +752,11 @@
       }
       if (e.key === ' ') {
         e.preventDefault();
-        if (selectedItem) {
-          const idx = displayedItems.findIndex((i) => i.path === selectedItem.path);
-          toggleCheck(selectedItem.path, idx, false);
+        const current = selectedItem || displayedItems[0];
+        if (current) {
+          if (!selectedItem) selectItem(current);
+          const idx = displayedItems.findIndex((i) => i.path === current.path);
+          toggleCheck(current.path, idx, false);
         }
         return;
       }
@@ -754,10 +777,14 @@
           if (!nextItem) return;
           nextIdx = displayedItems.findIndex((item) => item.path === nextItem.path);
         } else {
-          if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+          if (idx < 0) {
+            nextIdx = e.key === 'ArrowUp' || e.key === 'ArrowLeft'
+              ? displayedItems.length - 1
+              : 0;
+          } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
             nextIdx = Math.min(displayedItems.length - 1, idx + 1);
           } else {
-            nextIdx = Math.max(0, idx <= 0 ? 0 : idx - 1);
+            nextIdx = Math.max(0, idx - 1);
           }
           nextItem = displayedItems[nextIdx];
         }
@@ -1624,19 +1651,33 @@
   }
 
   let searchTimer;
+  let searchSequence = 0;
+  let searchError = $state('');
   function onSearchInput() {
     clearTimeout(searchTimer);
     const q = searchQuery.trim();
+    const sequence = ++searchSequence;
+    searchError = '';
     if (!q) {
+      searching = false;
       searchResults = [];
       return;
     }
+    // Start the indicator immediately during debounce, not after the request.
+    searching = true;
+    searchResults = [];
     searchTimer = setTimeout(async () => {
-      searching = true;
       try {
-        searchResults = await searchFiles(auth, q);
+        const results = await searchFiles(auth, q);
+        if (sequence !== searchSequence || searchQuery.trim() !== q) return;
+        searchResults = results;
+      } catch {
+        if (sequence === searchSequence && searchQuery.trim() === q) {
+          searchResults = [];
+          searchError = 'Search failed. Try again.';
+        }
       } finally {
-        searching = false;
+        if (sequence === searchSequence && searchQuery.trim() === q) searching = false;
       }
     }, 200);
   }
@@ -1796,15 +1837,15 @@
 
 {#snippet commandPanel()}
         <!-- Header command panel: breadcrumbs + view switch -->
-        <div class="h-[46px] px-2.5 flex items-center justify-between gap-2 w-full min-w-0 {previewIndex >= 0 ? 'hidden' : ''}">
-              <div class="flex items-center gap-0.5 min-w-0 overflow-hidden pl-3.5">
+        <div class="h-[46px] px-0 flex items-center justify-between gap-2 w-full min-w-0 {previewIndex >= 0 ? 'hidden' : ''}">
+              <div class="flex items-center gap-0.5 min-w-0 overflow-hidden">
                 <button
                   onclick={() => {
                     if (section === 'tags' && selectedTag) selectedTag = '';
                     else if (section === 'files') loadDirectory('');
                     else switchSection(section);
                   }}
-                  class="rc-ctrl-hover text-[14.5px] px-2.5 py-1.5 rounded-[6px] cursor-pointer whitespace-nowrap {(breadcrumbs().length === 0 && !selectedTag) ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}"
+                  class="rc-ctrl-hover rc-breadcrumb text-[14.5px] px-0 py-1.5 rounded-[6px] cursor-pointer whitespace-nowrap {(breadcrumbs().length === 0 && !selectedTag) ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}"
                 >
                   {sectionTitle}
                 </button>
@@ -1817,7 +1858,7 @@
                     <ChevronRight size={14} class="text-[var(--text-tertiary)]/50 shrink-0" />
                     <button
                       onclick={() => loadDirectory(b.path)}
-                      class="rc-ctrl-hover text-[14.5px] px-2.5 py-1.5 rounded-[6px] cursor-pointer truncate max-w-[130px] sm:max-w-[180px] {i === breadcrumbs().length - 1 ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}"
+                      class="rc-ctrl-hover rc-breadcrumb text-[14.5px] px-2.5 py-1.5 rounded-[6px] cursor-pointer truncate max-w-[130px] sm:max-w-[180px] {i === breadcrumbs().length - 1 ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}"
                     >
                       {b.name}
                     </button>
@@ -1826,13 +1867,13 @@
               </div>
 
               {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
-                <div class="flex items-center gap-2 shrink-0">
+                <div class="flex items-center gap-2 shrink-0 pr-2">
                   {#if section === 'files'}
                     <div class="relative new-btn-wrap shrink-0">
                       <button
                         onclick={() => (newMenuOpen = !newMenuOpen)}
                         title="Create or upload"
-                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12.5px] font-medium cursor-pointer {checkedPaths.size > 0 ? 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-color)]' : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white'}"
+                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12.5px] font-medium cursor-pointer {checkedPaths.size > 0 ? 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-color)]' : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)]'}"
                       >
                         <Plus size={14} />
                         <span>New</span>
@@ -1907,48 +1948,17 @@
         <span class="text-[15px] font-semibold text-[var(--accent)]">Drop files to upload</span>
       </div>
     {/if}
-    <Topbar
-      commandPanel={commandPanel}
-      {sidebarExpanded}
-      onToggleSidebar={() => (sidebarExpanded = !sidebarExpanded)}
-      bind:searchQuery
-      {searchResults}
-      {searching}
-      {onSearchInput}
-      onOpenSearchList={openSearchResultsList}
-      onSelectSearchResult={async (res) => {
-        const fromUrl = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
-        const dir = fromUrl
-          ? (fromUrl.includes('/') ? fromUrl.slice(0, fromUrl.lastIndexOf('/')) : '')
-          : (res.subline || '').replace(/^\/+|\/+$/g, '');
-        const targetName = res.title || '';
-        const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
-        section = 'files';
-        searchOpen = false;
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-        await loadDirectory(dir);
-        const found = items.find((i) => i.path === targetPath || i.name === targetName);
-        if (found) {
-          selectItem(found);
-          await tick();
-          const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
-          el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        }
-      }}
-      onOpenMobileMenu={() => (mobileMenuOpen = true)}
-      onSwitchSection={switchSection}
-      onGoHome={() => switchSection('files')}
-      wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
-      onOpenSearch={() => (searchOpen = true)}
-    />
 
     <div class="flex-1 min-h-0 w-full max-w-[1312px] mx-auto border-x border-[var(--border-subtle)]/55 flex overflow-hidden">
+      <div class="flex flex-col shrink-0 w-0 min-h-0 {sidebarExpanded ? 'md:w-[224px]' : 'md:w-[58px]'}">
+        <SidebarHeader
+          {sidebarExpanded}
+          onToggleSidebar={() => (sidebarExpanded = !sidebarExpanded)}
+          onGoHome={() => switchSection('files')}
+        />
       <Sidebar
         {section}
         {user}
-        {skin}
         {theme}
         expanded={sidebarExpanded}
         mobileOpen={mobileMenuOpen}
@@ -1966,21 +1976,53 @@
           theme = theme === 'dark' ? 'light' : 'dark';
           userMenuOpen = false;
         }}
-        onToggleSkin={() => {
-          skin = skin === 'modern' ? 'classic' : 'modern';
-          userMenuOpen = false;
-        }}
         onLogout={logout}
       />
+      </div>
 
       <main class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
-        <div class="z-20 bg-[var(--bg-surface)] select-none px-2 shrink-0 {previewIndex >= 0 ? 'hidden' : ''}">
+        <div class="files-central-panel flex-1 min-h-0 flex flex-col">
+        <Topbar
+          commandPanel={commandPanel}
+          bind:searchQuery
+          {searchResults}
+          {searching}
+          {onSearchInput}
+          onOpenSearchList={openSearchResultsList}
+          onSelectSearchResult={async (res) => {
+            const fromUrl = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
+            const dir = fromUrl
+              ? (fromUrl.includes('/') ? fromUrl.slice(0, fromUrl.lastIndexOf('/')) : '')
+              : (res.subline || '').replace(/^\/+|\/+$/g, '');
+            const targetName = res.title || '';
+            const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
+            section = 'files';
+            searchOpen = false;
+            if (document.activeElement instanceof HTMLElement) {
+              document.activeElement.blur();
+            }
+            await loadDirectory(dir);
+            const found = items.find((i) => i.path === targetPath || i.name === targetName);
+            if (found) {
+              selectItem(found);
+              await tick();
+              const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
+              el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            }
+          }}
+          onOpenMobileMenu={() => (mobileMenuOpen = true)}
+          onSwitchSection={switchSection}
+          wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
+          onOpenSearch={() => (searchOpen = true)}
+        />
+
+        <div class="z-20 bg-[var(--bg-surface)] select-none shrink-0 {previewIndex >= 0 ? 'hidden' : ''}">
             <!-- Row 2: Filters & Sort OR Selection Action Bar (exact same h-[44px], zero jump) -->
             {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
-              <div class="relative h-[44px] flex items-center justify-between gap-2 {checkedPaths.size > 0 ? 'ml-6 mr-2.5 pl-1 pr-2.5 rc-sel-bar' : 'pl-6 pr-2.5'}">
+              <div class="relative h-[44px] files-central-content flex items-center justify-between gap-2 {checkedPaths.size > 0 ? 'rc-sel-bar' : ''}">
                 {#if checkedPaths.size > 0}
                   {@const activeSingle = checkedPaths.size === 1 ? checkedItems[0] : null}
-                  <div class="flex items-center gap-1.5 min-w-0 pl-5">
+                  <div class="flex items-center gap-1.5 min-w-0">
                     <button
                       onclick={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
                       title="Clear selection"
@@ -1998,7 +2040,7 @@
                       </span>
                     {/if}
                   </div>
-                  <div class="flex items-center gap-1 shrink-0 pr-[2px]">
+                  <div class="flex items-center gap-1 shrink-0">
                     {#if section === 'trash'}
                       <button
                         onclick={() => restoreTrashItems(checkedItems)}
@@ -2105,7 +2147,7 @@
                 {:else}
                   <div class="flex items-center gap-2 flex-wrap flex-1 min-w-0">
                     {#if section !== 'trash' && clipboardPaths.length > 0}
-                      <div class="inline-flex items-center rounded-md bg-[var(--accent)] text-white overflow-hidden">
+                      <div class="inline-flex items-center rounded-md bg-[var(--accent)] text-[var(--accent-on-solid)] overflow-hidden">
                         <button
                           onclick={pasteItems}
                           class="h-[26px] inline-flex items-center gap-1 px-2 hover:bg-[var(--accent-hover)] text-[12px] font-medium cursor-pointer"
@@ -2271,7 +2313,7 @@
         <div
           bind:this={scrollContainerEl}
           onscroll={onListScroll}
-          class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 min-h-0 {previewIndex >= 0 ? 'overflow-hidden p-0' : 'overflow-y-auto px-2'} {section !== 'activity' && section !== 'trash' && checkedPaths.size > 0 ? 'pb-20' : ''}"
+          class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 min-h-0 {previewIndex >= 0 ? 'overflow-hidden p-0' : 'overflow-y-auto'} {section !== 'activity' && section !== 'trash' && checkedPaths.size > 0 ? 'pb-20' : ''}"
         >
           {#if previewIndex >= 0}
             <Lightbox
@@ -2397,7 +2439,7 @@
                       <FolderPlus size={14} />
                       <span>New folder</span>
                     </button>
-                    <label class="h-8 inline-flex items-center gap-1.5 px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-medium cursor-pointer">
+                    <label class="h-8 inline-flex items-center gap-1.5 px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[12.5px] font-medium cursor-pointer">
                       <Upload size={14} />
                       <span>Upload files</span>
                       <input type="file" multiple hidden onchange={(e) => handleUploadFiles(e.target.files)} />
@@ -2460,10 +2502,12 @@
           {/if}
           {/if}
         </div>
+        </div>
+        <AutoScrollbar scrollContainer={scrollContainerEl} active={isScrolling} zIndex={30} />
 
         <!-- Floating Bulk Action Bar (hidden for now in favor of Row 2 command bar) -->
         {#if false && section !== 'activity' && section !== 'trash' && checkedPaths.size > 0}
-          <div class="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 h-[44px] max-w-[calc(100%-32px)] px-3.5 rounded-xl bg-[var(--accent)] text-white shadow-[0_10px_28px_rgba(0,0,0,0.22)] border border-white/15 flex items-center gap-2.5 text-[12.5px] select-none">
+          <div class="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 h-[44px] max-w-[calc(100%-32px)] px-3.5 rounded-xl bg-[var(--accent)] text-[var(--accent-on-solid)] shadow-[0_10px_28px_rgba(0,0,0,0.22)] border border-white/15 flex items-center gap-2.5 text-[12.5px] select-none">
             <div class="flex items-center gap-1.5 shrink-0">
               <span class="font-semibold whitespace-nowrap">
                 {checkedPaths.size} selected
@@ -2583,6 +2627,7 @@
     {searchResults}
     {recentItems}
     {searching}
+    {searchError}
     {onSearchInput}
     onOpenSearchList={openSearchResultsList}
     onSelectSearchResult={async (res) => {
@@ -2658,13 +2703,11 @@
     open={settingsOpen}
     {user}
     {theme}
-    {skin}
     {accent}
     {viewMode}
     {sortBy}
     {alwaysShowChecks}
     onSetTheme={(t) => (theme = t)}
-    onSetSkin={(s) => (skin = s)}
     onSetAccent={(a) => (accent = a)}
     onSetViewMode={(m) => (viewMode = m)}
     onSetSortBy={(s) => (sortBy = s)}
@@ -2731,14 +2774,3 @@
 {/if}
 
 <Tooltip />
-
-<style>
-  .rc-shimmer {
-    background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 45%, transparent) 25%, var(--accent) 50%, color-mix(in srgb, var(--accent) 45%, transparent) 75%, transparent 100%);
-    animation: rc-progress 1.1s infinite ease-in-out;
-  }
-  @keyframes rc-progress {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(220%); }
-  }
-</style>

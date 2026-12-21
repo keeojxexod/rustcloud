@@ -1,5 +1,5 @@
 <script>
-  import { Home, Clock, Star, Tag, Share2, Users, Trash2, X, Settings, Sun, Moon, Palette, Sparkles, LogOut, Search } from 'lucide-svelte';
+  import { Home, Clock, Star, Tag, Share2, Users, Trash2, X, Settings, Sun, Moon, LogOut, Search } from 'lucide-svelte';
   import { formatBytes } from '../lib/api.js';
 
   let {
@@ -7,7 +7,6 @@
     expanded = false,
     mobileOpen = false,
     user = '',
-    skin = 'modern',
     theme = 'light',
     quotaUsed = 0,
     quotaAvailable = 0,
@@ -17,7 +16,6 @@
     onOpenSearch,
     onOpenSettings,
     onToggleTheme,
-    onToggleSkin,
     onLogout,
   } = $props();
 
@@ -63,7 +61,7 @@
 {/if}
 
 <aside
-  class="fixed inset-y-0 left-0 z-50 w-[224px] {expanded ? 'md:w-[224px]' : 'md:w-[58px]'} h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)]/55 flex flex-col select-none transition-all duration-200 md:static md:translate-x-0 md:z-auto shrink-0 {mobileOpen
+  class="fixed inset-y-0 left-0 z-50 w-[224px] {expanded ? 'md:w-[224px]' : 'md:w-[58px]'} h-full md:h-auto md:flex-1 md:min-h-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)]/55 flex flex-col select-none transition-all duration-200 md:static md:translate-x-0 md:z-auto shrink-0 {mobileOpen
     ? 'translate-x-0 shadow-2xl'
     : '-translate-x-full'}"
 >
@@ -148,13 +146,6 @@
           {/if}
         </div>
         <button
-          onclick={onOpenSettings}
-          class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
-        >
-          <Settings size={14} class="text-[var(--text-secondary)]" />
-          <span>Settings</span>
-        </button>
-        <button
           onclick={onToggleTheme}
           class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
         >
@@ -167,16 +158,11 @@
           {/if}
         </button>
         <button
-          onclick={onToggleSkin}
+          onclick={onOpenSettings}
           class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] hover:bg-[var(--bg-active)] text-left cursor-pointer"
         >
-          {#if skin === 'modern'}
-            <Palette size={14} class="text-[var(--text-secondary)]" />
-            <span>Switch to Classic skin</span>
-          {:else}
-            <Sparkles size={14} class="text-[var(--text-secondary)]" />
-            <span>Switch to Modern skin</span>
-          {/if}
+          <Settings size={14} class="text-[var(--text-secondary)]" />
+          <span>Settings</span>
         </button>
         <div class="border-t border-[var(--border-subtle)] my-1"></div>
         <button
@@ -196,7 +182,7 @@
         data-tooltip={expanded || mobileOpen ? 'off' : user}
         class="min-w-0 flex-1 h-10 flex items-center {expanded ? 'md:justify-start md:px-2' : 'md:justify-center md:px-0'} gap-2.5 px-2 rounded-[6px] text-left cursor-pointer hover:bg-[var(--bg-active)]"
       >
-        <span class="w-8 h-8 rounded-full bg-[var(--accent)] text-white flex items-center justify-center text-[12px] font-semibold shrink-0 ring-1 ring-black/10">
+        <span class="w-8 h-8 rounded-full bg-[var(--accent)] text-[var(--accent-on-solid)] flex items-center justify-center text-[12px] font-semibold shrink-0 ring-1 ring-black/10">
           {initials}
         </span>
         <span class="truncate text-[13px] font-medium text-[var(--text-primary)] {expanded ? '' : 'md:hidden'}">{user}</span>

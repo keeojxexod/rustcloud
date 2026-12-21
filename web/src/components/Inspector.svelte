@@ -106,7 +106,7 @@
 <svelte:window onclick={() => (actionMenuOpen = false)} />
 
 <aside class="fixed inset-y-0 right-0 z-50 w-[272px] max-w-[90vw] h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]/55 flex flex-col overflow-hidden text-left select-none shadow-2xl lg:static lg:z-auto lg:shadow-none shrink-0">
-  {#if checkedItems.length > 1}
+  {#if !previewActive && checkedItems.length > 1}
     <div class="p-4 flex flex-col gap-4">
       <div class="flex items-center justify-between">
         <span class="text-[13px] font-semibold text-[var(--text-primary)]">{checkedItems.length} items selected</span>

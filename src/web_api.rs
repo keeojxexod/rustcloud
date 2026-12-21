@@ -96,7 +96,8 @@ fn walk_zip(
     central: &mut Vec<u8>,
     count: &mut u16,
 ) -> std::io::Result<()> {
-    for e in fs::read_dir(dir)?.flatten() {
+    for entry in fs::read_dir(dir)? {
+        let e = entry?;
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -184,6 +185,9 @@ pub(crate) async fn download_zip(
     let Some(user) = check_basic_auth(&headers, &state) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    if req.paths.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let root = state.user_root(&user);
     let mut items = Vec::new();
     for rel in &req.paths {
@@ -329,7 +333,15 @@ pub(crate) async fn tags_get(State(state): State<AppState>, headers: HeaderMap) 
     if let Ok(mut stmt) = db.prepare("SELECT path, tag FROM file_tags WHERE user = ?1 ORDER BY tag") {
         if let Ok(rows) = stmt.query_map([&user], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
             for (p, t) in rows.flatten() {
-                map.entry(p).or_default().push(t);
+                let Some(relative) = crate::security::relative_user_path(
+                    &state,
+                    &user,
+                    Path::new(&p),
+                ) else {
+                    eprintln!("tags: refusing to return non-relative path for user={user}");
+                    continue;
+                };
+                map.entry(relative).or_default().push(t);
             }
         }
     }
@@ -337,11 +349,8 @@ pub(crate) async fn tags_get(State(state): State<AppState>, headers: HeaderMap) 
 }
 
 fn authorized_tag_path(state: &AppState, user: &str, path: &str, require_index: bool) -> Option<String> {
-    let rel = path.trim_matches('/');
-    if rel.is_empty() {
-        return None;
-    }
-    let full = safe_join(&state.user_root(user), rel)?;
+    let rel = crate::security::normalize_client_path(path)?;
+    let full = safe_join(&state.user_root(user), &rel)?;
     let allowed = if require_index {
         crate::security::authorize_read_path(state, user, &full)
     } else {
@@ -450,8 +459,33 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         fs::write(base.join("hello.txt"), b"hello").unwrap();
-        let error = zip_paths(&base, &["../outside.txt".into()]).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        for paths in [
+            vec!["../outside.txt".into()],
+            vec!["hello.txt".into(), "../outside.txt".into()],
+            vec!["C:/outside.txt".into()],
+            vec!["%2e%2e%2foutside.txt".into()],
+        ] {
+            let error = zip_paths(&base, &paths).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "accepted {paths:?}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_zip_paths_supports_non_standard_root_and_rejects_empty_input() {
+        let base = std::env::temp_dir().join(format!(
+            "rc_zip_nonstandard_{}_{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("hello.txt"), b"hello").unwrap();
+        assert!(zip_paths(&base, &["hello.txt".into()]).is_ok());
+        assert_eq!(
+            zip_paths(&base, &[]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -204,6 +204,20 @@ fn authorized_path_by_fileid(state: &AppState, user: &str, fid: u64) -> Option<P
     Some(path)
 }
 
+fn valid_restore_destination(raw: &str, user: &str) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    let path = crate::dav::parse_destination_path(raw);
+    let prefix = format!("/remote.php/dav/versions/{user}/restore/");
+    let Some(target) = path.strip_prefix(&prefix) else {
+        return false;
+    };
+    !target.is_empty()
+        && !target.contains(['?', '#'])
+        && crate::security::normalize_client_path(target).is_some()
+}
+
 fn multistatus(responses: String) -> Response {
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
@@ -270,9 +284,10 @@ pub(crate) async fn handler(
     // Shapes: [user, "versions", fid] | [user, "versions", fid, ts]
     //         | [user, "restore", ...] (a MOVE target — respond 200).
     match (m, segs.as_slice()) {
-        (_, [u, "restore", ..]) if *u == user => match m {
-            "MOVE" => StatusCode::NO_CONTENT.into_response(),
-            _ => StatusCode::OK.into_response(),
+        (_, [u, "restore", ..]) if *u == user => {
+            // The restore target is not an independently executable endpoint.
+            // The actual operation is performed by the version source MOVE.
+            StatusCode::BAD_REQUEST.into_response()
         },
         ("PROPFIND", [u, "versions", fid]) if *u == user => {
             let Some(path) = authorized_path_by_fileid(&state, &user, fid.parse().unwrap_or(0)) else {
@@ -372,6 +387,13 @@ pub(crate) async fn handler(
         }
         ("MOVE", [u, "versions", fid, ts]) if *u == user => {
             // Restore: Destination = /remote.php/dav/versions/<user>/restore/target.
+            let destination = headers
+                .get("Destination")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            if !valid_restore_destination(destination, &user) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
             let Some(path) = authorized_path_by_fileid(&state, &user, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
@@ -404,5 +426,32 @@ pub(crate) async fn handler(
              </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
         )),
         _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_restore_destination;
+
+    #[test]
+    fn restore_destination_must_stay_in_owner_restore_namespace() {
+        assert!(valid_restore_destination(
+            "/remote.php/dav/versions/test/restore/target",
+            "test"
+        ));
+        assert!(valid_restore_destination(
+            "https://cloud.example/remote.php/dav/versions/test/restore/nested/target",
+            "test"
+        ));
+        for destination in [
+            "",
+            "/remote.php/dav/versions/test/restore/../secret",
+            "/remote.php/dav/versions/test/restore/%2e%2e%2fsecret",
+            "/remote.php/dav/versions/other/restore/target",
+            "/remote.php/dav/files/test/restore/target",
+            "/remote.php/dav/versions/test/restore/C:/secret",
+        ] {
+            assert!(!valid_restore_destination(destination, "test"), "accepted {destination}");
+        }
     }
 }

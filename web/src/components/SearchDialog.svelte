@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { Search, Clock, X } from 'lucide-svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
+  import AutoScrollbar from './AutoScrollbar.svelte';
   import { formatDate } from '../lib/api.js';
 
   let {
@@ -10,6 +11,7 @@
     searchResults = [],
     recentItems = [],
     searching = false,
+    searchError = '',
     onSearchInput,
     onOpenSearchList,
     onSelectSearchResult,
@@ -20,10 +22,13 @@
   let inputEl = $state(null);
   let resultsEl = $state(null);
   let activeIndex = $state(0);
+  let hoverIndex = $state(-1);
+  let isScrolling = $state(false);
+  let scrollHideTimer;
 
-  let showViewAll = $derived(!searching && !!searchQuery.trim() && searchResults.length > 0);
+  let showViewAll = $derived(!searching && !searchError && !!searchQuery.trim() && searchResults.length > 0);
   let activeList = $derived.by(() => {
-    if (searching) return [];
+    if (searching || searchError) return [];
     const items = searchQuery.trim() ? searchResults : recentItems.slice(0, 10);
     return showViewAll ? [{ viewAll: true }, ...items] : items;
   });
@@ -31,6 +36,7 @@
   $effect(() => {
     if (open) {
       activeIndex = 0;
+      hoverIndex = -1;
       setTimeout(() => inputEl?.focus(), 20);
     }
   });
@@ -38,16 +44,41 @@
   $effect(() => {
     searchQuery;
     searchResults;
+    searchError;
     activeIndex = 0;
+    hoverIndex = -1;
   });
 
+  // Only keyboard navigation scrolls the active item into view. Mouse hover
+  // deliberately has its own index and never triggers this effect.
   $effect(() => {
     activeIndex;
     if (!open) return;
     tick().then(() => {
+      if (!open) return;
       resultsEl?.querySelector(`[data-search-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' });
     });
   });
+
+  function onResultsScroll() {
+    isScrolling = true;
+    clearTimeout(scrollHideTimer);
+    scrollHideTimer = setTimeout(() => (isScrolling = false), 900);
+  }
+
+  function moveActive(direction) {
+    if (activeList.length === 0) return;
+    hoverIndex = -1;
+    activeIndex = (activeIndex + direction + activeList.length) % activeList.length;
+  }
+
+  function openActive() {
+    const target = activeList[activeIndex];
+    if (!target) return;
+    if (target.viewAll) onOpenSearchList();
+    else if (searchQuery.trim()) onSelectSearchResult(target);
+    else onSelectRecent(target);
+  }
 
   function handleWindowKey(e) {
     if (!open) return;
@@ -57,16 +88,13 @@
       onClose();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (activeList.length > 0) activeIndex = (activeIndex + 1) % activeList.length;
+      moveActive(1);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (activeList.length > 0) activeIndex = (activeIndex - 1 + activeList.length) % activeList.length;
+      moveActive(-1);
     } else if (e.key === 'Enter' && activeList.length > 0) {
       e.preventDefault();
-      const target = activeList[activeIndex];
-      if (target?.viewAll) onOpenSearchList();
-      else if (searchQuery.trim()) onSelectSearchResult(target);
-      else onSelectRecent(target);
+      openActive();
     }
   }
 </script>
@@ -84,9 +112,9 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       onclick={(e) => e.stopPropagation()}
-      class="w-full max-w-[560px] bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[68vh]"
+      class="w-full max-w-[560px] bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[68vh]"
     >
-      <div class="h-12 px-4 border-b border-[var(--border-color)] flex items-center gap-3 shrink-0">
+      <div class="h-12 px-4 flex items-center gap-3 shrink-0">
         <Search size={16} class="text-[var(--text-tertiary)] shrink-0" />
         <input
           bind:this={inputEl}
@@ -101,16 +129,34 @@
             type="button"
             onclick={() => { searchQuery = ''; onSearchInput(); inputEl?.focus(); }}
             class="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-tertiary)] cursor-pointer"
+            aria-label="Clear search"
           >
             <X size={14} />
           </button>
         {/if}
       </div>
 
-      <div bind:this={resultsEl} class="flex-1 overflow-y-auto p-1.5">
+      <div class="relative h-[2px] shrink-0 overflow-hidden pointer-events-none">
+        {#if searching}
+          <div class="absolute inset-0 overflow-hidden" role="progressbar" aria-label="Searching">
+            <div class="rc-shimmer h-full w-1/2"></div>
+          </div>
+        {:else}
+          <div class="h-px bg-[var(--border-subtle)]"></div>
+        {/if}
+      </div>
+
+      <div
+        bind:this={resultsEl}
+        onscroll={onResultsScroll}
+        onmouseleave={() => (hoverIndex = -1)}
+        class="rc-overlay-scroll flex-1 overflow-y-auto p-1.5"
+      >
         {#if searchQuery.trim()}
           {#if searching}
-            <div class="py-8 text-center text-[12.5px] text-[var(--text-tertiary)]">Searching...</div>
+            <div class="py-8 text-center text-[12.5px] text-[var(--text-tertiary)]" aria-live="polite">Searching...</div>
+          {:else if searchError}
+            <div class="py-8 text-center text-[12.5px] text-[var(--danger)]" role="alert">{searchError}</div>
           {:else if searchResults.length === 0}
             <div class="py-8 text-center text-[12.5px] text-[var(--text-tertiary)]">No matching files found</div>
           {:else}
@@ -118,8 +164,8 @@
               type="button"
               data-search-index="0"
               onclick={(e) => { e.stopPropagation(); onOpenSearchList(); }}
-              onmouseenter={() => (activeIndex = 0)}
-              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-primary)] cursor-pointer {activeIndex === 0 ? 'bg-[var(--bg-hover)]' : ''}"
+              onmouseenter={() => (hoverIndex = 0)}
+              class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-primary)] cursor-pointer {activeIndex === 0 ? 'bg-[var(--bg-active)] ring-1 ring-inset ring-[var(--accent-border)]' : hoverIndex === 0 ? 'bg-[var(--bg-hover)]' : ''}"
             >
               <Search size={14} class="shrink-0 text-[var(--text-secondary)]" />
               <span class="truncate">View all results for &quot;{searchQuery.trim()}&quot;</span>
@@ -132,8 +178,8 @@
                 type="button"
                 data-search-index={idx + 1}
                 onclick={() => onSelectSearchResult(res)}
-                onmouseenter={() => (activeIndex = idx + 1)}
-                class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx + 1 ? 'bg-[var(--bg-hover)]' : ''}"
+                onmouseenter={() => (hoverIndex = idx + 1)}
+                class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx + 1 ? 'bg-[var(--bg-active)] ring-1 ring-inset ring-[var(--accent-border)]' : hoverIndex === idx + 1 ? 'bg-[var(--bg-hover)]' : ''}"
               >
                 <FileTypeIcon item={{ name: res.title || res.subline || '', isDir: res.resourceType === 'collection' }} size={15} />
                 <div class="flex-1 min-w-0">
@@ -158,8 +204,8 @@
                 type="button"
                 data-search-index={idx}
                 onclick={() => onSelectRecent(item)}
-                onmouseenter={() => (activeIndex = idx)}
-                class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx ? 'bg-[var(--bg-hover)]' : ''}"
+                onmouseenter={() => (hoverIndex = idx)}
+                class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx ? 'bg-[var(--bg-active)] ring-1 ring-inset ring-[var(--accent-border)]' : hoverIndex === idx ? 'bg-[var(--bg-hover)]' : ''}"
               >
                 <FileTypeIcon {item} size={15} />
                 <span class="flex-1 text-[13px] font-medium text-[var(--text-primary)] truncate">{item.name}</span>
@@ -173,6 +219,7 @@
           {/if}
         {/if}
       </div>
+      <AutoScrollbar scrollContainer={resultsEl} active={isScrolling} zIndex={60} />
 
       <div class="px-3 py-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[11px] text-[var(--text-secondary)] flex items-center gap-3">
         <span>↑↓ Navigate</span>

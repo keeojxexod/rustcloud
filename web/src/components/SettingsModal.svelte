@@ -5,13 +5,11 @@
     open = false,
     user = '',
     theme = 'light',
-    skin = 'modern',
-    accent = 'bronze',
+    accent = 'cobalt',
     viewMode = 'list',
     sortBy = 'name',
     alwaysShowChecks = false,
     onSetTheme,
-    onSetSkin,
     onSetAccent,
     onSetViewMode,
     onSetSortBy,
@@ -20,18 +18,17 @@
   } = $props();
 
   const accentPresets = [
-    { id: 'bronze', label: 'Bronze', hex: '#B4540A' },
-    { id: 'honey', label: 'Honey', hex: '#9F6200' },
-    { id: 'terracotta', label: 'Terracotta', hex: '#B5382A' },
-    { id: 'rose', label: 'Rose', hex: '#B8326A' },
-    { id: 'plum', label: 'Plum', hex: '#7B3FB5' },
-    { id: 'indigo', label: 'Indigo', hex: '#4B4FD1' },
-    { id: 'blue', label: 'Blue', hex: '#1F5FBF' },
-    { id: 'cyan', label: 'Cyan', hex: '#0B6E8A' },
-    { id: 'teal', label: 'Teal', hex: '#0F766E' },
-    { id: 'emerald', label: 'Emerald', hex: '#1F6B4A' },
-    { id: 'olive', label: 'Olive', hex: '#5F6B1E' },
-    { id: 'graphite', label: 'Graphite', hex: '#2B2926' },
+    { id: 'cobalt', label: 'Cobalt Blue', hex: '#2563EB' },
+    { id: 'sky', label: 'Sky Cyan', hex: '#0284C7' },
+    { id: 'teal', label: 'Teal', hex: '#0D9488' },
+    { id: 'emerald', label: 'Emerald', hex: '#059669' },
+    { id: 'indigo', label: 'Indigo', hex: '#4F46E5' },
+    { id: 'violet', label: 'Violet', hex: '#7C3AED' },
+    { id: 'orchid', label: 'Orchid Magenta', hex: '#C026D3' },
+    { id: 'rose', label: 'Rose', hex: '#E11D48' },
+    { id: 'coral', label: 'Coral', hex: '#EA580C' },
+    { id: 'amber', label: 'Warm Amber', hex: '#D97706' },
+    { id: 'slate', label: 'Cool Slate', hex: '#475569' },
   ];
 
   let activeTab = $state('appearance');
@@ -143,30 +140,6 @@
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}"
                   >
                     Dark
-                  </button>
-                </div>
-              </div>
-              <div class="px-3.5 sm:px-4 py-3 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
-                <div class="flex flex-col gap-0.5">
-                  <span class="text-[13px] font-medium text-[var(--text-primary)]">Skin</span>
-                  <span class="text-[12px] text-[var(--text-secondary)]">Switch between Modern and Classic styling</span>
-                </div>
-                <div class="inline-flex rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] p-0.5">
-                  <button
-                    onclick={() => onSetSkin?.('modern')}
-                    class="px-3 py-1 rounded-md text-[12px] font-medium cursor-pointer {skin === 'modern'
-                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}"
-                  >
-                    Modern
-                  </button>
-                  <button
-                    onclick={() => onSetSkin?.('classic')}
-                    class="px-3 py-1 rounded-md text-[12px] font-medium cursor-pointer {skin === 'classic'
-                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}"
-                  >
-                    Classic
                   </button>
                 </div>
               </div>

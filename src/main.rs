@@ -230,7 +230,7 @@ async fn main() {
                 Some((
                     config.public_scheme.clone().unwrap_or_else(|| "http".into()),
                     config.public_host.clone().unwrap_or_else(|| "127.0.0.1".into()),
-                    config.public_port.unwrap_or(config.port),
+                    config.public_port,
                 ))
             } else {
                 None
@@ -317,6 +317,7 @@ async fn main() {
     let host = cli_host.unwrap_or(cfg_host);
     let port = cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(cfg_port);
     let public_base_url = public_config.map(|(scheme, public_host, public_port)| {
+        let public_port = public_port.unwrap_or(port);
         format!("{}://{}:{}", scheme, public_host, public_port)
     });
 

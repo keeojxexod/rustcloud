@@ -6,7 +6,7 @@ use std::time::UNIX_EPOCH;
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
 use crate::state::AppState;
@@ -26,10 +26,10 @@ pub(crate) fn new_flow_token() -> String {
 
 /// POST /index.php/login/v2 — issues a token and URLs for the browser and polling.
 
-pub(crate) async fn login_v2_start(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn login_v2_start(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let token = new_flow_token();
     state.login_flow.lock().unwrap().insert(token.clone(), None);
-    let base = base_url(&headers);
+    let base = public_base_url(&state, &headers, &uri);
     println!(
         "login/v2 start: base={base} host={:?} xfh={:?} xfp={:?}",
         headers.get("Host").and_then(|v| v.to_str().ok()),
@@ -53,6 +53,7 @@ pub(crate) async fn login_flow_page(
     AxumPath(token): AxumPath<String>,
     method: Method,
     headers: HeaderMap,
+    uri: Uri,
     body: Bytes,
 ) -> Response {
     // The token must exist (issued in step 1).
@@ -87,7 +88,7 @@ pub(crate) async fn login_flow_page(
                 format!(
                     "<html><body><h2>Account connected</h2>\
                      <p>{user} — login successful on {}.</p></body></html>",
-                    base_url(&headers)
+                    public_base_url(&state, &headers, &uri)
                 ),
             )
                 .into_response();
@@ -233,7 +234,7 @@ function togglePw() {{
 
 /// POST /index.php/login/v2/poll — the client waits for confirmation.
 
-pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> Response {
     // Clients send the token differently: the standard NC client uses form
     // (token=...), Yaga/Neon use JSON ({"token":"..."}). Parse both.
     let raw = String::from_utf8_lossy(&body);
@@ -255,7 +256,7 @@ pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: Header
     let flows = state.login_flow.lock().unwrap();
     match flows.get(&token) {
         Some(Some((login, password))) => {
-            let base = base_url(&headers);
+            let base = public_base_url(&state, &headers, &uri);
             axum::Json(serde_json::json!({
                 "server": base,
                 "loginName": login,

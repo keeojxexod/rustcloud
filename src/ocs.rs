@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use axum::extract::State;
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
 use crate::state::{AppState, VERSION_STRING};
@@ -15,6 +15,30 @@ pub(crate) fn ocs_response(data: serde_json::Value, headers: &HeaderMap, uri: &U
         "status": "ok", "statuscode": 200, "message": "",
         "totalitems": "", "itemsperpage": ""
     });
+    ocs_response_with_meta(data, meta, headers, uri, StatusCode::OK)
+}
+
+/// Build an OCS error envelope whose metadata matches the HTTP status.
+pub(crate) fn ocs_error(
+    message: &str,
+    status: StatusCode,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Response {
+    let meta = serde_json::json!({
+        "status": "error", "statuscode": status.as_u16(), "message": message,
+        "totalitems": "", "itemsperpage": ""
+    });
+    ocs_response_with_meta(serde_json::json!([]), meta, headers, uri, status)
+}
+
+fn ocs_response_with_meta(
+    data: serde_json::Value,
+    meta: serde_json::Value,
+    headers: &HeaderMap,
+    uri: &Uri,
+    status: StatusCode,
+) -> Response {
     let body = serde_json::json!({
         "ocs": { "meta": meta, "data": data }
     });
@@ -29,17 +53,21 @@ pub(crate) fn ocs_response(data: serde_json::Value, headers: &HeaderMap, uri: &U
     let wants_json = accept.contains("json")
         || uri.query().map(|q| q.contains("format=json")).unwrap_or(false);
     if wants_json {
-        return axum::Json(body).into_response();
+        let mut response = axum::Json(body).into_response();
+        *response.status_mut() = status;
+        return response;
     }
     let mut xml = String::from("<?xml version=\"1.0\"?>\n<ocs>\n");
     json_to_xml("meta", &meta, 1, &mut xml);
     json_to_xml("data", &data, 1, &mut xml);
     xml.push_str("</ocs>\n");
-    (
+    let mut response = (
         [("content-type", "text/xml; charset=utf-8")],
         xml,
     )
-        .into_response()
+        .into_response();
+    *response.status_mut() = status;
+    response
 }
 
 /// Render an OCS value to XML: objects as nested tags, arrays as <element>.
@@ -73,7 +101,15 @@ pub(crate) fn json_to_xml(tag: &str, value: &serde_json::Value, indent: usize, o
     }
 }
 
-pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
+pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+    let public_base = public_base_url(&state, &headers, &uri);
+    let websocket_base = if let Some(rest) = public_base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = public_base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        public_base
+    };
     ocs_response(serde_json::json!({
         "version": {"major": 32, "minor": 0, "micro": 0,
                     "string": VERSION_STRING, "edition": "", "extendedSupport": false},
@@ -121,13 +157,7 @@ pub(crate) async fn capabilities(headers: HeaderMap, uri: Uri) -> Response {
             "notify_push": {
                 // Scheme from X-Forwarded-Proto (behind a reverse proxy) or from the request scheme;
                 // otherwise https clients would get ws:// and hit the proxy's 301 redirect.
-                "endpoints": {"websocket": format!(
-                    "{}://{}/ws",
-                    if headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|v| v == "https").unwrap_or(false)
-                        || uri.scheme_str().is_some_and(|s| s == "https")
-                    { "wss" } else { "ws" },
-                    headers.get("Host").and_then(|v| v.to_str().ok()).unwrap_or("127.0.0.1:8080")
-                )},
+                "endpoints": {"websocket": format!("{}/ws", websocket_base.trim_end_matches('/'))},
                 "type": ["files"]
             }
         }
@@ -207,8 +237,8 @@ pub(crate) async fn predefined_statuses(headers: HeaderMap, uri: Uri) -> Respons
 /// Simple SVG icon for /apps/files/img/app.svg.
 
 /// GET /ocs/v2.php/core/navigation/apps — navigation of a bare server: only Files.
-pub(crate) async fn navigation_apps(headers: HeaderMap, uri: Uri) -> Response {
-    let base = base_url(&headers);
+pub(crate) async fn navigation_apps(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+    let base = public_base_url(&state, &headers, &uri);
     // NavigationEntry format (core.openapi): the type/active/classes/unread
     // fields are mandatory — without them Neon/Yaga clients can't parse the list.
     ocs_response(serde_json::json!([
@@ -535,6 +565,43 @@ pub(crate) async fn apppassword_delete(State(state): State<AppState>, headers: H
         return unauthorized();
     };
     ocs_response(serde_json::json!({}), &headers, &uri)
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ocs_error_metadata_matches_http_status() {
+        let headers = HeaderMap::new();
+        let uri: Uri = "/ocs/v2.php/apps/files_sharing/api/v1/shares/99?format=json"
+            .parse()
+            .unwrap();
+        let response = ocs_error("share not found", StatusCode::NOT_FOUND, &headers, &uri);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["ocs"]["meta"]["status"], "error");
+        assert_eq!(body["ocs"]["meta"]["statuscode"], 404);
+        assert_eq!(body["ocs"]["meta"]["message"], "share not found");
+    }
+
+    #[tokio::test]
+    async fn ocs_xml_error_also_matches_http_status() {
+        let mut headers = HeaderMap::new();
+        headers.insert("accept", "text/xml".parse().unwrap());
+        let uri: Uri = "/ocs/v2.php/apps/files_sharing/api/v1/shares/99".parse().unwrap();
+        let response = ocs_error("bad request", StatusCode::BAD_REQUEST, &headers, &uri);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("<status>error</status>"));
+        assert!(body.contains("<statuscode>400</statuscode>"));
+    }
 }
 
 /// POST /ocs/v2.php/apps/notifications/api/v2/push — push token registration.

@@ -59,7 +59,7 @@
     <button
       type="submit"
       disabled={loading}
-      class="w-full h-9 mt-2 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-medium transition cursor-pointer disabled:opacity-60"
+      class="w-full h-9 mt-2 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[13px] font-medium transition cursor-pointer disabled:opacity-60"
     >
       {loading ? 'Signing in...' : 'Sign in'}
     </button>

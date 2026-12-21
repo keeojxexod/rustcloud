@@ -101,7 +101,14 @@ fn trash_list(state: &AppState, user: &str) -> Vec<(PathBuf, String, String, i64
     .ok()
     .map(|rows| {
         rows.flatten()
-            .filter(|r| Path::new(&r.0).starts_with(&prefix))
+            .filter(|r| {
+                let path = Path::new(&r.0);
+                let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+                    return false;
+                };
+                path.parent() == Some(prefix.as_path())
+                    && trash_entry_path(&prefix, &name).as_deref() == Some(path)
+            })
             .map(|r| (PathBuf::from(r.0), r.1, r.2, r.3))
             .collect()
     })
@@ -126,7 +133,7 @@ fn href_escape(s: &str) -> String {
     out
 }
 
-fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: &str, deleted_at: i64) -> String {
+fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: &str, deleted_at: i64) -> Option<String> {
     let href = format!("/remote.php/dav/trashbin/{user}/trash/{}", tpath.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let is_dir = tpath.is_dir();
     let (rtype, size) = if is_dir {
@@ -136,12 +143,8 @@ fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: 
     };
     let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(deleted_at as u64);
     let original_client = crate::security::relative_user_path(state, user, Path::new(orig))
-        .map(|path| if path.is_empty() { path } else { format!("/{}", path) })
-        .unwrap_or_else(|| {
-            eprintln!("trash: refusing to return non-relative original path for user={user}");
-            String::new()
-        });
-    format!(
+        .map(|path| if path.is_empty() { path } else { format!("/{}", path) })?;
+    Some(format!(
         "<d:response><d:href>{}</d:href>\
          <d:propstat><d:prop>\
          <d:getlastmodified>{}</d:getlastmodified>\
@@ -159,7 +162,7 @@ fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: 
         xml_escape(name),
         xml_escape(&original_client),
         deleted_at
-    )
+    ))
 }
 
 fn multistatus(responses: String) -> Response {
@@ -228,7 +231,9 @@ pub(crate) async fn handler(
             if depth != "0" {
                 for (tpath, orig, name, ts) in trash_list(&state, &user) {
                     if tpath.exists() {
-                        responses.push_str(&entry_response(&state, &user, &tpath, &orig, &name, ts));
+                        if let Some(response) = entry_response(&state, &user, &tpath, &orig, &name, ts) {
+                            responses.push_str(&response);
+                        }
                     }
                 }
             }
@@ -243,7 +248,10 @@ pub(crate) async fn handler(
             }
             match trash_row(&state, &tpath) {
                 Some((orig, name, ts)) => {
-                    multistatus(entry_response(&state, &user, &tpath, &orig, &name, ts))
+                    match entry_response(&state, &user, &tpath, &orig, &name, ts) {
+                        Some(response) => multistatus(response),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
                 }
                 None => StatusCode::NOT_FOUND.into_response(),
             }
@@ -342,7 +350,7 @@ pub(crate) async fn handler(
                 }
                 let Some(dest) = crate::security::safe_join(
                     &state.user_root(&user),
-                    &url_decode(sub),
+                    sub,
                 ) else {
                     return StatusCode::BAD_REQUEST.into_response();
                 };

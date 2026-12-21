@@ -144,7 +144,7 @@
         <a
           href={downloadUrl}
           download={item.name}
-          class="h-8 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] inline-flex items-center gap-1.5 text-xs font-medium text-white"
+          class="h-8 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent-on-solid)]"
         >
           <Download size={13} />
           <span class="hidden sm:inline">Download</span>

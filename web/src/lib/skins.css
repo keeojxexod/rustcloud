@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./accents.css";
 
 :root,
 [data-skin="modern"][data-theme="light"],
@@ -10,7 +11,7 @@
   --bg-subtle: #F4F2EF;
   --bg-hover: #EFEDE9;
   --bg-active: #E8E5E0;
-  --bg-selected: #ECE9E4;
+  --bg-selected: #E8F0FE;
   --border-color: #E8E5DF;
   --border-strong: #CFCBC5;
   --border-subtle: #F2EFEA;
@@ -19,17 +20,20 @@
   --text-tertiary: #7A746D;
   --text-active: #1F1D1A;
   --text-header: #1F1D1A;
-  --accent: #B4540A;
-  --accent-hover: #9A4608;
+  --accent: #2563EB;
+  --accent-hover: #1D4ED8;
   --accent-on-solid: #FFFFFF;
-  --accent-soft: #FBEFE3;
-  --accent-border: #E8B98F;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --accent-border: rgba(37, 99, 235, 0.45);
+  --selection-rgba: rgba(37, 99, 235, 0.12);
+  --selection-hex: #E8F0FE;
+  --focus-border: rgba(37, 99, 235, 0.45);
   --danger: #C0392B;
   --danger-hover-bg: rgba(192, 57, 43, 0.10);
   --shadow-sm: 0 1px 2px rgba(31, 29, 26, 0.05), 0 2px 8px rgba(31, 29, 26, 0.06);
   --shadow-md: 0 1px 2px rgba(31, 29, 26, 0.06), 0 8px 24px rgba(31, 29, 26, 0.10);
-  --sel-bar-bg: color-mix(in srgb, var(--accent) 5%, #ffffff);
-  --sel-bar-border: color-mix(in srgb, var(--accent) 32%, transparent);
+  --sel-bar-bg: rgba(37, 99, 235, 0.12);
+  --sel-bar-border: rgba(37, 99, 235, 0.45);
   --font-sans: "Inter", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
@@ -41,7 +45,7 @@
   --bg-subtle: #232220;
   --bg-hover: #2A2927;
   --bg-active: #34322F;
-  --bg-selected: #2E2C29;
+  --bg-selected: #1B2A42;
   --border-color: #2B2926;
   --border-strong: #45423E;
   --border-subtle: #24221F;
@@ -50,17 +54,20 @@
   --text-tertiary: #8F8981;
   --text-active: #F1EEE9;
   --text-header: #F1EEE9;
-  --accent: #E8924A;
-  --accent-hover: #F0A56A;
-  --accent-on-solid: #1C1410;
-  --accent-soft: rgba(232, 146, 74, 0.16);
-  --accent-border: rgba(232, 146, 74, 0.55);
+  --accent: #60A5FA;
+  --accent-hover: #3B82F6;
+  --accent-on-solid: #0B1220;
+  --accent-soft: rgba(96, 165, 250, 0.16);
+  --accent-border: rgba(96, 165, 250, 0.50);
+  --selection-rgba: rgba(96, 165, 250, 0.16);
+  --selection-hex: #1B2A42;
+  --focus-border: rgba(96, 165, 250, 0.50);
   --danger: #F08070;
   --danger-hover-bg: rgba(240, 128, 112, 0.14);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.30);
   --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.40), 0 8px 24px rgba(0, 0, 0, 0.50);
-  --sel-bar-bg: color-mix(in srgb, var(--accent) 10%, #16181d);
-  --sel-bar-border: color-mix(in srgb, var(--accent) 36%, transparent);
+  --sel-bar-bg: rgba(96, 165, 250, 0.16);
+  --sel-bar-border: rgba(96, 165, 250, 0.50);
 }
 
 [data-skin="classic"] {
@@ -156,244 +163,41 @@
   }
 }
 
-/* Accent color presets (Rustcloud Warm Palette; high specificity overrides data-skin defaults) */
-html[data-skin][data-accent="bronze"],
-html[data-accent="bronze"] {
-  --accent: #B4540A;
-  --accent-hover: #9A4608;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #FBEFE3;
-  --accent-border: #E8B98F;
-  --sel-bar-icon: #E8924A;
+/* Draw selection/focus frames above card previews and checkboxes. */
+.rc-grid-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: border-color 120ms ease;
 }
-html[data-skin][data-theme="dark"][data-accent="bronze"] {
-  --accent: #E8924A;
-  --accent-hover: #F0A56A;
-  --accent-on-solid: #1C1410;
-  --accent-soft: rgba(232, 146, 74, 0.16);
-  --accent-border: rgba(232, 146, 74, 0.55);
-  --sel-bar-icon: #E8924A;
+.rc-grid-card-checked::after {
+  border-color: var(--border-strong);
 }
-html[data-skin][data-accent="honey"],
-html[data-accent="honey"] {
-  --sel-bar-mix: 3%;
-  --accent: #9F6200;
-  --accent-hover: #854F00;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #FBF1DC;
-  --accent-border: #E6C27A;
-  --sel-bar-icon: #E5B44B;
-}
-html[data-skin][data-theme="dark"][data-accent="honey"] {
-  --accent: #E5B44B;
-  --accent-hover: #EEC565;
-  --accent-on-solid: #1B1608;
-  --accent-soft: rgba(229, 180, 75, 0.16);
-  --accent-border: rgba(229, 180, 75, 0.55);
-  --sel-bar-icon: #E5B44B;
-}
-html[data-skin][data-accent="terracotta"],
-html[data-accent="terracotta"] {
-  --accent: #B5382A;
-  --accent-hover: #982D21;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #FBE9E6;
-  --accent-border: #E8AFA6;
-  --sel-bar-icon: #EE7B6B;
-}
-html[data-skin][data-theme="dark"][data-accent="terracotta"] {
-  --accent: #EE7B6B;
-  --accent-hover: #F4948A;
-  --accent-on-solid: #1F0F0C;
-  --accent-soft: rgba(238, 123, 107, 0.16);
-  --accent-border: rgba(238, 123, 107, 0.55);
-  --sel-bar-icon: #EE7B6B;
-}
-html[data-skin][data-accent="rose"],
-html[data-accent="rose"] {
-  --accent: #B8326A;
-  --accent-hover: #9B2858;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #FBE8F0;
-  --accent-border: #E8A9C4;
-  --sel-bar-icon: #EE7FA6;
-}
-html[data-skin][data-theme="dark"][data-accent="rose"] {
-  --accent: #EE7FA6;
-  --accent-hover: #F496B8;
-  --accent-on-solid: #200D16;
-  --accent-soft: rgba(238, 127, 166, 0.16);
-  --accent-border: rgba(238, 127, 166, 0.55);
-  --sel-bar-icon: #EE7FA6;
-}
-html[data-skin][data-accent="plum"],
-html[data-accent="plum"] {
-  --accent: #7B3FB5;
-  --accent-hover: #66319A;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #F2EAFA;
-  --accent-border: #CDB2E8;
-  --sel-bar-icon: #B58CEB;
-}
-html[data-skin][data-theme="dark"][data-accent="plum"] {
-  --accent: #B58CEB;
-  --accent-hover: #C5A3F0;
-  --accent-on-solid: #170E22;
-  --accent-soft: rgba(181, 140, 235, 0.16);
-  --accent-border: rgba(181, 140, 235, 0.55);
-  --sel-bar-icon: #B58CEB;
-}
-html[data-skin][data-accent="indigo"],
-html[data-accent="indigo"] {
-  --accent: #4B4FD1;
-  --accent-hover: #3C40B3;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #ECEDFB;
-  --accent-border: #B5B8EE;
-  --sel-bar-icon: #8E93F2;
-}
-html[data-skin][data-theme="dark"][data-accent="indigo"] {
-  --accent: #8E93F2;
-  --accent-hover: #A4A8F6;
-  --accent-on-solid: #0E1024;
-  --accent-soft: rgba(142, 147, 242, 0.16);
-  --accent-border: rgba(142, 147, 242, 0.55);
-  --sel-bar-icon: #8E93F2;
-}
-html[data-skin][data-accent="blue"],
-html[data-accent="blue"] {
-  --accent: #1F5FBF;
-  --accent-hover: #184E9E;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #E8F0FB;
-  --accent-border: #A9C5EE;
-  --sel-bar-icon: #6FA5F5;
-}
-html[data-skin][data-theme="dark"][data-accent="blue"] {
-  --accent: #6FA5F5;
-  --accent-hover: #8ABAF8;
-  --accent-on-solid: #08142A;
-  --accent-soft: rgba(111, 165, 245, 0.16);
-  --accent-border: rgba(111, 165, 245, 0.55);
-  --sel-bar-icon: #6FA5F5;
-}
-html[data-skin][data-accent="cyan"],
-html[data-accent="cyan"] {
-  --accent: #0B6E8A;
-  --accent-hover: #095A72;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #E4F3F7;
-  --accent-border: #9ACFDD;
-  --sel-bar-icon: #4DC3DE;
-}
-html[data-skin][data-theme="dark"][data-accent="cyan"] {
-  --accent: #4DC3DE;
-  --accent-hover: #6DD0E6;
-  --accent-on-solid: #06191F;
-  --accent-soft: rgba(77, 195, 222, 0.16);
-  --accent-border: rgba(77, 195, 222, 0.55);
-  --sel-bar-icon: #4DC3DE;
-}
-html[data-skin][data-accent="teal"],
-html[data-accent="teal"] {
-  --accent: #0F766E;
-  --accent-hover: #0B5F58;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #E3F4F2;
-  --accent-border: #96D0CB;
-  --sel-bar-icon: #3FC9B8;
-}
-html[data-skin][data-theme="dark"][data-accent="teal"] {
-  --accent: #3FC9B8;
-  --accent-hover: #61D6C8;
-  --accent-on-solid: #05201C;
-  --accent-soft: rgba(63, 201, 184, 0.16);
-  --accent-border: rgba(63, 201, 184, 0.55);
-  --sel-bar-icon: #3FC9B8;
-}
-html[data-skin][data-accent="emerald"],
-html[data-accent="emerald"] {
-  --accent: #1F6B4A;
-  --accent-hover: #18573C;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #E6F3EC;
-  --accent-border: #A3D1B8;
-  --sel-bar-icon: #5CC995;
-}
-html[data-skin][data-theme="dark"][data-accent="emerald"] {
-  --accent: #5CC995;
-  --accent-hover: #7AD6AA;
-  --accent-on-solid: #08200F;
-  --accent-soft: rgba(92, 201, 149, 0.16);
-  --accent-border: rgba(92, 201, 149, 0.55);
-  --sel-bar-icon: #5CC995;
-}
-html[data-skin][data-accent="olive"],
-html[data-accent="olive"] {
-  --sel-bar-mix: 3%;
-  --accent: #5F6B1E;
-  --accent-hover: #4C5618;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #F0F3DF;
-  --accent-border: #CBD58F;
-  --sel-bar-icon: #B7C95A;
-}
-html[data-skin][data-theme="dark"][data-accent="olive"] {
-  --accent: #B7C95A;
-  --accent-hover: #C7D675;
-  --accent-on-solid: #171B05;
-  --accent-soft: rgba(183, 201, 90, 0.16);
-  --accent-border: rgba(183, 201, 90, 0.55);
-  --sel-bar-icon: #B7C95A;
-}
-html[data-skin][data-accent="graphite"],
-html[data-accent="graphite"] {
-  --sel-bar-mix: 0%;
-  --accent: #2B2926;
-  --accent-hover: #1A1917;
-  --accent-on-solid: #FFFFFF;
-  --accent-soft: #EFEDE9;
-  --accent-border: #CFCBC5;
-  --sel-bar-icon: #E8E4DE;
-}
-html[data-skin][data-theme="dark"][data-accent="graphite"] {
-  --accent: #E8E4DE;
-  --accent-hover: #F5F2EE;
-  --accent-on-solid: #1A1917;
-  --accent-soft: rgba(232, 228, 222, 0.12);
-  --accent-border: rgba(232, 228, 222, 0.45);
-  --sel-bar-icon: #E8E4DE;
+.rc-grid-card-focused::after,
+.rc-grid-card:focus-visible::after {
+  border-color: var(--accent);
 }
 
-/* Auto-hide scrollbar; show briefly only while actively scrolling, no arrow buttons */
-.rc-scroll-hover {
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
+/* One outer gutter for the central files workspace. */
+.files-central-panel {
+  padding-inline: 16px;
 }
-.rc-scroll-hover.rc-scrolling {
-  scrollbar-color: var(--text-tertiary) transparent;
+.files-central-content {
+  padding-inline: 8px;
+}
+
+/* Keep native scrollbars out of the layout: they otherwise narrow only the file list. */
+.rc-scroll-hover {
+  scrollbar-width: none;
 }
 .rc-scroll-hover::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-.rc-scroll-hover::-webkit-scrollbar-button {
-  display: none;
   width: 0;
   height: 0;
-}
-.rc-scroll-hover::-webkit-scrollbar-track {
-  background: transparent;
-}
-.rc-scroll-hover::-webkit-scrollbar-thumb {
-  background: transparent;
-  border-radius: 9999px;
-}
-.rc-scroll-hover.rc-scrolling::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-tertiary) 65%, transparent);
-}
-.rc-scroll-hover.rc-scrolling::-webkit-scrollbar-thumb:hover {
-  background: var(--text-secondary);
 }
 
 /* Guaranteed crisp hover/active highlight on floating action bar buttons */
@@ -429,6 +233,36 @@ html[data-skin][data-theme="dark"][data-accent="graphite"] {
 .rc-ctrl-hover:hover {
   background-color: var(--bg-active) !important;
 }
+
+/* Breadcrumbs behave like links: accent text and a softly animated underline. */
+.rc-breadcrumb {
+  position: relative;
+  transition: color 160ms ease, background-color 160ms ease;
+}
+.rc-breadcrumb::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 1px;
+  border-radius: 9999px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 180ms ease, opacity 180ms ease;
+  pointer-events: none;
+}
+.rc-ctrl-hover.rc-breadcrumb:hover {
+  color: var(--accent) !important;
+  background-color: transparent !important;
+}
+.rc-ctrl-hover.rc-breadcrumb:hover::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
 .rc-search-input {
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -436,6 +270,13 @@ html[data-skin][data-theme="dark"][data-accent="graphite"] {
   background-color: var(--bg-surface) !important;
   border-color: var(--border-color) !important;
 }
+
+/* Sidebar sections get a genuinely darker hover, including the active item. */
+aside nav button:hover,
+aside nav button.rc-search-input:hover {
+  background-color: var(--bg-active) !important;
+}
+
 .rc-sel-bar {
   background-color: var(--sel-bar-bg);
   border: 1px solid var(--sel-bar-border);
@@ -498,6 +339,24 @@ html[data-skin][data-theme="dark"][data-accent="graphite"] {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Shared loading line used by the main window and SearchDialog. */
+.rc-shimmer {
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 45%, transparent) 25%, var(--accent) 50%, color-mix(in srgb, var(--accent) 45%, transparent) 75%, transparent 100%);
+  animation: rc-progress 1.1s infinite ease-in-out;
+}
+@keyframes rc-progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+.rc-overlay-scroll {
+  scrollbar-width: none;
+}
+.rc-overlay-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 ::-webkit-scrollbar {

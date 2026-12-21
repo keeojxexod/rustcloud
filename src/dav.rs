@@ -73,36 +73,12 @@ pub(crate) fn path_of(uri: &Uri) -> String {
 /// Path inside the storage: None when escaping it (path traversal).
 
 pub(crate) fn resolve_safe(_state: &AppState, base: &Path, parts: &[&str]) -> Option<PathBuf> {
-    let mut target = base.to_path_buf();
-    for p in parts {
-        if *p == ".." || p.contains('\\') || p.contains(':') {
-            return None;
-        }
-        target.push(p);
+    if parts.is_empty() {
+        return Some(base.to_path_buf());
     }
-    // Escape check: canonicalize the nearest existing ancestor and append the
-    // non-existent tail to it.
-    let root_canon = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
-    let mut existing = target.clone();
-    let mut tail: Vec<PathBuf> = Vec::new();
-    while !existing.exists() {
-        match (existing.parent(), existing.file_name()) {
-            (Some(p), Some(name)) => {
-                tail.push(name.into());
-                existing = p.to_path_buf();
-            }
-            _ => return None,
-        }
-    }
-    let canon = match existing.canonicalize() {
-        Ok(c) => c,
-        Err(_) => return None,
-    };
-    if !canon.starts_with(&root_canon) {
-        return None;
-    }
-    // The tail is lexically safe: ".." and ':' were rejected above.
-    Some(target)
+    // Use the same validation as the other client-facing APIs. In particular,
+    // this also rejects percent-encoded traversal after URL decoding.
+    crate::security::safe_join(base, &parts.join("/"))
 }
 
 /// Parses /remote.php/dav/files/<user>/<sub>/... -> (user, Path).
@@ -139,7 +115,7 @@ pub(crate) fn resolve_shared(
     let share = crate::shares::shares_for_user(state, recipient)
         .into_iter()
         .find(|s| s.file_target.trim_start_matches('/') == name)?;
-    let base = state.user_root(&share.uid_initiator).join(&share.item_source);
+    let base = crate::shares::share_fs_path(state, &share, None)?;
     let parts: Vec<&str> = it.collect();
     let phys = resolve_safe(state, &base, &parts)?;
     Some((share, name.to_string(), phys))
@@ -153,7 +129,12 @@ pub(crate) fn dav_user_and_path(state: &AppState, uri: &Uri) -> Result<Option<(S
     };
     let (user, sub) = rel.split_once('/').unwrap_or((rel, ""));
     let user = user.trim();
-    if user.is_empty() {
+    if user.is_empty()
+        || user == "."
+        || user == ".."
+        || user.contains(['\\', ':', '/'])
+        || !state.user_roots.contains_key(user)
+    {
         return Ok(None);
     }
     let sub_parts: Vec<&str> = sub.split('/').filter(|s| !s.is_empty()).collect();
@@ -229,7 +210,9 @@ pub(crate) fn propfind_response(
     // picks them up and etag changes propagate.
     if has_incoming && target == state.user_root(user) && depth != "0" {
         for s in crate::shares::shares_for_user(state, user) {
-            let base = state.user_root(&s.uid_initiator).join(&s.item_source);
+            let Some(base) = crate::shares::share_fs_path(state, &s, None) else {
+                continue;
+            };
             if !base.exists() {
                 continue;
             }
@@ -456,9 +439,14 @@ pub(crate) async fn dav_handler(
         .as_ref()
         .map(|(s, _)| s.uid_initiator.clone())
         .unwrap_or_else(|| path_user.clone());
-    let shared_base = shared
-        .as_ref()
-        .map(|(s, _)| state.user_root(&s.uid_initiator).join(&s.item_source));
+    let shared_base = if let Some((s, _)) = shared.as_ref() {
+        match crate::shares::share_fs_path(&state, s, None) {
+            Some(base) => Some(base),
+            None => return StatusCode::FORBIDDEN.into_response(),
+        }
+    } else {
+        None
+    };
     let shared_ref = shared.as_ref().map(|(s, name)| SharedCtx {
         recipient: &user,
         share_name: name,
@@ -1138,6 +1126,14 @@ fn entries_multistatus_xml(
     // Quota is computed once for the whole response, not per folder.
     let mut quota_once: Option<(u64, u64)> = None;
     for entry in entries.iter() {
+        let in_scope = match shared {
+            Some(sc) => entry.starts_with(sc.base),
+            None => entry.starts_with(state.user_root(user)),
+        };
+        if !in_scope {
+            eprintln!("security: refused out-of-scope DAV entry user={user}");
+            continue;
+        }
         let href = entry_href(state, user, entry, shared);
         let is_dir = entry.is_dir();
         // Folder stats (size/files/mtime from the dirs cache) — one query

@@ -6,11 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use axum::extract::{Path as AxumPath, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
 use crate::state::AppState;
-use crate::util::{guess_mime, parse_range, url_decode};
+use crate::util::{guess_mime, parse_range, public_base_url, url_decode};
 
 const IMAGE_EXT: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "tiff"];
 const VIDEO_EXT: &[&str] = &["mp4", "mov", "m4v", "webm", "mkv", "avi"];
@@ -109,8 +109,8 @@ fn photo_json(state: &AppState, p: &Path, size: u64, mtime: i64) -> serde_json::
 }
 
 /// GET /apps/memories/api/describe — no auth, CORS *.
-pub(crate) async fn describe(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let base = crate::util::base_url(&headers);
+pub(crate) async fn describe(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+    let base = public_base_url(&state, &headers, &uri);
     let uid = crate::auth::check_basic_auth(&headers, &state)
         .or_else(|| bearer_user(&state, &headers));
     let body = serde_json::json!({
@@ -143,11 +143,11 @@ fn auth_user(state: &AppState, headers: &HeaderMap) -> Option<String> {
 }
 
 /// GET /apps/memories/api/config — client settings (stub, like OtherController).
-pub(crate) async fn config(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn config(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(user) = auth_user(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let base = crate::util::base_url(&headers);
+    let base = public_base_url(&state, &headers, &uri);
     let body = serde_json::json!({
         "version": "7.4.1",
         "base_url": format!("{base}/index.php/apps/memories/"),
@@ -484,6 +484,7 @@ pub(crate) async fn folders_sub(State(state): State<AppState>, headers: HeaderMa
 pub(crate) async fn root_router(
     State(state): State<AppState>,
     headers: HeaderMap,
+    uri: Uri,
     AxumPath(rest): AxumPath<String>,
     method: axum::http::Method,
     query: RawQuery,
@@ -492,10 +493,10 @@ pub(crate) async fn root_router(
     let rest = rest.trim_matches('/').to_string();
     let get = method == axum::http::Method::GET;
     if rest == "describe" && get {
-        return describe(State(state), headers).await;
+        return describe(State(state), headers, uri).await;
     }
     if rest == "config" && get {
-        return config(State(state), headers).await;
+        return config(State(state), headers, uri).await;
     }
     if rest.starts_with("config/") {
         let key = rest["config/".len()..].to_string();

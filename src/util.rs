@@ -5,23 +5,54 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 
-pub(crate) fn base_url(headers: &HeaderMap) -> String {
-    // Behind a reverse proxy the real address arrives in X-Forwarded-Host / X-Forwarded-Proto.
+/// Public origin used in share and other absolute client links. Configured
+/// public URL has priority; otherwise use forwarded/request authority and
+/// protocol instead of a hard-coded development address.
+pub(crate) fn public_base_url(
+    state: &crate::state::AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> String {
+    if let Some(configured) = &state.public_base_url {
+        return configured.trim_end_matches('/').to_string();
+    }
+
+    let forwarded = headers.contains_key("x-forwarded-proto")
+        || headers.contains_key("x-forwarded-host");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').next().unwrap_or(value).trim())
+        .filter(|value| !value.is_empty())
+        .or_else(|| uri.scheme_str())
+        .unwrap_or("http");
     let host = headers
-        .get("X-Forwarded-Host")
-        .or_else(|| headers.get("Host"))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("127.0.0.1:8080");
-    // X-Forwarded-Host can be a list "client, proxy" — take the first.
-    let host = host.split(',').next().unwrap_or(host).trim();
-    let proto = headers
-        .get("X-Forwarded-Proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|p| p.split(',').next().unwrap_or(p).trim().to_string())
-        .unwrap_or_else(|| "http".into());
-    format!("{proto}://{host}")
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(axum::http::header::HOST))
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').next().unwrap_or(value).trim())
+        .filter(|value| !value.is_empty())
+        .or_else(|| uri.authority().map(|authority| authority.as_str()));
+
+    let Some(host) = host else {
+        return format!("{scheme}://127.0.0.1:{}", state.port);
+    };
+    let has_port = host.starts_with('[') && host.contains("]:")
+        || host.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    let default_port = (scheme == "http" && state.port == 80)
+        || (scheme == "https" && state.port == 443);
+    let forwarded_default = forwarded && (scheme == "http" || scheme == "https");
+    if has_port || default_port || forwarded_default {
+        format!("{scheme}://{host}")
+    } else if host.starts_with('[') {
+        format!("{scheme}://{host}:{}", state.port)
+    } else if host.contains(':') {
+        format!("{scheme}://[{host}]:{}", state.port)
+    } else {
+        format!("{scheme}://{host}:{}", state.port)
+    }
 }
 
 pub(crate) fn etag_of(path: &Path) -> String {

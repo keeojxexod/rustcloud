@@ -118,7 +118,7 @@
   }
 </script>
 
-<div class="pl-6 pr-0.5 py-5 select-none">
+<div class="px-0 py-5 select-none">
   {#if folderItems.length > 0}
     <div class="mb-5">
       <VirtualCollection
@@ -150,10 +150,10 @@
           onmouseleave={() => onCardMouseLeave(item)}
           onfocusin={() => onCardFocusIn(item)}
           onfocusout={(e) => onCardFocusOut(e, item)}
-          class="group relative h-10 flex items-center gap-2.5 px-3 rounded-[10px] text-[13px] font-medium text-left truncate cursor-pointer transition-shadow focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 {isFocused
-            ? 'bg-[var(--accent-soft)] ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+          class="group rc-grid-card relative h-10 flex items-center gap-2.5 px-3 rounded-[10px] text-[13px] font-medium text-left truncate cursor-pointer transition-shadow {isFocused
+            ? 'bg-[var(--accent-soft)] rc-grid-card-focused'
             : isChecked
-              ? 'bg-[var(--bg-selected)] ring-2 ring-[var(--border-strong)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+              ? 'bg-[var(--bg-selected)] rc-grid-card-checked'
               : 'bg-[var(--bg-subtle)]/75 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_0_0_1px_var(--border-subtle)]'} {hoveredPath === item.path && !isFocused && !isChecked ? 'rc-grid-card-hover rc-folder-card-hover' : ''}"
         >
           <div class="w-4 h-4 flex items-center justify-center shrink-0">
@@ -228,10 +228,10 @@
           onmouseleave={() => onCardMouseLeave(item)}
           onfocusin={() => onCardFocusIn(item)}
           onfocusout={(e) => onCardFocusOut(e, item)}
-          class="group relative h-full rounded-[10px] overflow-hidden cursor-pointer transition-shadow focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 {isFocused
-            ? 'bg-[var(--accent-soft)] ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+          class="group rc-grid-card relative h-full rounded-[10px] overflow-hidden cursor-pointer transition-shadow {isFocused
+            ? 'bg-[var(--accent-soft)] rc-grid-card-focused'
             : isChecked
-              ? 'bg-[var(--bg-selected)] ring-2 ring-[var(--border-strong)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+              ? 'bg-[var(--bg-selected)] rc-grid-card-checked'
               : 'bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_0_0_1px_var(--border-subtle)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.06),0_0_0_1px_var(--border-color)]'} {hoveredPath === item.path && !isFocused && !isChecked ? 'rc-grid-card-hover' : ''}"
         >
           {#if checkVisible(item, isChecked, isFocused)}
@@ -241,7 +241,7 @@
               checked={isChecked}
               onclick={(e) => { e.stopPropagation(); onToggleCheck(item.path, folderItems.length + index, e.shiftKey); }}
               onchange={() => {}}
-              class="absolute top-2 left-2 z-10 w-4 h-4 rounded border border-white/90 bg-black/35 backdrop-blur-[4px] accent-[var(--accent)] cursor-pointer shadow-xs"
+              class="absolute top-2 left-3 z-10 w-4 h-4 rounded border border-white/90 bg-black/35 backdrop-blur-[4px] accent-[var(--accent)] cursor-pointer shadow-xs"
               aria-label="Select {item.name}"
             />
           {/if}

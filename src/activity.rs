@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, Uri};
+use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 
 use crate::index::path_str;
@@ -131,15 +131,19 @@ pub(crate) async fn handler(
     let last_given = rows.last().map(|r| r.0).unwrap_or(0);
     let items: Vec<serde_json::Value> = rows
         .iter()
-        .map(|(id, r#type, subject, name, path, oid, ts)| {
+        .filter_map(|(id, r#type, subject, name, path, oid, ts)| {
             // object_path is an internal FS path; the client gets a relative "/...".
-            let rel = crate::security::relative_user_path(&state, &user, Path::new(path))
-                .unwrap_or_else(|| {
+            // Corrupt or cross-user records are skipped instead of being
+            // returned as a successful event with an empty/misleading path.
+            let rel = match crate::security::relative_user_path(&state, &user, Path::new(path)) {
+                Some(rel) => rel,
+                None => {
                     eprintln!("activity: refusing to return non-relative path for user={user}");
-                    String::new()
-                });
+                    return None;
+                }
+            };
             let client_path = if rel.is_empty() { String::new() } else { format!("/{rel}")};
-            serde_json::json!({
+            Some(serde_json::json!({
                 "activity_id": id,
                 "type": r#type,
                 "user": user,
@@ -156,7 +160,7 @@ pub(crate) async fn handler(
                     _ => "change.svg",
                 }),
                 "datetime": rfc3339(*ts),
-            })
+            }))
         })
         .collect();
 

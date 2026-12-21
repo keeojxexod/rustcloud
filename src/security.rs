@@ -4,30 +4,88 @@ use std::path::{Component, Path, PathBuf};
 use crate::index::path_str;
 use crate::state::AppState;
 
-/// Join a client-supplied relative path to a user/share root without allowing
-/// traversal, absolute paths, drive prefixes, or symlink escapes.
-pub(crate) fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
-    if rel.is_empty() || rel.contains('\0') || rel.contains('\\') || rel.contains(':') {
-        return None;
+/// Reject percent-encoded path separators, drive prefixes, NUL and dot
+/// components before they can be interpreted differently by another layer.
+/// Ordinary percent-encoded characters in valid file names remain allowed.
+fn has_encoded_unsafe_path(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut encoded_separator = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(value) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
+                if value == b'/' || value == b'\\' {
+                    encoded_separator = true;
+                }
+                decoded.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
     }
-    let input = Path::new(rel);
-    if input.is_absolute() {
-        return None;
+    if encoded_separator {
+        return true;
     }
+    let Ok(decoded) = std::str::from_utf8(&decoded) else {
+        return true;
+    };
+    if decoded.contains('\0') || decoded.contains('\\') || decoded.contains(':') {
+        return true;
+    }
+    decoded.split('/').any(|part| part == "." || part == "..")
+}
 
-    let mut out = root.to_path_buf();
-    for component in input.components() {
+/// Normalize a relative path without allowing absolute paths, traversal,
+/// drive prefixes, backslashes or encoded equivalents. The returned path uses
+/// '/' separators and is suitable for both Unix and Windows filesystems.
+fn normalize_relative_input(input: &str) -> Option<String> {
+    if input.is_empty()
+        || input.contains('\0')
+        || input.contains('\\')
+        || input.contains(':')
+        || has_encoded_unsafe_path(input)
+    {
+        return None;
+    }
+    let path = Path::new(input);
+    if path.is_absolute() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in path.components() {
         match component {
             Component::Normal(value) => {
                 let value = value.to_string_lossy();
                 if value.is_empty() || value == "." || value == ".." {
                     return None;
                 }
-                out.push(value.as_ref());
+                parts.push(value.into_owned());
             }
             _ => return None,
         }
     }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+/// Normalize a path supplied by a client API. A single leading slash is the
+/// existing Nextcloud-style DAV convention; it never denotes a server path.
+pub(crate) fn normalize_client_path(input: &str) -> Option<String> {
+    let input = input.strip_prefix('/').unwrap_or(input);
+    normalize_relative_input(input)
+}
+
+/// Join a client-supplied relative path to a user/share root without allowing
+/// traversal, absolute paths, drive prefixes, encoded traversal, or symlink
+/// escapes.
+pub(crate) fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = normalize_relative_input(rel)?;
+    let out = root.join(rel);
 
     // Check the nearest existing ancestor so a symlink cannot redirect a
     // supposedly safe path outside the root. The non-existent tail is appended
@@ -145,18 +203,62 @@ pub(crate) fn authorize_read_path(state: &AppState, user: &str, path: &Path) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::safe_join;
+    use super::{normalize_client_path, safe_join};
     use std::path::Path;
 
     #[test]
     fn safe_join_rejects_unsafe_paths() {
         let root = Path::new("/tmp/rustcloud-security-root");
-        for path in ["../secret", "a/../../secret", "/etc/passwd", "C:/secret", "a\\b", ""] {
+        for path in [
+            "../secret",
+            "a/../../secret",
+            "/etc/passwd",
+            "C:/secret",
+            "C:\\secret",
+            "\\\\server\\share\\secret",
+            "a\\b",
+            "%2e%2e%2fsecret",
+            "%2E%2E%5Csecret",
+            "docs/%2e%2e/secret",
+            "docs%2f..%2fsecret",
+            "C%3a%2fsecret",
+            "docs/%00secret",
+            "",
+        ] {
             assert!(safe_join(root, path).is_none(), "accepted {path}");
         }
         assert_eq!(
             safe_join(root, "docs/note.txt"),
             Some(root.join("docs").join("note.txt"))
         );
+        assert_eq!(
+            safe_join(root, "reports/100%25.txt"),
+            Some(root.join("reports").join("100%25.txt"))
+        );
+    }
+
+    #[test]
+    fn safe_join_allows_existing_file_in_non_standard_root() {
+        let root = std::env::temp_dir().join(format!(
+            "rustcloud-security-existing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("security.txt"), b"content").unwrap();
+        assert_eq!(
+            safe_join(&root, "security.txt"),
+            Some(root.join("security.txt"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn client_paths_keep_dav_convention_without_allowing_escape() {
+        assert_eq!(normalize_client_path("/docs/note.txt"), Some("docs/note.txt".into()));
+        assert_eq!(normalize_client_path("docs//note.txt"), Some("docs/note.txt".into()));
+        for path in ["/../secret", "/a/../../secret", "C:/secret", "%2e%2e%2fsecret"] {
+            assert!(normalize_client_path(path).is_none(), "accepted {path}");
+        }
     }
 }
