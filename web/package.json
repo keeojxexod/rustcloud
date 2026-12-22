@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "test:trash": "node --test trash-api.test.mjs",
+    "test:activity": "node --test activity.test.mjs",
+    "test:versions:e2e": "node version-panel-e2e.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {

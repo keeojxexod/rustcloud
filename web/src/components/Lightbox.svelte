@@ -285,11 +285,8 @@
   .rc-preview-download:focus-visible {
     transform: none;
     border-color: color-mix(in srgb, var(--accent) 70%, transparent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 14px 2px color-mix(in srgb, var(--accent) 28%, transparent), 0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent);
     outline: none;
-  }
-  .rc-preview-download:active {
-    transform: none;
   }
   .rc-preview-close {
     border: 1px solid rgba(255, 255, 255, 0.14);
@@ -302,8 +299,5 @@
     box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
     transform: scale(1.06);
     outline: none;
-  }
-  .rc-preview-close:active {
-    transform: scale(0.94);
   }
 </style>

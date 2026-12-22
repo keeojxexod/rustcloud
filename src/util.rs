@@ -66,12 +66,16 @@ pub(crate) fn etag_of(path: &Path) -> String {
 /// Numeric id stable across runs: hash of the path relative to the storage
 /// root (all slashes '/'). A full absolute path won't do — canonicalization
 /// and \\?\ prefixes change the string, and all fileIds "drift" between restarts.
-pub(crate) fn file_id_of(state: &crate::state::AppState, path: &Path) -> u64 {
-    let rel = path.strip_prefix(state.root_of(path)).unwrap_or(path);
+pub(crate) fn file_id_fallback(path: &Path, root: &Path) -> u64 {
+    let rel = path.strip_prefix(root).unwrap_or(path);
     let norm = rel.to_string_lossy().replace('\\', "/");
     let mut h = DefaultHasher::new();
     norm.hash(&mut h);
-    let fallback = h.finish() % 10_000_000_000;
+    h.finish() % 10_000_000_000
+}
+
+pub(crate) fn file_id_of(state: &crate::state::AppState, path: &Path) -> u64 {
+    let fallback = file_id_fallback(path, &state.root_of(path));
     // Stability: the path remembers its fileid in the fileids table, so
     // renames do not change the identifier (clients don't consider the file deleted).
     crate::index::fileid_get_or_create(state, path, fallback)

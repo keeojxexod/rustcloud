@@ -62,6 +62,10 @@ fn rel_of_version(state: &AppState, user: &str, vpath: &Path) -> Option<String> 
 
 /// Save the file's current content as a version (before overwrite/deletion).
 pub(crate) fn save(state: &AppState, user: &str, current: &Path) {
+    save_impl(state, user, current, true);
+}
+
+fn save_impl(state: &AppState, user: &str, current: &Path, prune_old: bool) {
     let Ok(md) = fs::metadata(current) else { return };
     if md.is_dir() {
         return;
@@ -75,14 +79,20 @@ pub(crate) fn save(state: &AppState, user: &str, current: &Path) {
     if ts == 0 {
         return;
     }
-    let dst = version_file(state, user, current, ts);
-    if dst.exists() {
-        return; // a version with this mtime already exists
+    let mut ts = ts;
+    let mut dst = version_file(state, user, current, ts);
+    // The mtime is the public version identifier. If two writes happen in the
+    // same second (or a restore reused an old mtime), keep both versions by
+    // advancing the identifier instead of silently dropping the new one.
+    while dst.exists() {
+        let Some(next) = ts.checked_add(1) else { return };
+        ts = next;
+        dst = version_file(state, user, current, ts);
     }
     if let Some(parent) = dst.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::copy(current, &dst).is_ok() {
+    if fs::copy(current, &dst).is_ok() && prune_old {
         prune(state, user, current);
     }
 }
@@ -246,18 +256,19 @@ fn href_escape(s: &str) -> String {
     out
 }
 
-fn entry_xml(href: &str, ts: u64, size: u64, mime: &str, etag: &str) -> String {
+fn entry_xml(href: &str, ts: u64, size: u64, mime: &str, etag: &str, is_current: bool) -> String {
     let lm = httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(ts));
     format!(
         "<d:response><d:href>{}</d:href><d:propstat><d:prop>\
          <d:getlastmodified>{lm}</d:getlastmodified><d:resourcetype/>\
          <d:getcontentlength>{size}</d:getcontentlength>\
          <d:getcontenttype>{}</d:getcontenttype>\
-         <d:getetag>\"{}\"</d:getetag></d:prop>\
+         <d:getetag>\"{}\"</d:getetag><oc:is-current>{}</oc:is-current></d:prop>\
          <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
         xml_escape(&href_escape(href)),
         xml_escape(mime),
         xml_escape(etag),
+        if is_current { 1 } else { 0 },
     )
 }
 
@@ -321,6 +332,7 @@ pub(crate) async fn handler(
                         md.len(),
                         mime,
                         &etag_of(&path),
+                        true,
                     ));
                 }
                 for (ts, size, _p) in list_versions(&state, &user, &path) {
@@ -332,6 +344,7 @@ pub(crate) async fn handler(
                         size,
                         mime,
                         &format!("{ts:x}"),
+                        false,
                     ));
                 }
             }
@@ -406,10 +419,36 @@ pub(crate) async fn handler(
             if !vpath.exists() {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            // Before restoring, save the current content as a version too.
-            save(&state, &user, &path);
+            // Preserve the current content as a new version without pruning
+            // any existing history during the restore operation.
+            save_impl(&state, &user, &path, false);
             match fs::copy(&vpath, &path) {
                 Ok(_) => {
+                    // fs::copy on Windows preserves the source mtime. That can
+                    // make the current entry and the restored version have the
+                    // same public timestamp, so give the current file a fresh,
+                    // unused identifier while retaining the restored version.
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let versions = list_versions(&state, &user, &path);
+                    let after_latest = versions
+                        .iter()
+                        .map(|(version_ts, _, _)| version_ts.saturating_add(1))
+                        .max()
+                        .unwrap_or(now);
+                    let mut current_ts = now.max(after_latest);
+                    while versions.iter().any(|(version_ts, _, _)| *version_ts == current_ts) {
+                        let Some(next) = current_ts.checked_add(1) else {
+                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        };
+                        current_ts = next;
+                    }
+                    if set_mtime(&path, current_ts).is_err() {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
                     crate::index::update_file(&state, &path);
                     crate::activity::log(
                         &state, &user, "file_restored_version",
@@ -433,7 +472,7 @@ pub(crate) async fn handler(
 
 #[cfg(test)]
 mod tests {
-    use super::{prune, valid_restore_destination, VERSIONS_DIR};
+    use super::{prune, save, save_impl, valid_restore_destination, VERSIONS_DIR};
     use crate::state::AppState;
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -530,6 +569,34 @@ mod tests {
             serde_json::from_str(r#"{"host":"h","port":1,"storage_root":"f","max_versions":5}"#)
                 .unwrap();
         assert_eq!(cfg.max_versions, 5);
+    }
+
+    #[test]
+    fn save_keeps_same_second_writes_as_distinct_versions() {
+        let (state, dir) = test_state("save-collision", 0);
+        let current = state.user_root("demo").join("file.txt");
+        std::fs::write(&current, b"one").unwrap();
+        crate::util::set_mtime(&current, 100).unwrap();
+        save(&state, "demo", &current);
+        std::fs::write(&current, b"two").unwrap();
+        crate::util::set_mtime(&current, 100).unwrap();
+        save(&state, "demo", &current);
+        assert_eq!(remaining(&state, &current), vec![100, 101]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_save_does_not_prune_existing_versions() {
+        let (state, dir) = test_state("restore-preserve", 1);
+        let current = state.user_root("demo").join("file.txt");
+        std::fs::write(&current, b"one").unwrap();
+        crate::util::set_mtime(&current, 100).unwrap();
+        save_impl(&state, "demo", &current, false);
+        std::fs::write(&current, b"two").unwrap();
+        crate::util::set_mtime(&current, 101).unwrap();
+        save_impl(&state, "demo", &current, false);
+        assert_eq!(remaining(&state, &current), vec![100, 101]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

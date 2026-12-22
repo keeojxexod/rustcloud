@@ -66,7 +66,7 @@
         <div class="flex-1 min-w-0">
           <div class="text-[14px] font-semibold text-[var(--text-primary)] truncate">{item.name}</div>
           <div class="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
-            {item.isDir ? 'Folder' : formatBytes(item.size)} · {formatDate(item.lastModified)}
+            {#if item.isDir}Folder{:else}<span class="font-mono">{formatBytes(item.size)}</span>{/if} · {formatDate(item.lastModified)}
           </div>
         </div>
         <button onclick={onClose} title="Close" class="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-active)] cursor-pointer">

@@ -35,6 +35,7 @@
   let newFolderName = $state('New folder');
   let newFolderInput = $state(null);
   let folderCommitted = false;
+  let hoveredHeader = $state('');
 
   let renameVal = $state('');
   let renameEl = $state(null);
@@ -81,6 +82,14 @@
   let allChecked = $derived(items.length > 0 && checkedPaths.size === items.length);
   let hasAnyShared = $derived(!trash && items.some((i) => i.hasShareLink || (i.sharedWith && i.sharedWith.length > 0) || i.sharedBy));
 
+  function enterHeader(name) {
+    hoveredHeader = name;
+  }
+
+  function leaveHeader(name) {
+    if (hoveredHeader === name) hoveredHeader = '';
+  }
+
   function lazyLoadPreview(node, item) {
     if (trash || item.isDir || !isImage(item) || previewCache[item.path]) return {};
     const observer = new IntersectionObserver((entries) => {
@@ -106,34 +115,34 @@
         aria-label="Select all"
       />
     </div>
-    <div class="flex-1 min-w-0">
+    <div class="group flex-1 min-w-0" data-testid="header-name" role="group" aria-label="Name column" onmouseenter={() => enterHeader('name')} onmouseleave={() => leaveHeader('name')}>
       <button onclick={() => onToggleSort('name')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
         <span>Name</span>
         {#if sortBy === 'name'}
           {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
         {:else}
-          <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
+          <ArrowUpDown size={12} class="text-[var(--text-secondary)] {hoveredHeader === 'name' ? 'opacity-100' : 'opacity-0'}" data-testid="sort-indicator-name" />
         {/if}
       </button>
     </div>
     {#if trash}
-      <div class="hidden lg:flex w-44 xl:w-56 items-center justify-start pr-3 whitespace-nowrap shrink-0">
-        <button onclick={() => onToggleSort('originalPath')} class="group inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+      <div class="group hidden lg:flex w-44 xl:w-56 items-center justify-start pr-3 whitespace-nowrap shrink-0" role="group" aria-label="Original path column" onmouseenter={() => enterHeader('originalPath')} onmouseleave={() => leaveHeader('originalPath')}>
+        <button onclick={() => onToggleSort('originalPath')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
           <span>Original path</span>
           {#if sortBy === 'originalPath'}
             {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
           {:else}
-            <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
+            <ArrowUpDown size={12} class="text-[var(--text-secondary)] {hoveredHeader === 'originalPath' ? 'opacity-100' : 'opacity-0'}" data-testid="sort-indicator-original-path" />
           {/if}
         </button>
       </div>
-      <div class="hidden sm:block w-32 text-right whitespace-nowrap shrink-0">
-        <button onclick={() => onToggleSort('date')} class="group inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+      <div class="group hidden sm:block w-32 text-right whitespace-nowrap shrink-0" role="group" aria-label="Deleted column" onmouseenter={() => enterHeader('deleted')} onmouseleave={() => leaveHeader('deleted')}>
+        <button onclick={() => onToggleSort('date')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
           <span>Deleted</span>
           {#if sortBy === 'date'}
             {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
           {:else}
-            <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
+            <ArrowUpDown size={12} class="text-[var(--text-secondary)] {hoveredHeader === 'deleted' ? 'opacity-100' : 'opacity-0'}" data-testid="sort-indicator-deleted" />
           {/if}
         </button>
       </div>
@@ -143,24 +152,24 @@
           <span>Shared</span>
         </div>
       {/if}
-      <div class="hidden sm:block w-28 text-right whitespace-nowrap shrink-0">
-        <button onclick={() => onToggleSort('date')} class="group inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
+      <div class="group hidden sm:block w-28 text-right whitespace-nowrap shrink-0" data-testid="header-modified" role="group" aria-label="Modified column" onmouseenter={() => enterHeader('modified')} onmouseleave={() => leaveHeader('modified')}>
+        <button onclick={() => onToggleSort('date')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
           <span>Modified</span>
           {#if sortBy === 'date'}
             {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
           {:else}
-            <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
+            <ArrowUpDown size={12} class="text-[var(--text-secondary)] {hoveredHeader === 'modified' ? 'opacity-100' : 'opacity-0'}" data-testid="sort-indicator-modified" />
           {/if}
         </button>
       </div>
     {/if}
-    <div class="w-24 sm:w-28 text-right whitespace-nowrap shrink-0">
+    <div class="group flex w-24 sm:w-28 justify-end text-right whitespace-nowrap shrink-0" data-testid="size-header" role="group" aria-label="Size column" onmouseenter={() => enterHeader('size')} onmouseleave={() => leaveHeader('size')}>
       <button onclick={() => onToggleSort('size')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
         <span>Size</span>
         {#if sortBy === 'size'}
           {#if sortDir === 'asc'}<ArrowUp size={11} />{:else}<ArrowDown size={11} />{/if}
         {:else}
-          <ArrowUpDown size={10} class="opacity-0 group-hover/header:opacity-40 transition-opacity" />
+          <ArrowUpDown size={12} class="text-[var(--text-secondary)] {hoveredHeader === 'size' ? 'opacity-100' : 'opacity-0'}" data-testid="sort-indicator-size" />
         {/if}
       </button>
     </div>
@@ -170,7 +179,7 @@
   {#if creatingFolder}
     <div class="w-full h-[38px] files-central-content border-b border-[var(--border-subtle)] flex items-center bg-[var(--accent-soft)]/50">
       <div class="flex-1 min-w-0 flex items-center gap-2.5 pr-3">
-        <Folder size={15} strokeWidth={1.15} class="text-[var(--accent)] shrink-0" fill="currentColor" fill-opacity="0.12" />
+        <Folder size={19} strokeWidth={1.15} class="text-[var(--accent)] shrink-0" fill="currentColor" fill-opacity="0.12" />
         <input
           bind:this={newFolderInput}
           type="text"
@@ -250,12 +259,12 @@
             {#if previewCache[item.path]}
               <img src={previewCache[item.path]} alt="" class="w-5 h-5 object-cover rounded" />
             {:else}
-              <FileTypeIcon {item} size={15} {isImage} />
+              <FileTypeIcon {item} size={item.isDir ? 19 : 15} {isImage} />
             {/if}
           </div>
         {:else}
           <div class="w-5 h-5 shrink-0 flex items-center justify-center">
-            <FileTypeIcon {item} size={15} {isImage} />
+            <FileTypeIcon {item} size={item.isDir ? 19 : 15} {isImage} />
           </div>
         {/if}
         {#if renamingPath === item.path}
@@ -308,7 +317,7 @@
           {formatDate(item.lastModified)}
         </div>
       {/if}
-      <div class="w-24 sm:w-28 flex items-baseline justify-end gap-1 text-[12px] tabular-nums whitespace-nowrap shrink-0">
+      <div class="w-24 sm:w-28 flex items-baseline justify-end gap-1 text-[12px] font-mono tabular-nums whitespace-nowrap shrink-0" data-testid="file-size">
         <span class="text-right text-[var(--text-primary)]/90">{sz.num}</span>
         <span class="text-right text-[11px] text-[var(--text-secondary)]">{sz.unit}</span>
       </div>

@@ -19,7 +19,7 @@ export async function verifyLogin(user, pass) {
   return auth;
 }
 
-export async function listFiles(user, auth, path = '') {
+export async function listFiles(user, auth, path = '', options = {}) {
   const cleanPath = path.replace(/^\/+|\/+$/g, '');
   const url = `/remote.php/dav/files/${encodeURIComponent(user)}/${cleanPath ? cleanPath.split('/').map(encodeURIComponent).join('/') + '/' : ''}`;
   const res = await fetch(url, {
@@ -49,10 +49,10 @@ export async function listFiles(user, auth, path = '') {
     throw new Error(`PROPFIND failed: ${res.status}`);
   }
   const xml = await res.text();
-  return parsePropfind(xml, user, cleanPath);
+  return parsePropfind(xml, user, cleanPath, options.includeSelf === true);
 }
 
-function parsePropfind(xmlText, user, currentPath) {
+function parsePropfind(xmlText, user, currentPath, includeSelf = false) {
   const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
   const responses = Array.from(doc.getElementsByTagNameNS('DAV:', 'response'));
   const prefix = `/remote.php/dav/files/${encodeURIComponent(user)}/`;
@@ -79,7 +79,7 @@ function parsePropfind(xmlText, user, currentPath) {
       const qa = parseInt(prop.getElementsByTagNameNS('DAV:', 'quota-available-bytes')[0]?.textContent || '0', 10);
       if (qu > 0) quotaUsed = qu;
       if (qa > 0) quotaAvailable = qa;
-      continue; // skip self
+      if (!includeSelf) continue; // skip self
     }
 
     const isDir = prop.getElementsByTagNameNS('DAV:', 'collection').length > 0;
@@ -398,8 +398,18 @@ export function formatDate(date) {
   return `${y}-${m}-${day}`;
 }
 
-export async function fetchActivity(auth, objectId = '') {
-  const q = objectId ? `&object_id=${encodeURIComponent(objectId)}` : '';
+export function formatDateTime(date) {
+  if (!date) return '—';
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return '—';
+  const hours = String(d.getHours()).padStart(2, '0');
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  return `${formatDate(d)} ${hours}:${minutes}`;
+}
+
+export async function fetchActivity(auth, objectId = '', limit = 50) {
+  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+  const q = `${objectId ? `&object_id=${encodeURIComponent(objectId)}` : ''}&limit=${safeLimit}`;
   try {
     const res = await fetch(`/ocs/v2.php/apps/activity/api/v2/activity?format=json${q}`, {
       headers: { Authorization: auth, 'OCS-APIRequest': 'true' },
@@ -657,6 +667,7 @@ export async function listFileVersions(auth, user, fileId, currentMtime = null) 
     <d:getcontenttype/>
     <d:getetag/>
     <d:resourcetype/>
+    <oc:is-current/>
   </d:prop>
 </d:propfind>`,
   });
@@ -682,15 +693,19 @@ export async function listFileVersions(auth, user, fileId, currentMtime = null) 
       size: parseInt(prop.getElementsByTagNameNS('DAV:', 'getcontentlength')[0]?.textContent || '0', 10) || 0,
       contentType: prop.getElementsByTagNameNS('DAV:', 'getcontenttype')[0]?.textContent || '',
       etag: prop.getElementsByTagNameNS('DAV:', 'getetag')[0]?.textContent || '',
+      serverCurrent: prop.getElementsByTagNameNS('http://owncloud.org/ns', 'is-current')[0]?.textContent === '1',
       href,
     });
   }
   const currentTimestamp = currentMtime instanceof Date
     ? Math.floor(currentMtime.getTime() / 1000)
     : Number(currentMtime) || null;
-  const foundCurrent = currentTimestamp
-    ? entries.findIndex((entry) => entry.timestamp === currentTimestamp)
-    : -1;
+  const flaggedCurrent = entries.findIndex((entry) => entry.serverCurrent);
+  const foundCurrent = flaggedCurrent >= 0
+    ? flaggedCurrent
+    : currentTimestamp
+      ? entries.findIndex((entry) => entry.timestamp === currentTimestamp)
+      : -1;
   const currentIndex = foundCurrent >= 0 ? foundCurrent : 0;
   return entries
     .map((entry, index) => ({ ...entry, isCurrent: index === currentIndex }))

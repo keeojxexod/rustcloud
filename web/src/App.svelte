@@ -189,7 +189,7 @@
     // Controls and file rows keep their normal click/drag behavior. Empty
     // areas everywhere else can start a selection, including the side panels.
     if (t.closest('input, button, a, select, textarea, [role="button"], [role="link"], [contenteditable="true"], [data-path]')) return;
-    if (searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || contextMenu.item || previewIndex >= 0) return;
+    if (searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || previewIndex >= 0) return;
     const listRect = scrollContainerEl?.getBoundingClientRect();
     const inside = pointInMarqueeList(e.clientX, e.clientY, listRect);
     marqueeSession = {
@@ -474,6 +474,7 @@
   let targetShares = $state([]);
   let fileVersions = $state([]);
   let versionsLoading = $state(false);
+  let versionRestoreLoading = $state(false);
   let versionsError = $state('');
   let versionsSequence = 0;
   let shareLoading = $state(false);
@@ -486,6 +487,8 @@
   let uploadQueue = $state([]); // [{ id, name, percent, status: 'pending' | 'uploading' | 'done' | 'error' }]
   let contextMenu = $state({ item: null, x: 0, y: 0 });
   let trashConfirm = $state(null);
+  let versionDeleteTarget = $state(null);
+  let versionDeleteLoading = $state(false);
   let trashLoadSequence = 0;
 
   // Toasts (supports optional Undo action)
@@ -661,12 +664,32 @@
     };
   });
 
-  function syncUrl(sec, path, state = {}) {
+  function syncUrl(sec, path, state = {}, file = null, query = '') {
     const clean = path ? path.split('/').map(encodeURIComponent).join('/') : '';
-    const hash = sec === 'files' ? (clean ? `#/files/${clean}` : '#/files') : `#/${sec}`;
+    const params = new URLSearchParams();
+    if (file) params.set('file', file);
+    if (query) params.set('q', query);
+    const queryString = params.toString();
+    const hash = sec === 'files'
+      ? `#/files${clean ? `/${clean}` : ''}${queryString ? `?${queryString}` : ''}`
+      : `#/${sec}${queryString ? `?${queryString}` : ''}`;
     if (window.location.hash !== hash) {
       history.pushState({ ...state }, '', hash);
     }
+  }
+
+  function syncPreviewUrl(item = null) {
+    if (section === 'files') {
+      syncUrl('files', item?.path || currentPath);
+      return;
+    }
+    syncUrl(
+      section,
+      '',
+      {},
+      item?.path || null,
+      section === 'search' ? searchQuery.trim() : '',
+    );
   }
 
   function isParentPath(parentPath, childPath) {
@@ -689,29 +712,62 @@
     );
   }
 
-  function applyHashRoute(fromHistory = false) {
+  async function applyHashRoute(fromHistory = false) {
     const previousSection = section;
     const previousPath = currentPath;
-    const loadFilesRoute = (path) => {
+    const raw = (window.location.hash || '').replace(/^#\/?/, '');
+    const queryIndex = raw.indexOf('?');
+    const route = queryIndex >= 0 ? raw.slice(0, queryIndex) : raw;
+    const query = queryIndex >= 0 ? raw.slice(queryIndex + 1) : '';
+    const params = new URLSearchParams(query);
+    const filePath = params.get('file') || '';
+    const routeSearchQuery = params.get('q') || '';
+    const openRouteFile = (list) => {
+      const item = filePath ? list.find((entry) => entry.path === filePath && !entry.isDir) : null;
+      if (item) openFile(item, { updateUrl: false });
+      else if (previewIndex >= 0) closeImagePreview(false);
+    };
+    const loadFilesRoute = async (path) => {
       const restorePath = fromHistory && previousSection === 'files' && isParentPath(path, previousPath)
         ? history.state?.returnSelection || null
         : null;
       section = 'files';
-      loadDirectory(path, null, false, {
+      const result = await loadDirectory(path, null, false, {
         restorePath,
-        updateUrl: !fromHistory,
+        updateUrl: !fromHistory && !filePath,
       });
+      if (result?.file) {
+        const file = result.file;
+        const parentPath = file.path.includes('/')
+          ? file.path.slice(0, file.path.lastIndexOf('/'))
+          : '';
+        await loadDirectory(parentPath, null, false, { updateUrl: false });
+        if (section !== 'files' || currentPath !== parentPath) return;
+        const item = items.find((entry) => entry.path === file.path && !entry.isDir) || file;
+        openFile(item, { updateUrl: false });
+        return;
+      }
+      if (section !== 'files' || currentPath !== path) return;
+      openRouteFile(items);
     };
-    const raw = (window.location.hash || '').replace(/^#\/?/, '');
-    if (!raw || raw === 'files') {
-      loadFilesRoute('');
-    } else if (raw.startsWith('files/')) {
-      const p = raw.slice('files/'.length).split('/').map(decodeURIComponent).join('/');
-      loadFilesRoute(p);
-    } else if (['recent', 'favorites', 'tags', 'shares', 'shared_others', 'shared_me', 'activity', 'trash'].includes(raw)) {
-      switchSection(raw);
+    if (!route || route === 'files') {
+      await loadFilesRoute('');
+    } else if (route.startsWith('files/')) {
+      const p = route.slice('files/'.length).split('/').map(decodeURIComponent).join('/');
+      await loadFilesRoute(p);
+    } else if (route === 'search') {
+      section = 'search';
+      searchOpen = false;
+      searchQuery = routeSearchQuery;
+      selectedItem = null;
+      checkedPaths = new Set();
+      await loadSearchResultsPage({ reset: true, query: routeSearchQuery });
+      if (section === 'search') openRouteFile(searchListItems);
+    } else if (['recent', 'favorites', 'tags', 'shares', 'shared_others', 'shared_me', 'activity', 'trash'].includes(route)) {
+      await switchSection(route, { updateUrl: false });
+      if (section === route && filePath) openRouteFile(items);
     } else {
-      loadFilesRoute('');
+      await loadFilesRoute('');
     }
   }
 
@@ -759,7 +815,7 @@
   }
 
   function blockMainWindowKeys(e) {
-    const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || previewIndex >= 0;
+    const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || previewIndex >= 0;
     if (!modalOpen || e.key === 'Escape') return;
     e.preventDefault();
     e.stopPropagation();
@@ -802,7 +858,7 @@
     const onKeyDown = (e) => {
       if (e.key === 'Shift') shiftHeld = true;
       if (e.key === 'Control' || e.key === 'Meta') ctrlHeld = true;
-      const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || previewIndex >= 0;
+      const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || previewIndex >= 0;
       if (modalOpen && e.key !== 'Escape') return;
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
         e.preventDefault();
@@ -816,6 +872,26 @@
       if (e.key === 'Escape') {
         if (marqueeSession) {
           onMarqueeUp();
+          return;
+        }
+        if (shareModalOpen) {
+          shareModalOpen = false;
+          return;
+        }
+        if (detailsModalOpen) {
+          detailsModalOpen = false;
+          return;
+        }
+        if (settingsOpen) {
+          settingsOpen = false;
+          return;
+        }
+        if (searchOpen) {
+          searchOpen = false;
+          return;
+        }
+        if (versionDeleteTarget) {
+          versionDeleteTarget = null;
           return;
         }
         if (previewIndex >= 0) {
@@ -843,7 +919,7 @@
         return;
       }
       const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || contextMenu.item || previewIndex >= 0 || !auth || displayedItems.length === 0) return;
+      if (tag === 'input' || tag === 'textarea' || searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || previewIndex >= 0 || !auth || displayedItems.length === 0) return;
 
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA') {
         e.preventDefault();
@@ -975,17 +1051,40 @@
       if (selMenuOpen && !e.target.closest('.sel-menu-wrap')) selMenuOpen = false;
     };
 
+    const onDialogKeyDownCapture = (event) => {
+      if (event.key !== 'Escape') return;
+      const closeDialog = (close) => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        close();
+      };
+      if (shareModalOpen) closeDialog(() => { shareModalOpen = false; });
+      else if (detailsModalOpen) closeDialog(() => { detailsModalOpen = false; });
+      else if (settingsOpen) closeDialog(() => { settingsOpen = false; });
+      else if (searchOpen) closeDialog(() => { searchOpen = false; });
+      else if (versionDeleteTarget) closeDialog(() => { versionDeleteTarget = null; });
+      else if (trashConfirm) closeDialog(() => { trashConfirm = null; });
+    };
+
+    window.addEventListener('keydown', onDialogKeyDownCapture, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     window.addEventListener('click', onDocClick);
+    const preventControlDrag = (event) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest('button, a[href]')) event.preventDefault();
+    };
+    window.addEventListener('dragstart', preventControlDrag, true);
     return () => {
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('keydown', onDialogKeyDownCapture, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('click', onDocClick);
+      window.removeEventListener('dragstart', preventControlDrag, true);
     };
   });
 
@@ -998,7 +1097,7 @@
       auth = token;
       localStorage.setItem('rc_user', user);
       localStorage.setItem('rc_auth', auth);
-      await loadDirectory('');
+      await applyHashRoute();
     } catch (err) {
       loginError = err.message || 'Sign in failed';
     } finally {
@@ -1111,7 +1210,9 @@
     loading = !preserveSelection;
     errorMsg = '';
     currentPath = path;
-    if (options.updateUrl !== false) syncUrl('files', path, options.historyState || {});
+    if (options.updateUrl !== false && !(preserveSelection && previewIndex >= 0)) {
+      syncUrl('files', path, options.historyState || {});
+    }
     newMenuOpen = false;
     if (!preserveSelection) {
       items = [];
@@ -1126,10 +1227,16 @@
     }
     try {
       const [result, sharesList] = await Promise.all([
-        listFiles(user, auth, path),
+        listFiles(user, auth, path, { includeSelf: true }),
         allShares.length > 0 ? Promise.resolve(allShares) : listShares(auth).catch(() => []),
       ]);
       if (sequence !== directoryLoadSequence) return;
+      const normalizedPath = path.replace(/^\/+|\/+$/g, '');
+      const self = normalizedPath
+        ? result.items.find((entry) => entry.path === normalizedPath)
+        : null;
+      if (self && !self.isDir) return { file: self };
+      const directoryItems = result.items.filter((entry) => entry.path !== normalizedPath);
       if (allShares.length === 0 && sharesList.length > 0) allShares = sharesList;
       const shareMap = new Map();
       for (const s of sharesList) {
@@ -1140,7 +1247,7 @@
         if (s.share_type === 3) entry.hasLink = true;
         else if (s.share_with) entry.users.push(s.share_with_displayname || s.share_with);
       }
-      items = result.items.map((it) => {
+      items = directoryItems.map((it) => {
         const info = shareMap.get(it.path);
         return info ? { ...it, hasShareLink: info.hasLink, sharedWith: info.users } : it;
       });
@@ -1202,13 +1309,15 @@
     loadDirectory(path, null, false, { restorePath });
   }
 
-  function closeImagePreview() {
+  function closeImagePreview(updateUrl = true) {
+    const wasOpen = previewIndex >= 0;
     previewIndex = -1;
     inspectorOpen = false;
+    if (wasOpen && updateUrl) syncPreviewUrl();
   }
 
   function openPreviewFolder(path) {
-    closeImagePreview();
+    closeImagePreview(false);
     section = 'files';
     loadDirectory(path);
   }
@@ -1217,7 +1326,7 @@
     if (previewIndex < 0) inspectorOpen = false;
   }
 
-  function openFile(item) {
+  function openFile(item, options = {}) {
     if (section === 'trash') {
       selectItem(item);
       return;
@@ -1226,6 +1335,7 @@
     const idx = previewItems.findIndex((i) => i.path === item.path);
     previewIndex = idx >= 0 ? idx : 0;
     selectItem(item);
+    if (options.updateUrl !== false) syncPreviewUrl(item);
   }
 
   async function loadTrash(preserveSelection = false) {
@@ -1256,16 +1366,16 @@
     }
   }
 
-  async function switchSection(sec) {
+  async function switchSection(sec, options = {}) {
     directoryLoadSequence += 1;
-    if (previewIndex >= 0) closeImagePreview();
+    if (previewIndex >= 0) closeImagePreview(false);
     trashLoadSequence += 1;
     if (sec !== 'trash' && sortBy === 'originalPath') sortBy = 'name';
     section = sec;
     if (sec !== 'files' && sec !== 'tags') items = [];
     errorMsg = '';
     selectedTag = '';
-    syncUrl(sec, sec === 'files' ? '' : currentPath);
+    if (options.updateUrl !== false) syncUrl(sec, sec === 'files' ? '' : currentPath);
     selectedItem = null;
     targetShares = [];
     itemActivity = [];
@@ -1273,16 +1383,18 @@
     checkedPaths = new Set();
     lastCheckedPath = '';
     if (sec === 'files' || sec === 'tags') {
-      await loadDirectory(sec === 'files' ? '' : currentPath);
+      await loadDirectory(sec === 'files' ? '' : currentPath, null, false, {
+        updateUrl: options.updateUrl !== false,
+      });
       if (sec === 'tags') {
         try {
           tagsMap = await fetchServerTags(auth);
         } catch {}
       }
-      if (sec !== 'files') syncUrl(sec, currentPath);
+      if (sec !== 'files' && options.updateUrl !== false) syncUrl(sec, currentPath);
     } else if (sec === 'favorites') {
-      await loadDirectory('');
-      syncUrl(sec, '');
+      await loadDirectory('', null, false, { updateUrl: options.updateUrl !== false });
+      if (options.updateUrl !== false) syncUrl(sec, '');
     } else if (sec === 'recent') {
       loading = true;
       try {
@@ -1505,11 +1617,16 @@
     }
   }
 
+  function hasFileDrag(event) {
+    return Array.from(event.dataTransfer?.types || []).includes('Files');
+  }
+
   async function handleDrop(e) {
     if (section === 'trash') return;
     e.preventDefault();
     dragCounter = 0;
     draggingOver = false;
+    if (!hasFileDrag(e)) return;
     const dtItems = e.dataTransfer?.items;
     if (!dtItems || dtItems.length === 0) {
       handleUploadFiles(e.dataTransfer?.files);
@@ -1734,6 +1851,11 @@
     const toPath = parent ? `${parent}/${newName}` : newName;
     const oldName = item.name;
     const oldPath = item.path;
+    const wasChecked = checkedPaths.has(oldPath);
+    if (wasChecked) {
+      checkedPaths = new Set([...checkedPaths].map((path) => path === oldPath ? toPath : path));
+      if (lastCheckedPath === oldPath) lastCheckedPath = toPath;
+    }
     // Optimistic UI update for instant feedback
     item.name = newName;
     item.path = toPath;
@@ -1742,10 +1864,14 @@
     try {
       await moveItem(user, auth, oldPath, toPath);
       addToast(`Renamed to "${newName}"`, 'success');
-      await loadDirectory(currentPath);
+      await loadDirectory(currentPath, null, true);
       const renamed = items.find((i) => i.path === toPath);
       if (renamed) selectItem(renamed);
     } catch (err) {
+      if (wasChecked) {
+        checkedPaths = new Set([...checkedPaths].map((path) => path === toPath ? oldPath : path));
+        if (lastCheckedPath === toPath) lastCheckedPath = oldPath;
+      }
       item.name = oldName;
       item.path = oldPath;
       items = [...items];
@@ -1851,18 +1977,54 @@
     setTimeout(() => (copiedId = null), 1800);
   }
 
+  async function refreshVersionsAfterChange(item) {
+    if (!item) return;
+    const itemPath = item.path;
+    const fileId = item.fileId;
+    const activityRequest = fileId ? fetchActivity(auth, fileId) : Promise.resolve([]);
+    const updateActivity = (activity) => {
+      if (selectedItem?.path === itemPath && selectedItem?.fileId === fileId) itemActivity = activity;
+    };
+    if (section === 'files') {
+      await loadDirectory(currentPath, null, true, { updateUrl: false });
+      const refreshed = items.find((entry) => entry.path === item.path) || item;
+      const [, activity] = await Promise.all([loadFileVersions(refreshed), activityRequest]);
+      updateActivity(activity);
+    } else {
+      const [, activity] = await Promise.all([loadFileVersions(item), activityRequest]);
+      updateActivity(activity);
+    }
+  }
+
   async function restoreVersion(version) {
     const item = selectedItem;
-    if (!item || version.isCurrent) return;
-    const path = currentPath;
+    if (!item || version.isCurrent || versionRestoreLoading) return;
+    versionRestoreLoading = true;
     try {
       await restoreVersionRequest(auth, user, item.fileId, version.timestamp, item.name);
       addToast('Version restored', 'success');
-      if (selectedItem?.path === item.path && currentPath === path) {
-        await loadDirectory(path, null, true);
-      }
+      if (selectedItem?.path === item.path) await refreshVersionsAfterChange(item);
     } catch (err) {
       addToast(err.message || 'Failed to restore version', 'error');
+    } finally {
+      versionRestoreLoading = false;
+    }
+  }
+
+  function requestVersionDelete(version) {
+    if (!version || version.isCurrent) return;
+    versionDeleteTarget = version;
+  }
+
+  async function confirmVersionDelete() {
+    const target = versionDeleteTarget;
+    if (!target) return;
+    versionDeleteLoading = true;
+    try {
+      await deleteVersion(target);
+      versionDeleteTarget = null;
+    } finally {
+      versionDeleteLoading = false;
     }
   }
 
@@ -1872,7 +2034,7 @@
     try {
       await deleteVersionRequest(auth, user, item.fileId, version.timestamp);
       addToast('Version deleted', 'success');
-      if (selectedItem?.path === item.path) await loadFileVersions(item);
+      if (selectedItem?.path === item.path) await refreshVersionsAfterChange(item);
     } catch (err) {
       addToast(err.message || 'Failed to delete version', 'error');
     }
@@ -2312,9 +2474,9 @@
     role="application"
     onpointerdown={onMarqueeDown}
     onkeydowncapture={blockMainWindowKeys}
-    ondragenter={(e) => { if (section === 'trash') return; e.preventDefault(); dragCounter++; draggingOver = true; }}
-    ondragover={(e) => { if (section === 'trash') return; e.preventDefault(); }}
-    ondragleave={() => { if (section === 'trash') { dragCounter = 0; draggingOver = false; return; } dragCounter = Math.max(0, dragCounter - 1); if (dragCounter === 0) draggingOver = false; }}
+    ondragenter={(e) => { if (section === 'trash' || !hasFileDrag(e)) return; e.preventDefault(); dragCounter++; draggingOver = true; }}
+    ondragover={(e) => { if (section === 'trash' || !hasFileDrag(e)) return; e.preventDefault(); }}
+    ondragleave={() => { if (!draggingOver) return; if (section === 'trash') { dragCounter = 0; draggingOver = false; return; } dragCounter = Math.max(0, dragCounter - 1); if (dragCounter === 0) draggingOver = false; }}
     ondrop={handleDrop}
   >
     {#if draggingOver}
@@ -2648,7 +2810,11 @@
               onDownload={downloadItem}
               onChangeIndex={(i) => {
                 previewIndex = i;
-                if (previewItems[i]) selectItem(previewItems[i]);
+                const item = previewItems[i];
+                if (item) {
+                  selectItem(item);
+                  syncPreviewUrl(item);
+                }
               }}
               onOpenFolder={openPreviewFolder}
               onClose={closeImagePreview}
@@ -2965,9 +3131,10 @@
           {itemActivity}
           {fileVersions}
           {versionsLoading}
+          restoreLoading={versionRestoreLoading}
           {versionsError}
           onRestoreVersion={restoreVersion}
-          onDeleteVersion={deleteVersion}
+          onRequestDeleteVersion={requestVersionDelete}
           onDownloadVersion={downloadVersion}
           {shareLoading}
           {copiedId}
@@ -3037,6 +3204,17 @@
     loading={busy}
     onConfirm={confirmTrashAction}
     onClose={() => (trashConfirm = null)}
+  />
+
+  <ConfirmDialog
+    open={!!versionDeleteTarget}
+    title="Delete version?"
+    message="This version will be permanently deleted."
+    confirmLabel="Delete"
+    danger={true}
+    loading={versionDeleteLoading}
+    onConfirm={confirmVersionDelete}
+    onClose={() => { if (!versionDeleteLoading) versionDeleteTarget = null; }}
   />
 
   {#if marquee?.active}

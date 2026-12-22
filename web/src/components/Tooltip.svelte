@@ -32,12 +32,12 @@
     }
 
     const label = normalize(element.getAttribute('data-tooltip') || element.getAttribute('aria-label'));
-    if (!label || !element.matches(INTERACTIVE) || element.getAttribute('data-tooltip') === 'off') return '';
+    if (!label || (!element.matches(INTERACTIVE) && !explicitTooltip) || element.getAttribute('data-tooltip') === 'off') return '';
     if (OBVIOUS_LABELS.has(label.toLocaleLowerCase())) return '';
 
     // A visible caption already explains the control; repeating it is noise.
     const visibleText = normalize(element.textContent);
-    if (!explicitTooltip && visibleText && visibleText.toLocaleLowerCase() === label.toLocaleLowerCase()) return '';
+    if (visibleText && visibleText.toLocaleLowerCase() === label.toLocaleLowerCase()) return '';
     return label.slice(0, 160);
   }
 

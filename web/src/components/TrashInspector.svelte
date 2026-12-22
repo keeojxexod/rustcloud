@@ -72,7 +72,7 @@
           </div>
           <div class="grid grid-cols-[84px_1fr] items-center">
             <span class="text-[var(--text-secondary)]">Total size</span>
-            <span class="text-[var(--text-primary)] tabular-nums">{totalSize > 0 ? formatBytes(totalSize) : '—'}</span>
+            <span class="text-[var(--text-primary)] font-mono tabular-nums">{totalSize > 0 ? formatBytes(totalSize) : '—'}</span>
           </div>
         </div>
       {:else}
@@ -83,7 +83,7 @@
           </div>
           <div class="grid grid-cols-[84px_1fr] items-center">
             <span class="text-[var(--text-secondary)]">Size</span>
-            <span class="text-[var(--text-primary)] tabular-nums">{itemSize(activeItem)}</span>
+            <span class="text-[var(--text-primary)] font-mono tabular-nums">{itemSize(activeItem)}</span>
           </div>
           <div class="grid grid-cols-[84px_1fr] items-start">
             <span class="text-[var(--text-secondary)]">Original path</span>
@@ -128,7 +128,7 @@
           </div>
           <div class="grid grid-cols-[84px_1fr] items-center">
             <span class="text-[var(--text-secondary)]">Total size</span>
-            <span class="text-[var(--text-primary)] tabular-nums">{trashTotalSize > 0 ? formatBytes(trashTotalSize) : '—'}</span>
+            <span class="text-[var(--text-primary)] font-mono tabular-nums">{trashTotalSize > 0 ? formatBytes(trashTotalSize) : '—'}</span>
           </div>
         </div>
       </div>

@@ -449,8 +449,8 @@ fn search_index_db_page(
     } else {
         format!("{root_str}%",)
     };
-    // (is_dir, name_lc, name, rel, size, mtime)
-    let mut matches: Vec<(bool, String, String, String, i64, i64)> = Vec::new();
+    // (is_dir, name_lc, name, rel, size, mtime, raw_path)
+    let mut matches: Vec<(bool, String, String, String, i64, i64, String)> = Vec::new();
     if let Ok(mut stmt) = db.prepare(
         "SELECT path, 0 AS is_dir, size, mtime FROM files WHERE path LIKE ?1
          UNION ALL
@@ -477,7 +477,7 @@ fn search_index_db_page(
                     .unwrap_or_default();
                 let name_lc = name.to_lowercase();
                 if term_matches(term_lc, &name_lc) && mime.matches(is_dir, &name) {
-                    matches.push((is_dir, name_lc, name, rel, size, mtime));
+                    matches.push((is_dir, name_lc, name, rel, size, mtime, raw_path));
                 }
             }
         }
@@ -500,11 +500,17 @@ fn search_index_db_page(
     let file_total = matches.iter().filter(|entry| !entry.0).count();
     let has_more = total > offset + limit;
     let next_cursor = if has_more { Some(offset + limit) } else { None };
+    let mut fileid_stmt = db.prepare("SELECT fid FROM fileids WHERE path = ?1").ok();
     let entries = matches
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|(is_dir, _nlc, name, rel, size, mtime)| {
+        .map(|(is_dir, _nlc, name, rel, size, mtime, raw_path)| {
+            let file_id = fileid_stmt
+                .as_mut()
+                .and_then(|stmt| stmt.query_row([raw_path.as_str()], |row| row.get::<_, i64>(0)).ok())
+                .map(|id| id as u64)
+                .unwrap_or_else(|| crate::util::file_id_fallback(Path::new(&raw_path), user_root));
             let subline = match rel.rsplit_once('/') {
                 Some((parent, _)) => parent.to_string(),
                 None => String::new(),
@@ -522,6 +528,7 @@ fn search_index_db_page(
                 "size": size,
                 "mtime": mtime,
                 "mime": if is_dir { "httpd/unix-directory" } else { crate::util::guess_mime(&name) },
+                "fileId": file_id.to_string(),
                 "icon": "",
                 "thumbnailUrl": "",
                 "rounded": false
@@ -666,6 +673,7 @@ mod search_tests {
         assert_eq!(page1[1]["resourceUrl"], "/remote.php/dav/files/demo/report-1.txt");
         assert_eq!(page1[1]["size"], 10);
         assert_eq!(page1[1]["mtime"], 1);
+        assert!(page1[1]["fileId"].as_str().unwrap().parse::<u64>().is_ok());
         let (_, _, _, total, file_total) = search_index_db_page(
             &conn, "demo", root, "report", 2, 0, SearchOrder::default(), &MimeFilter::default(),
         );

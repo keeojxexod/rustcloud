@@ -97,7 +97,7 @@
         data-tooltip={!expanded && !mobileOpen ? item.label : 'off'}
         data-tooltip-delay="1000"
       data-tooltip-placement="right"
-        class="group relative w-full h-[32px] flex items-center font-normal {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === item.id
+        class="group relative w-full h-[32px] flex items-center font-normal {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left transition-transform {section === item.id
           ? 'bg-[var(--accent-soft)] text-[var(--text-active)] font-normal'
           : 'text-[var(--text-primary)]/90 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] font-normal'}"
       >
@@ -115,7 +115,7 @@
       data-tooltip={!expanded && !mobileOpen ? 'Trash' : 'off'}
       data-tooltip-delay="1000"
       data-tooltip-placement="right"
-      class="group relative w-full h-[32px] flex items-center font-normal {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left active:scale-[0.98] transition-transform {section === 'trash'
+      class="group relative w-full h-[32px] flex items-center font-normal {expanded ? 'md:justify-start md:px-3' : 'md:justify-center md:px-0'} gap-2.5 px-2.5 rounded-[6px] text-[13.5px] cursor-pointer text-left transition-transform {section === 'trash'
         ? 'bg-[var(--accent-soft)] text-[var(--text-active)] font-normal'
         : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] font-normal'}"
     >

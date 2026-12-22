@@ -1,7 +1,11 @@
 <script>
-  import { Star, Download, Copy, Check, Trash2, X, Plus, Share2, FolderInput, MoreVertical, RotateCcw } from 'lucide-svelte';
-  import { formatBytes, formatDate, formatSizeParts } from '../lib/api.js';
+  import { onDestroy } from 'svelte';
+  import { Star, Download, Copy, Check, Trash2, X, Plus, Share2, FolderInput, MoreVertical, RotateCcw, Activity, History, UserRound, LoaderCircle } from 'lucide-svelte';
+  import { formatBytes, formatDate, formatDateTime, formatSizeParts } from '../lib/api.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
+  import MenuPopup from './MenuPopup.svelte';
+  import AutoScrollbar from './AutoScrollbar.svelte';
+  import { activityTime, activityText, groupActivityByDay } from '../lib/activity.js';
 
   let {
     selectedItem = null,
@@ -14,9 +18,10 @@
     itemActivity = [],
     fileVersions = [],
     versionsLoading = false,
+    restoreLoading = false,
     versionsError = '',
     onRestoreVersion,
-    onDeleteVersion,
+    onRequestDeleteVersion,
     onDownloadVersion,
     shareLoading = false,
     copiedId = null,
@@ -43,7 +48,36 @@
   let renameInputEl = $state(null);
   let tagInputEl = $state(null);
   let actionMenuOpen = $state(false);
-  let versionMenuId = $state(null);
+  let versionMenu = $state(null);
+  let activityExpanded = $state(false);
+  let versionsExpanded = $state(false);
+
+  let visibleActivity = $derived(activityExpanded ? itemActivity : itemActivity.slice(0, 10));
+  let visibleVersions = $derived(versionsExpanded ? fileVersions : fileVersions.slice(0, 10));
+  let activityGroups = $derived(groupActivityByDay(visibleActivity));
+
+  let inspectorEl = $state(null);
+  let inspectorScrollEl = $state(null);
+  let inspectorScrolling = $state(false);
+  let inspectorScrollTimer;
+  onDestroy(() => clearTimeout(inspectorScrollTimer));
+
+  function onInspectorScroll() {
+    versionMenu = null;
+    inspectorScrolling = true;
+    clearTimeout(inspectorScrollTimer);
+    inspectorScrollTimer = setTimeout(() => { inspectorScrolling = false; }, 900);
+  }
+
+  let previousItemPath = '';
+  $effect(() => {
+    const path = selectedItem?.path || '';
+    if (path === previousItemPath) return;
+    previousItemPath = path;
+    activityExpanded = false;
+    versionsExpanded = false;
+    versionMenu = null;
+  });
 
   let itemTags = $derived(selectedItem ? (tagsMap[selectedItem.path] || []) : []);
   let tagSuggestions = $derived.by(() => {
@@ -96,7 +130,51 @@
 
   function openAddTag() {
     addingTag = true;
-    setTimeout(() => tagInputEl?.focus(), 0);
+    setTimeout(() => tagInputEl?.focus({ preventScroll: true }), 0);
+  }
+
+  function openVersionMenu(event, version, index) {
+    event.stopPropagation();
+    const isContextMenu = event.type === 'contextmenu';
+    if (isContextMenu) event.preventDefault();
+    if (versionMenu?.index === index) {
+      versionMenu = null;
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const hasPointerPosition = isContextMenu || (event.type === 'click' && event.detail > 0);
+    versionMenu = {
+      version,
+      index,
+      x: hasPointerPosition ? event.clientX : rect.left + rect.width / 2,
+      y: hasPointerPosition ? event.clientY : rect.top + rect.height / 2,
+      anchor: hasPointerPosition ? null : { top: rect.top, bottom: rect.bottom },
+      center: !hasPointerPosition,
+      pointer: hasPointerPosition ? { x: event.clientX, y: event.clientY } : null,
+    };
+  }
+
+  function versionActions(version) {
+    return [
+      ...(!version.isCurrent ? [{
+        label: 'Restore version',
+        icon: RotateCcw,
+        onSelect: () => onRestoreVersion?.(version),
+      }] : []),
+      {
+        label: 'Download version',
+        icon: Download,
+        onSelect: () => onDownloadVersion?.(version),
+      },
+      {
+        label: 'Delete version',
+        icon: Trash2,
+        danger: true,
+        disabled: version.isCurrent,
+        title: version.isCurrent ? 'Current version cannot be deleted' : undefined,
+        onSelect: () => onRequestDeleteVersion?.(version),
+      },
+    ];
   }
 </script>
 
@@ -110,9 +188,9 @@
   ></div>
 {/if}
 
-<svelte:window onclick={() => { actionMenuOpen = false; versionMenuId = null; }} />
+<svelte:window onclick={() => { actionMenuOpen = false; }} />
 
-<aside class="rc-inspector fixed inset-y-0 right-0 z-50 w-[272px] max-w-[90vw] h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]/55 flex flex-col overflow-hidden text-left select-none shadow-2xl lg:static lg:z-auto lg:shadow-none shrink-0">
+<aside bind:this={inspectorEl} class="rc-inspector fixed inset-y-0 right-0 z-50 w-[272px] max-w-[90vw] h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]/55 flex flex-col overflow-hidden text-left select-none shadow-2xl lg:static lg:z-auto lg:shadow-none shrink-0">
   {#if !previewActive && checkedItems.length > 1}
     <div class="p-4 flex flex-col gap-4">
       <div class="flex items-center justify-between">
@@ -136,7 +214,7 @@
         </div>
         <div class="grid grid-cols-[84px_1fr] items-center">
           <span class="text-[var(--text-secondary)]">Total size</span>
-          <span class="text-[var(--text-primary)] tabular-nums">{formatBytes(multiTotalSize)}</span>
+          <span class="text-[var(--text-primary)] font-mono tabular-nums">{formatBytes(multiTotalSize)}</span>
         </div>
       </div>
     </div>
@@ -190,7 +268,11 @@
       </button>
     </div>
 
-    <div class="flex-1 overflow-y-auto px-4 pb-4 flex flex-col gap-4">
+    <div
+      bind:this={inspectorScrollEl}
+      class="rc-scroll-hover flex-1 overflow-y-auto px-4 pb-4 flex flex-col gap-4"
+      onscroll={onInspectorScroll}
+    >
       {#if !previewActive && !selectedItem.isDir && isImage(selectedItem) && previewCache[selectedItem.path]}
         <div class="rounded-lg overflow-hidden bg-[var(--bg-subtle)] max-h-40 flex items-center justify-center">
           <img src={previewCache[selectedItem.path]} alt={selectedItem.name} class="w-full h-full object-cover" />
@@ -202,7 +284,8 @@
         <a
           href={fileUrl(selectedItem)}
           download={selectedItem.name}
-          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[12.5px] font-medium active:scale-[0.98] transition-all"
+          data-testid="inspector-download"
+          class="w-full h-8 shrink-0 flex items-center justify-center gap-1.5 px-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[12.5px] font-medium transition-all"
         >
           <Download size={14} strokeWidth={1.5} />
           <span>Download</span>
@@ -210,7 +293,8 @@
       {:else}
         <button
           onclick={() => onDownloadZip?.(selectedItem)}
-          class="w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[12.5px] font-medium active:scale-[0.98] transition-all cursor-pointer"
+          data-testid="inspector-download-zip"
+          class="w-full h-8 shrink-0 flex items-center justify-center gap-1.5 px-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[12.5px] font-medium transition-all cursor-pointer"
         >
           <Download size={14} strokeWidth={1.5} />
           <span>Download ZIP</span>
@@ -221,25 +305,25 @@
       <div class="flex flex-col gap-2 text-[12px]">
         <div class="grid grid-cols-[76px_1fr] items-center">
           <span class="text-[var(--text-secondary)]">Type</span>
-          <span class="text-[var(--text-primary)] truncate">
+          <span class="text-[var(--text-primary)] truncate text-right">
             {selectedItem.isDir ? 'Folder' : (selectedItem.name.split('.').pop()?.toUpperCase() || 'File')}
           </span>
         </div>
-        <div class="grid grid-cols-[76px_1fr] items-center">
+        <div class="grid grid-cols-[76px_1fr] items-center" data-testid="property-size">
           <span class="text-[var(--text-secondary)]">Size</span>
-          <span class="text-[var(--text-primary)] tabular-nums">
-            {selectedItem.isDir && !selectedItem.size ? '—' : formatBytes(selectedItem.size)}
+          <span class="text-[var(--text-primary)] font-mono tabular-nums text-right">
+            {selectedItem.isDir && !selectedItem.size ? '—' : `${formatSizeParts(selectedItem.size).num} ${formatSizeParts(selectedItem.size).unit}`}
           </span>
         </div>
         <div class="grid grid-cols-[76px_1fr] items-center">
           <span class="text-[var(--text-secondary)]">Modified</span>
-          <span class="text-[var(--text-primary)] tabular-nums">
+          <span class="text-[var(--text-primary)] tabular-nums text-right">
             {formatDate(selectedItem.lastModified)}
           </span>
         </div>
         <div class="grid grid-cols-[76px_1fr] items-start">
           <span class="text-[var(--text-secondary)] pt-0.5">Tags</span>
-          <div class="flex flex-wrap items-center gap-1 min-w-0">
+          <div class="relative flex flex-wrap items-center gap-1 min-w-0 min-h-6">
             {#each itemTags as t}
               <span class="inline-flex items-center gap-1 bg-[var(--bg-subtle)] rounded-full px-2 py-0.5 text-[11px] text-[var(--text-primary)]">
                 {t}
@@ -247,9 +331,10 @@
               </span>
             {/each}
             {#if addingTag}
-              <div class="relative flex flex-col gap-1 w-full mt-0.5">
+              <div class="absolute left-0 top-0 z-30 w-full">
                 <input
                   bind:this={tagInputEl}
+                  data-testid="tag-input"
                   type="text"
                   placeholder="Tag..."
                   bind:value={newTagInput}
@@ -266,7 +351,7 @@
                       newTagInput = '';
                     }
                   }}
-                  class="w-full h-6 px-2 text-[11px] rounded bg-[var(--bg-subtle)] border border-[var(--border-color)] text-[var(--text-primary)] select-text"
+                  class="w-full h-6 px-2 text-[11px] rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] select-text"
                 />
                 {#if tagSuggestions.length > 0}
                   <div class="absolute left-0 right-0 top-[28px] z-30 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg max-h-44 overflow-y-auto">
@@ -285,21 +370,22 @@
                   </div>
                 {/if}
               </div>
-            {:else}
-              <button
-                onclick={openAddTag}
-                class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <Plus size={11} />
-                <span>Add</span>
-              </button>
             {/if}
+            <button
+              onclick={openAddTag}
+              tabindex={addingTag ? -1 : 0}
+              aria-hidden={addingTag}
+              class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer {addingTag ? 'invisible' : ''}"
+            >
+              <Plus size={11} />
+              <span>Add</span>
+            </button>
           </div>
         </div>
       </div>
 
       <!-- Command bar below Tags: Move + More (Delete) -->
-      <div class="flex items-center gap-1.5 pt-1">
+      <div class="flex items-center gap-1.5 pt-1" data-testid="inspector-command-bar">
         <button
           type="button"
           onclick={() => onMove?.(selectedItem)}
@@ -341,7 +427,7 @@
         <div class="flex items-center justify-between">
           <span class="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">
             <Share2 size={12} strokeWidth={1.5} />
-            <span>Links</span>
+            <span>Share</span>
           </span>
           <button
             onclick={onCreateShare}
@@ -371,26 +457,71 @@
 
       <!-- Activity (hidden completely when empty, ISO dates) -->
       {#if itemActivity.length > 0}
-        <div class="border-t border-[var(--border-subtle)] pt-3 flex flex-col gap-1.5">
-          <span class="text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">Activity</span>
-          {#each itemActivity.slice(0, 4) as act}
-            <div class="flex flex-col text-[11.5px]">
-              <span class="text-[var(--text-primary)] truncate">{act.subject || act.message || 'Event'}</span>
-              <span class="text-[10.5px] text-[var(--text-secondary)] tabular-nums">
-                {formatDate(act.datetime)}
-              </span>
+        <div class="border-t border-[var(--border-subtle)] mt-2 pt-5 flex flex-col gap-2 select-text" data-testid="file-activity">
+          <span class="inline-flex items-center gap-1.5 mb-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">
+            <Activity size={12} strokeWidth={1.5} />
+            <span>Activity</span>
+          </span>
+          {#each activityGroups as group}
+            <div class="flex flex-col gap-1" data-testid="activity-day" data-day={group.day}>
+              <div class="text-[10.5px] font-medium text-[var(--text-secondary)]">{group.day}</div>
+              {#each group.items as act}
+                <div class="activity-row grid grid-cols-[30px_16px_minmax(0,1fr)] items-start gap-x-1 py-0.5 text-[11.5px] select-text" data-testid="activity-row">
+                  <time class="pt-px text-[10.5px] text-[var(--text-secondary)] tabular-nums">{activityTime(act.datetime)}</time>
+                  <span
+                    class="relative mt-px w-4 h-4 inline-flex items-center justify-center rounded-full bg-[var(--bg-active)] text-[9px] font-semibold text-[var(--text-secondary)] overflow-hidden"
+                    role="img"
+                    aria-label={act.user || 'Unknown user'}
+                    data-tooltip={act.user || 'Unknown user'}
+                    data-testid="activity-user"
+                  >
+                    {#if act.user}
+                      <span>{act.user.slice(0, 1).toUpperCase()}</span>
+                      <img
+                        src={`/remote.php/dav/avatars/${encodeURIComponent(act.user)}/64.png`}
+                        alt=""
+                        aria-hidden="true"
+                        loading="lazy"
+                        class="absolute inset-0 w-full h-full object-cover"
+                        onerror={(event) => { event.currentTarget.style.display = 'none'; }}
+                      />
+                    {:else}
+                      <UserRound size={10} strokeWidth={1.5} />
+                    {/if}
+                  </span>
+                  <span data-testid="activity-text" class="min-w-0 text-[var(--text-primary)] whitespace-normal break-words leading-[1.35]">{activityText(act)}</span>
+                </div>
+              {/each}
             </div>
           {/each}
+          {#if itemActivity.length > 10}
+            <button
+              type="button"
+              data-testid="activity-show-all"
+              class="self-start text-[11.5px] text-[var(--accent)] hover:underline cursor-pointer"
+              onclick={() => (activityExpanded = !activityExpanded)}
+            >
+              {activityExpanded ? 'Show less' : 'Show all'}
+            </button>
+          {/if}
         </div>
       {/if}
 
       {#if !selectedItem.isDir && selectedItem.fileId}
-        <div class="border-t border-[var(--border-subtle)] mt-2 pt-4 flex flex-col gap-2" data-testid="file-versions">
+        <div class="border-t border-[var(--border-subtle)] mt-2 pt-5 flex flex-col gap-2" data-testid="file-versions">
           <div class="flex items-center justify-between">
-            <span class="text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">Versions</span>
-            {#if versionsLoading}<span class="text-[10.5px] text-[var(--text-tertiary)]">Loading...</span>{/if}
+            <span class="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">
+              <History size={12} strokeWidth={1.5} />
+              <span>Versions</span>
+            </span>
+            {#if restoreLoading}<span class="text-[10.5px] text-[var(--text-tertiary)]">Restoring...</span>{:else if versionsLoading}<span class="text-[10.5px] text-[var(--text-tertiary)]">Loading...</span>{/if}
           </div>
-          {#if versionsLoading}
+          {#if restoreLoading}
+            <div class="py-2 flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]" data-testid="restore-progress" role="status" aria-live="polite">
+              <LoaderCircle size={12} class="animate-spin" />
+              <span>Restoring version...</span>
+            </div>
+          {:else if versionsLoading}
             <div class="py-3 text-center text-[11.5px] text-[var(--text-tertiary)]">Loading versions...</div>
           {:else if versionsError}
             <div class="py-2 text-[11.5px] text-[var(--danger)]">{versionsError}</div>
@@ -398,65 +529,41 @@
             <div class="py-2 text-[11.5px] text-[var(--text-tertiary)]">No versions yet</div>
           {:else}
             <div class="flex flex-col gap-0.5">
-              {#each fileVersions as version (version.timestamp)}
+              {#each visibleVersions as version, versionIndex}
                 <div
-                  class="group/version relative flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)]"
+                  role="button"
+                  tabindex="0"
+                  aria-label={`Version actions: ${formatDateTime(version.date)}`}
+                  data-tooltip="off"
+                  class="version-row rc-menu-item relative flex items-center gap-2 px-2 -mx-2 py-1.5 rounded-md hover:bg-[var(--bg-active)] cursor-pointer {versionMenu?.index === versionIndex ? 'bg-[var(--bg-active)]' : ''}"
                   data-version-timestamp={version.timestamp}
                   data-version-current={version.isCurrent ? 'true' : 'false'}
+                  onclick={(event) => openVersionMenu(event, version, versionIndex)}
+                  oncontextmenu={(event) => openVersionMenu(event, version, versionIndex)}
+                  onkeydown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      openVersionMenu(event, version, versionIndex);
+                    }
+                  }}
                 >
                   <FileTypeIcon item={selectedItem} size={14} {isImage} />
-                  <div class="flex-1 min-w-0 flex flex-col gap-0.5">
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      <span class="text-[11.5px] text-[var(--text-primary)] tabular-nums truncate">{formatDate(version.date)}</span>
-                      {#if version.isCurrent}<span class="text-[9.5px] px-1 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">Current</span>{/if}
-                    </div>
-                    <span class="text-[10.5px] text-[var(--text-secondary)] tabular-nums">{formatSizeParts(version.size).num} {formatSizeParts(version.size).unit}</span>
-                  </div>
-                  <div class="relative shrink-0 opacity-0 group-hover/version:opacity-100 focus-within:opacity-100">
-                    <button
-                      type="button"
-                      title="Version actions"
-                      aria-label="Version actions"
-                      onclick={(e) => { e.stopPropagation(); versionMenuId = versionMenuId === version.timestamp ? null : version.timestamp; }}
-                      class="h-6 w-6 inline-flex items-center justify-center rounded hover:bg-[var(--bg-active)] text-[var(--text-secondary)] cursor-pointer"
-                    >
-                      <MoreVertical size={13} strokeWidth={1.75} />
-                    </button>
-                    {#if versionMenuId === version.timestamp}
-                      <div class="absolute right-0 top-[26px] z-50 min-w-[160px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg">
-                        <button
-                          type="button"
-                          disabled={version.isCurrent}
-                          title={version.isCurrent ? 'Current version cannot be restored' : 'Restore version'}
-                          onclick={(e) => { e.stopPropagation(); versionMenuId = null; onRestoreVersion?.(version); }}
-                          class="w-full px-3 py-1.5 text-left text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)] disabled:opacity-40 disabled:cursor-default inline-flex items-center gap-2 cursor-pointer"
-                        >
-                          <RotateCcw size={13} strokeWidth={1.5} />
-                          <span>Restore version</span>
-                        </button>
-                        <button
-                          type="button"
-                          onclick={(e) => { e.stopPropagation(); versionMenuId = null; onDownloadVersion?.(version); }}
-                          class="w-full px-3 py-1.5 text-left text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)] inline-flex items-center gap-2 cursor-pointer"
-                        >
-                          <Download size={13} strokeWidth={1.5} />
-                          <span>Download version</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={version.isCurrent}
-                          title={version.isCurrent ? 'Current version cannot be deleted' : 'Delete version'}
-                          onclick={(e) => { e.stopPropagation(); versionMenuId = null; onDeleteVersion?.(version); }}
-                          class="w-full px-3 py-1.5 text-left text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-hover-bg)] disabled:opacity-40 disabled:cursor-default inline-flex items-center gap-2 cursor-pointer"
-                        >
-                          <Trash2 size={13} strokeWidth={1.5} />
-                          <span>Delete version</span>
-                        </button>
-                      </div>
-                    {/if}
+                  <div class="flex-1 min-w-0 flex items-center gap-1.5">
+                    <span class="text-[11.5px] text-[var(--text-primary)] tabular-nums truncate">{formatDateTime(version.date)}</span>
+                    <span class="ml-auto text-[10.5px] text-[var(--text-secondary)] font-mono tabular-nums shrink-0">{formatSizeParts(version.size).num} {formatSizeParts(version.size).unit}</span>
                   </div>
                 </div>
               {/each}
+              {#if fileVersions.length > 10}
+                <button
+                  type="button"
+                  data-testid="versions-show-all"
+                  class="self-start text-[11.5px] text-[var(--accent)] hover:underline cursor-pointer"
+                  onclick={() => (versionsExpanded = !versionsExpanded)}
+                >
+                  {versionsExpanded ? 'Show less' : 'Show all'}
+                </button>
+              {/if}
             </div>
           {/if}
         </div>
@@ -464,3 +571,22 @@
     </div>
   {/if}
 </aside>
+
+<AutoScrollbar
+  scrollContainer={inspectorScrollEl}
+  trackContainer={inspectorEl}
+  active={inspectorScrolling}
+  zIndex={60}
+/>
+
+{#if versionMenu}
+  <MenuPopup
+    x={versionMenu.x}
+    y={versionMenu.y}
+    anchor={versionMenu.anchor}
+    items={versionActions(versionMenu.version)}
+    onClose={() => (versionMenu = null)}
+    center={versionMenu.center}
+    pointer={versionMenu.pointer}
+  />
+{/if}
