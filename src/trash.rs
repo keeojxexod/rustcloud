@@ -29,6 +29,25 @@ fn trash_entry_path(troot: &Path, entry: &str) -> Option<PathBuf> {
     crate::security::safe_join(troot, entry)
 }
 
+/// Lexical validation for paths coming from our own trashbin table.
+/// No filesystem canonicalization: this function must be safe to call while
+/// other threads are writing to the index.
+fn trash_entry_path_lexical(troot: &Path, entry: &str) -> Option<PathBuf> {
+    if entry.is_empty()
+        || entry == "."
+        || entry == ".."
+        || entry.contains('/')
+        || entry.contains('\\')
+    {
+        return None;
+    }
+    let path = troot.join(entry);
+    if path.parent() != Some(troot) {
+        return None;
+    }
+    Some(path)
+}
+
 /// Hidden folder (dotfile) — not indexed and not visible in listings.
 pub(crate) fn is_hidden(path: &Path) -> bool {
     path.file_name()
@@ -54,14 +73,21 @@ pub(crate) fn move_to_trash(state: &AppState, user: &str, target: &Path) -> std:
         n += 1;
         tpath = troot.join(format!("{name}.d{ts}-{n}"));
     }
+    // Compute the size while the original index entry is still available.
+    // This is a write operation, so a cache miss may walk the folder once.
+    let size = if target.is_dir() {
+        crate::index::folder_size(state, target)
+    } else {
+        fs::metadata(target).map(|m| m.len()).unwrap_or(0)
+    };
     fs::rename(target, &tpath)?;
     // Record for restoration: path in the trash bin -> original location.
     let orig = path_str(&target);
     {
         let conn = state.db.lock().unwrap();
         let _ = conn.execute(
-            "INSERT OR REPLACE INTO trashbin(tpath, orig, name, deleted_at) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![path_str(&tpath), orig, name, ts as i64],
+            "INSERT OR REPLACE INTO trashbin(tpath, orig, name, deleted_at, size) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![path_str(&tpath), orig, name, ts as i64, size as i64],
         );
         // Remove favorites of the deleted paths.
         let prefix = target.to_string_lossy().into_owned();
@@ -83,36 +109,46 @@ fn trash_row_remove(state: &AppState, tpath: &Path) {
     let _ = conn.execute("DELETE FROM trashbin WHERE tpath = ?1", [path_str(tpath)]);
 }
 
-fn trash_list(state: &AppState, user: &str) -> Vec<(PathBuf, String, String, i64)> {
-    let conn = state.db.lock().unwrap();
-    let mut stmt = match conn.prepare("SELECT tpath, orig, name, deleted_at FROM trashbin") {
-        Ok(s) => s,
-        Err(_) => return vec![],
+fn trash_list(state: &AppState, user: &str) -> Vec<(PathBuf, String, String, i64, u64)> {
+    // Read all rows first and drop the writer mutex before any filesystem
+    // validation. Holding it during canonicalize used to block every DELETE.
+    let rows: Vec<(String, String, String, i64, i64)> = {
+        let conn = state.db.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare("SELECT tpath, orig, name, deleted_at, size FROM trashbin") else {
+            return vec![];
+        };
+        stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
     };
     let prefix = trash_root(state, user);
-    stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-        ))
-    })
-    .ok()
-    .map(|rows| {
-        rows.flatten()
-            .filter(|r| {
-                let path = Path::new(&r.0);
-                let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
-                    return false;
-                };
-                path.parent() == Some(prefix.as_path())
-                    && trash_entry_path(&prefix, &name).as_deref() == Some(path)
-            })
-            .map(|r| (PathBuf::from(r.0), r.1, r.2, r.3))
-            .collect()
-    })
-    .unwrap_or_default()
+    rows.into_iter()
+        .filter(|r| {
+            let path = Path::new(&r.0);
+            let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+                return false;
+            };
+            path.parent() == Some(prefix.as_path())
+                && trash_entry_path_lexical(&prefix, &name).as_deref() == Some(path)
+        })
+        .map(|r| {
+            (
+                PathBuf::from(r.0),
+                r.1,
+                r.2,
+                r.3,
+                r.4.max(0) as u64,
+            )
+        })
+        .collect()
 }
 
 fn xml_escape(s: &str) -> String {
@@ -133,13 +169,28 @@ fn href_escape(s: &str) -> String {
     out
 }
 
-fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: &str, deleted_at: i64) -> Option<String> {
+fn entry_response(
+    state: &AppState,
+    user: &str,
+    tpath: &Path,
+    orig: &str,
+    name: &str,
+    deleted_at: i64,
+    size: u64,
+) -> Option<String> {
     let href = format!("/remote.php/dav/trashbin/{user}/trash/{}", tpath.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    // Size is stored in trashbin at move_to_trash time. Reading the trash
+    // listing must not walk folders or write the dirs cache.
     let is_dir = tpath.is_dir();
-    let (rtype, size) = if is_dir {
-        ("<d:resourcetype><d:collection/></d:resourcetype>".to_string(), crate::index::folder_size(state, tpath))
+    let rtype = if is_dir {
+        "<d:resourcetype><d:collection/></d:resourcetype>"
     } else {
-        ("<d:resourcetype/>".to_string(), fs::metadata(tpath).map(|m| m.len()).unwrap_or(0))
+        "<d:resourcetype/>"
+    };
+    let content_type = if is_dir {
+        "httpd/unix-directory"
+    } else {
+        guess_mime(name)
     };
     let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(deleted_at as u64);
     let original_client = crate::security::relative_user_path(state, user, Path::new(orig))
@@ -150,6 +201,7 @@ fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: 
          <d:getlastmodified>{}</d:getlastmodified>\
          {rtype}\
          <d:getcontentlength>{size}</d:getcontentlength>\
+         <d:getcontenttype>{}</d:getcontenttype>\
          <d:getetag>{:x}</d:getetag>\
          <nc:trashbin-filename>{}</nc:trashbin-filename>\
          <nc:trashbin-original-location>{}</nc:trashbin-original-location>\
@@ -158,6 +210,7 @@ fn entry_response(state: &AppState, user: &str, tpath: &Path, orig: &str, name: 
          </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
         href_escape(&href),
         httpdate::fmt_http_date(modified),
+        xml_escape(content_type),
         deleted_at as u64,
         xml_escape(name),
         xml_escape(&original_client),
@@ -221,7 +274,6 @@ pub(crate) async fn handler(
     match (m, entry) {
         // PROPFIND of the root/entry
         ("PROPFIND", None) => {
-            let _ = fs::create_dir_all(&troot);
             let mut responses = format!(
                 "<d:response><d:href>/remote.php/dav/trashbin/{user}/trash/</d:href>\
                  <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
@@ -229,9 +281,9 @@ pub(crate) async fn handler(
             );
             let depth = headers.get("Depth").and_then(|v| v.to_str().ok()).unwrap_or("0");
             if depth != "0" {
-                for (tpath, orig, name, ts) in trash_list(&state, &user) {
+                for (tpath, orig, name, ts, size) in trash_list(&state, &user) {
                     if tpath.exists() {
-                        if let Some(response) = entry_response(&state, &user, &tpath, &orig, &name, ts) {
+                        if let Some(response) = entry_response(&state, &user, &tpath, &orig, &name, ts, size) {
                             responses.push_str(&response);
                         }
                     }
@@ -247,8 +299,8 @@ pub(crate) async fn handler(
                 return StatusCode::NOT_FOUND.into_response();
             }
             match trash_row(&state, &tpath) {
-                Some((orig, name, ts)) => {
-                    match entry_response(&state, &user, &tpath, &orig, &name, ts) {
+                Some((orig, name, ts, size)) => {
+                    match entry_response(&state, &user, &tpath, &orig, &name, ts, size) {
                         Some(response) => multistatus(response),
                         None => StatusCode::NOT_FOUND.into_response(),
                     }
@@ -295,7 +347,7 @@ pub(crate) async fn handler(
                 return StatusCode::NOT_FOUND.into_response();
             }
             // On permanent erase, also remove the file's versions (by original-location).
-            if let Some((orig, _, _)) = trash_row(&state, &tpath) {
+            if let Some((orig, _, _, _)) = trash_row(&state, &tpath) {
                 crate::versions::purge(&state, &user, Path::new(&orig));
             }
             match remove_recursive(&tpath) {
@@ -307,7 +359,7 @@ pub(crate) async fn handler(
             }
         }
         ("DELETE", None) => {
-            for (tpath, orig, _, _) in trash_list(&state, &user) {
+            for (tpath, orig, _, _, _) in trash_list(&state, &user) {
                 // Emptying the trash bin also erases the versions of the
                 // deleted files, exactly like erasing a single entry.
                 crate::versions::purge(&state, &user, Path::new(&orig));
@@ -324,7 +376,7 @@ pub(crate) async fn handler(
             if !tpath.exists() {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            let Some((orig, name, _ts)) = trash_row(&state, &tpath) else {
+            let Some((orig, name, _ts, _size)) = trash_row(&state, &tpath) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
             let dest_raw = headers
@@ -391,14 +443,15 @@ pub(crate) async fn handler(
     }
 }
 
-fn trash_row(state: &AppState, tpath: &Path) -> Option<(String, String, i64)> {
+fn trash_row(state: &AppState, tpath: &Path) -> Option<(String, String, i64, u64)> {
     let conn = state.db.lock().unwrap();
     conn.query_row(
-        "SELECT orig, name, deleted_at FROM trashbin WHERE tpath = ?1",
+        "SELECT orig, name, deleted_at, size FROM trashbin WHERE tpath = ?1",
         [path_str(tpath)],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)?)),
     )
     .ok()
+    .map(|(orig, name, ts, size)| (orig, name, ts, size.max(0) as u64))
 }
 
 /// Migration: move the contents of old .trashbin into .rc-trashbin
@@ -449,6 +502,37 @@ pub(crate) fn migrate_old_trash(state: &AppState) {
         }
         let _ = fs::remove_dir(&old);
     }
+    backfill_trash_sizes(state);
+}
+
+/// One-time startup backfill for trash rows created before the size column
+/// existed. This runs at startup, never from a read request.
+fn backfill_trash_sizes(state: &AppState) {
+    let paths: Vec<String> = {
+        let conn = state.db.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare("SELECT tpath FROM trashbin WHERE size = 0") else {
+            return;
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    };
+    for raw in paths {
+        let path = PathBuf::from(&raw);
+        let size = if path.is_dir() {
+            crate::index::dir_stats(&path).0
+        } else {
+            fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+        };
+        if size == 0 {
+            continue;
+        }
+        let conn = state.db.lock().unwrap();
+        let _ = conn.execute(
+            "UPDATE trashbin SET size = ?1 WHERE tpath = ?2 AND size = 0",
+            rusqlite::params![size as i64, raw],
+        );
+    }
 }
 
 #[cfg(test)]
@@ -494,7 +578,7 @@ mod tests {
              CREATE TABLE dirs(path TEXT PRIMARY KEY, size INTEGER NOT NULL, nfiles INTEGER NOT NULL, maxmtime INTEGER NOT NULL);
              CREATE TABLE favorites(path TEXT PRIMARY KEY, fav INTEGER NOT NULL);
              CREATE TABLE fileids(path TEXT PRIMARY KEY, fid INTEGER NOT NULL);
-             CREATE TABLE trashbin(tpath TEXT PRIMARY KEY, orig TEXT NOT NULL, name TEXT NOT NULL, deleted_at INTEGER NOT NULL);",
+             CREATE TABLE trashbin(tpath TEXT PRIMARY KEY, orig TEXT NOT NULL, name TEXT NOT NULL, deleted_at INTEGER NOT NULL, size INTEGER NOT NULL DEFAULT 0);",
         )
         .unwrap();
         let state = crate::state::AppState {
@@ -527,6 +611,53 @@ mod tests {
         }
         let vdir = root.join(crate::versions::VERSIONS_DIR);
         assert_eq!(std::fs::read_dir(&vdir).unwrap().count(), 4);
+
+        // A folder gets its size stored at move time too.
+        let folder = root.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("nested.txt"), b"abc").unwrap();
+        let folder_tpath = move_to_trash(&state, "demo", &folder).unwrap();
+        entries.push(("folder".to_string(), folder_tpath));
+
+        // Listing uses the stored sizes and does not write the dirs cache.
+        let listed = super::trash_list(&state, "demo");
+        assert_eq!(listed.len(), 3);
+        for (_, _, name, _, size) in &listed {
+            let expected = if name == "folder" { 3 } else { 7 };
+            assert_eq!(*size, expected, "wrong stored size for {name}");
+        }
+        let dirs_before: i64 = state
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM dirs", [], |r| r.get(0))
+            .unwrap();
+        let file_entry = listed.iter().find(|e| e.2 == "a.txt").unwrap();
+        let (tpath, orig, name, ts, size) = file_entry;
+        let xml = super::entry_response(&state, "demo", tpath, orig, name, *ts, *size).unwrap();
+        assert!(xml.contains("<d:getcontentlength>7</d:getcontentlength>"));
+        assert!(xml.contains("<d:getcontenttype>text/plain</d:getcontenttype>"));
+        let dirs_after: i64 = state
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM dirs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dirs_before, dirs_after, "trash listing wrote dirs cache");
+        let folder_entry = listed.iter().find(|e| e.2 == "folder").unwrap();
+        let folder_xml = super::entry_response(
+            &state,
+            "demo",
+            &folder_entry.0,
+            &folder_entry.1,
+            &folder_entry.2,
+            folder_entry.3,
+            folder_entry.4,
+        )
+        .unwrap();
+        assert!(folder_xml.contains("<d:collection/>"));
+        assert!(folder_xml.contains("<d:getcontentlength>3</d:getcontentlength>"));
+        assert!(folder_xml.contains("<d:getcontenttype>httpd/unix-directory</d:getcontenttype>"));
 
         let mut headers = HeaderMap::new();
         // Basic auth for demo:test

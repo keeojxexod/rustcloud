@@ -76,9 +76,9 @@ pub(crate) fn file_id_fallback(path: &Path, root: &Path) -> u64 {
 
 pub(crate) fn file_id_of(state: &crate::state::AppState, path: &Path) -> u64 {
     let fallback = file_id_fallback(path, &state.root_of(path));
-    // Stability: the path remembers its fileid in the fileids table, so
-    // renames do not change the identifier (clients don't consider the file deleted).
-    crate::index::fileid_get_or_create(state, path, fallback)
+    // Read-only: a missing id is a stable path hash. Write paths persist ids
+    // in the index so renames can preserve them later.
+    crate::index::fileid_get(state, path).unwrap_or(fallback)
 }
 
 pub(crate) fn http_date(path: &Path) -> String {

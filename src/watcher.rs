@@ -49,8 +49,11 @@ fn file_path_event(state: &AppState, path: &Path) -> Option<FilePathEvent> {
 /// memory does not depend on the file count, updates are targeted.
 pub(crate) async fn storage_watcher(state: AppState) {
     use notify::Watcher;
+    crate::notes::init_folders(&state);
     db_init(&state);
     crate::shares::db_init(&state);
+    crate::web_api::db_init(&state);
+    crate::notes::db_init(&state);
     // One-time migrations of old directories: .trashbin -> .rc-trashbin ->
     // .rustcloud/trashbin; .rc-versions -> .rustcloud/versions.
     crate::trash::migrate_old_trash(&state);

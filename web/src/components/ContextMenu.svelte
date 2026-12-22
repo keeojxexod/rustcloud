@@ -23,27 +23,28 @@
   } = $props();
 
   let menuItems = $derived.by(() => {
-    if (!item) return [];
+    const currentItem = item;
+    if (!currentItem) return [];
     if (trash) {
       return [
         {
           label: isChecked ? 'Deselect' : 'Select',
           icon: isChecked ? CheckSquare : Square,
-          onSelect: () => onToggleSelect?.(item),
+          onSelect: () => onToggleSelect?.(currentItem),
         },
         { separator: true },
         {
           label: 'Restore',
           icon: RotateCcw,
-          disabled: !item.originalPath,
-          title: !item.originalPath ? 'The server did not provide a safe original path' : 'Restore to the original location',
-          onSelect: () => onRestore?.([item]),
+          disabled: !currentItem.originalPath,
+          title: !currentItem.originalPath ? 'The server did not provide a safe original path' : 'Restore to the original location',
+          onSelect: () => onRestore?.([currentItem]),
         },
         {
           label: 'Permanent delete',
           icon: Trash2,
           danger: true,
-          onSelect: () => onPermanentDelete?.([item]),
+          onSelect: () => onPermanentDelete?.([currentItem]),
         },
       ];
     }
@@ -51,28 +52,28 @@
       {
         label: isChecked ? 'Deselect' : 'Select',
         icon: isChecked ? CheckSquare : Square,
-        onSelect: () => onToggleSelect?.(item),
+        onSelect: () => onToggleSelect?.(currentItem),
       },
       { separator: true },
       {
-        label: item.favorite ? 'Remove favorite' : 'Add to favorites',
+        label: currentItem.favorite ? 'Remove favorite' : 'Add to favorites',
         icon: Star,
-        onSelect: () => onToggleFav?.(item),
+        onSelect: () => onToggleFav?.(currentItem),
       },
-      { label: 'Open', icon: FolderOpen, onSelect: () => onOpen?.(item) },
-      ...(!item.isDir ? [{
+      { label: 'Open', icon: FolderOpen, onSelect: () => onOpen?.(currentItem) },
+      ...(!currentItem.isDir ? [{
         label: 'Download',
         icon: Download,
-        href: fileUrl(item),
-        download: item.name,
+        href: fileUrl(currentItem),
+        download: currentItem.name,
       }] : []),
       { separator: true },
-      { label: 'Rename', icon: Pencil, onSelect: () => onRename?.(item) },
-      { label: 'Move', icon: FolderInput, onSelect: () => onMove?.(item) },
-      { label: 'Share', icon: Share2, onSelect: () => onShare?.(item) },
-      { label: 'Details', icon: Info, onSelect: () => onDetails?.(item) },
+      { label: 'Rename', icon: Pencil, onSelect: () => onRename?.(currentItem) },
+      { label: 'Move', icon: FolderInput, onSelect: () => onMove?.(currentItem) },
+      { label: 'Share', icon: Share2, onSelect: () => onShare?.(currentItem) },
+      { label: 'Details', icon: Info, onSelect: () => onDetails?.(currentItem) },
       { separator: true },
-      { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onDelete?.(item) },
+      { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onDelete?.(currentItem) },
     ];
   });
 </script>

@@ -18,6 +18,24 @@ const NOTES_DIR: &str = "Notes";
 const SUFFIXES: [&str; 3] = ["md", "txt", "markdown"];
 
 /// Notes API router: parses the path /index.php/apps/notes/api/<ver>/<...>.
+/// Create per-user Notes folders before the initial index scan, so they are
+/// indexed like any other folder and do not produce 403 on first PROPFIND.
+pub(crate) fn init_folders(state: &AppState) {
+    for root in state.user_roots.values() {
+        let _ = fs::create_dir_all(root.join(NOTES_DIR));
+    }
+}
+
+/// Startup schema. Request handlers never create tables or directories.
+pub(crate) fn db_init(state: &AppState) {
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS notes(
+             id   INTEGER PRIMARY KEY,
+             path TEXT NOT NULL UNIQUE);",
+    );
+}
+
 pub(crate) async fn router(
     State(state): State<AppState>,
     uri: Uri,
@@ -32,15 +50,6 @@ pub(crate) async fn router(
         return crate::auth::unauthorized();
     };
     let root = state.user_root(&user).join(NOTES_DIR);
-    let _ = fs::create_dir_all(&root);
-    {
-        let conn = state.db.lock().unwrap();
-        let _ = conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS notes(
-                 id   INTEGER PRIMARY KEY,
-                 path TEXT NOT NULL UNIQUE);",
-        );
-    }
 
     let path = url_decode_path(uri.path());
     let api_marker = "/apps/notes/api/";

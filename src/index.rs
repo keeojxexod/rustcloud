@@ -56,7 +56,8 @@ pub(crate) fn db_init(state: &AppState) {
              tpath      TEXT PRIMARY KEY,
              orig       TEXT NOT NULL,
              name       TEXT NOT NULL,
-             deleted_at INTEGER NOT NULL);
+             deleted_at INTEGER NOT NULL,
+             size       INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS fileids(
              path TEXT PRIMARY KEY,
              fid  INTEGER NOT NULL);
@@ -72,6 +73,7 @@ pub(crate) fn db_init(state: &AppState) {
          CREATE INDEX IF NOT EXISTS activity_user ON activity(user, id DESC);",
     )
     .expect("index: схема");
+    ensure_trash_size_column(&conn);
     #[cfg(windows)]
     normalize_db_separators(&conn);
     // Full walk — only at startup. The tree is scanned in several threads
@@ -182,6 +184,27 @@ pub(crate) fn db_init(state: &AppState) {
             let _ = stmt.execute(rusqlite::params![rp, rsize as i64, rn as i64, rm]);
         }
     }
+    // Startup is a write phase: persist stable ids for everything found on
+    // disk. Existing ids are preserved; read requests never insert ids.
+    {
+        let mut stmt = conn
+            .prepare("INSERT OR IGNORE INTO fileids(path, fid) VALUES (?1, ?2)")
+            .expect("index: prepare fileids");
+        for (p, _, _) in &files {
+            let fs_path = Path::new(p);
+            let fallback = file_id_fallback(fs_path, &state.root_of(fs_path));
+            let _ = stmt.execute(rusqlite::params![p, fallback as i64]);
+        }
+        for (p, _, _, _) in &dirs {
+            let fs_path = Path::new(p);
+            let fallback = file_id_fallback(fs_path, &state.root_of(fs_path));
+            let _ = stmt.execute(rusqlite::params![p, fallback as i64]);
+        }
+        for root in state.all_roots() {
+            let fallback = file_id_fallback(&root, &state.root_of(&root));
+            let _ = stmt.execute(rusqlite::params![path_str(&root), fallback as i64]);
+        }
+    }
     let _ = conn.execute("COMMIT", []);
     eprintln!("index: перестройка завершена за {}мс", t0.elapsed().as_millis());
     *state.db.lock().unwrap() = conn;
@@ -243,6 +266,27 @@ pub(crate) fn path_str(p: &Path) -> String {
     #[cfg(windows)]
     let s = s.replace('/', "\\");
     s
+}
+
+/// Add the trash size column to databases created by older builds.
+fn ensure_trash_size_column(conn: &rusqlite::Connection) {
+    let has_size = conn
+        .prepare("PRAGMA table_info(trashbin)")
+        .and_then(|mut stmt| {
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .collect::<Vec<_>>();
+            Ok(names)
+        })
+        .map(|names| names.iter().any(|n| n == "size"))
+        .unwrap_or(false);
+    if !has_size {
+        let _ = conn.execute(
+            "ALTER TABLE trashbin ADD COLUMN size INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+    }
 }
 
 /// One-time cleanup of index rows written with mixed separators (old Windows
@@ -341,9 +385,20 @@ pub(crate) fn all_dirs(root: &Path) -> Vec<PathBuf> {
 
 /// Apply a single FS event to the index.
 
+/// Matches the index rules: any path component starting with '.' is hidden
+/// from the index. Filesystem watcher events for such paths must not write
+/// index rows, although they may still produce client push events.
+pub(crate) fn is_hidden_index_path(path: &Path) -> bool {
+    path.components()
+        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+}
+
 pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
     use notify::EventKind;
     for path in &event.paths {
+        if is_hidden_index_path(path) {
+            continue;
+        }
         match event.kind {
             EventKind::Remove(_) => db_remove_prefix(state, path),
             EventKind::Create(_) | EventKind::Modify(_) => {
@@ -358,8 +413,17 @@ pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
                     let mut files: Vec<(String, u64, i64)> = Vec::new();
                     let mut subdirs: Vec<(String, u64, i64, i64)> = Vec::new();
                     scan_subtree(path, &mut files, &mut subdirs);
-                    for (p, size, mtime) in files {
-                        upsert_file(&conn, &state.root_of(Path::new(&p)), &p, size, mtime);
+                    for (p, size, mtime) in &files {
+                        upsert_file(&conn, &state.root_of(Path::new(p)), p, *size, *mtime);
+                    }
+                    // Persist ids on write events, never from read requests.
+                    let mut id_paths = vec![path_str(path)];
+                    id_paths.extend(files.iter().map(|(p, _, _)| p.clone()));
+                    id_paths.extend(subdirs.iter().map(|(p, _, _, _)| p.clone()));
+                    for p in id_paths {
+                        let fs_path = Path::new(&p);
+                        let fallback = file_id_fallback(fs_path, &state.root_of(fs_path));
+                        fileid_ensure_conn(&conn, &p, fallback);
                     }
                 } else {
                     update_file(state, path);
@@ -387,6 +451,8 @@ pub(crate) fn update_file(state: &AppState, path: &Path) {
         .unwrap_or(0);
     let conn = state.db.lock().unwrap();
     upsert_file(&conn, &state.root_of(path), &path_str(path), md.len(), mtime);
+    let fallback = file_id_fallback(path, &state.root_of(path));
+    fileid_ensure_conn(&conn, &path_str(path), fallback);
 }
 
 /// Insert/update a file and fix the aggregates of all ancestor folders.
@@ -506,8 +572,9 @@ pub(crate) fn folder_size(state: &AppState, dir: &Path) -> u64 {
     dir_stats_cached(state, dir).0
 }
 
-/// Folder size/file count/maxmtime: from the dirs cache; on miss — a FS walk
-/// WITHOUT holding the DB lock (otherwise all PROPFINDs and pushes hang).
+/// Folder size/file count/maxmtime: from the dirs cache; on miss — a read-only
+/// FS walk. Read requests must never write to the database; write paths maintain
+/// the cache themselves.
 pub(crate) fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) {
     let ps = path_str(dir);
     let cached: Option<(i64, i64, i64)> = read_conn(state, |conn| {
@@ -521,13 +588,7 @@ pub(crate) fn dir_stats_cached(state: &AppState, dir: &Path) -> (u64, u64, i64) 
     if let Some((s, n, m)) = cached {
         return (s.max(0) as u64, n.max(0) as u64, m);
     }
-    let stats = dir_stats(dir);
-    let conn = state.db.lock().unwrap();
-    let _ = conn.execute(
-        "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![ps, stats.0 as i64, stats.1 as i64, stats.2],
-    );
-    stats
+    dir_stats(dir)
 }
 
 /// Recursive folder walk: (size, file count, max mtime) — see dir_stats below.
@@ -625,26 +686,45 @@ pub(crate) fn favorite_move(state: &AppState, from: &Path, to: &Path) {
     );
 }
 
-/// Stable fileid: taken from the fileids table; if absent — a hash is
-/// computed and remembered (survives renames via fileid_move).
-pub(crate) fn fileid_get_or_create(state: &AppState, path: &Path, fallback: u64) -> u64 {
+/// Read a stable fileid without writing. Missing ids fall back to the stable
+/// path hash in `util::file_id_of`; write paths call `fileid_ensure` to persist
+/// them for rename stability.
+pub(crate) fn fileid_get(state: &AppState, path: &Path) -> Option<u64> {
     let ps = path_str(path);
-    let known = read_conn(state, |conn| {
+    read_conn(state, |conn| {
         conn.query_row(
             "SELECT fid FROM fileids WHERE path = ?1",
             [&ps],
             |r| r.get::<_, i64>(0),
         )
         .ok()
-    });
-    if let Some(fid) = known {
-        return fid as u64;
+    })
+    .map(|fid| fid as u64)
+}
+
+fn fileid_ensure_conn(conn: &rusqlite::Connection, ps: &str, fallback: u64) {
+    let known = conn
+        .query_row("SELECT fid FROM fileids WHERE path = ?1", [ps], |r| {
+            r.get::<_, i64>(0)
+        })
+        .ok();
+    if known.is_none() {
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO fileids(path, fid) VALUES (?1, ?2)",
+            rusqlite::params![ps, fallback as i64],
+        );
     }
+}
+
+/// Stable fileid: taken from the fileids table; if absent — a hash is
+/// computed and remembered (survives renames via fileid_move).
+pub(crate) fn fileid_get_or_create(state: &AppState, path: &Path, fallback: u64) -> u64 {
+    if let Some(fid) = fileid_get(state, path) {
+        return fid;
+    }
+    let ps = path_str(path);
     let conn = state.db.lock().unwrap();
-    let _ = conn.execute(
-        "INSERT OR REPLACE INTO fileids(path, fid) VALUES (?1, ?2)",
-        rusqlite::params![ps, fallback as i64],
-    );
+    fileid_ensure_conn(&conn, &ps, fallback);
     fallback
 }
 
@@ -896,5 +976,43 @@ mod tests {
             .unwrap();
         assert_eq!(tpath, "C:\\root\\.trash\\a.d1");
         assert_eq!(orig, "C:\\root\\docs\\a.txt");
+    }
+
+    #[test]
+    fn read_helpers_do_not_write_index() {
+        let (state, dir) = test_state("readonly");
+        db_init(&state);
+        let root = state.user_root("test");
+        let sub = root.join("newdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("a.txt");
+        std::fs::write(&file, b"abc").unwrap();
+
+        let count = |table: &str| -> i64 {
+            state
+                .db
+                .lock()
+                .unwrap()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        let dirs_before = count("dirs");
+        let fids_before = count("fileids");
+
+        let stats = dir_stats_cached(&state, &sub);
+        assert_eq!(stats.0, 3);
+        let _fid = crate::util::file_id_of(&state, &file);
+
+        assert_eq!(count("dirs"), dirs_before, "read stats wrote dirs");
+        assert_eq!(count("fileids"), fids_before, "read file id wrote fileids");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_index_paths_are_ignored() {
+        assert!(is_hidden_index_path(Path::new("C:\\root\\.rustcloud\\trashbin\\a.d1")));
+        assert!(is_hidden_index_path(Path::new("C:\\root\\.rustcloud\\versions\\a.txt.v1")));
+        assert!(is_hidden_index_path(Path::new("C:\\root\\.hidden\\a.txt")));
+        assert!(!is_hidden_index_path(Path::new("C:\\root\\docs\\a.txt")));
     }
 }

@@ -584,6 +584,9 @@ export async function listTrash(user, auth) {
     const orig =
       prop.getElementsByTagNameNS('http://nextcloud.org/ns', 'trashbin-original-location')[0]?.textContent || '';
     const size = parseInt(prop.getElementsByTagNameNS('DAV:', 'getcontentlength')[0]?.textContent || '0', 10) || 0;
+    const contentType =
+      prop.getElementsByTagNameNS('DAV:', 'getcontenttype')[0]?.textContent ||
+      (isDir ? 'httpd/unix-directory' : '');
     const delTime = parseInt(prop.getElementsByTagNameNS('http://nextcloud.org/ns', 'trashbin-deletion-time')[0]?.textContent || '0', 10) || 0;
     items.push({
       // `path` is the unique Trash entry key used by the existing selection
@@ -598,7 +601,7 @@ export async function listTrash(user, auth) {
       size,
       deletedAt: delTime ? new Date(delTime * 1000) : null,
       lastModified: null,
-      contentType: '',
+      contentType,
       fileId: '',
       favorite: false,
     });

@@ -304,7 +304,8 @@ pub(crate) async fn recent_files(
 
 // ------------------------------------------------------------------ /api/tags
 
-fn ensure_tags_table(state: &AppState) {
+/// Schema is created at startup, never from a GET request.
+pub(crate) fn db_init(state: &AppState) {
     let db = state.db.lock().unwrap();
     let _ = db.execute(
         "CREATE TABLE IF NOT EXISTS file_tags (
@@ -327,7 +328,6 @@ pub(crate) async fn tags_get(State(state): State<AppState>, headers: HeaderMap) 
     let Some(user) = check_basic_auth(&headers, &state) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    ensure_tags_table(&state);
     let db = state.db.lock().unwrap();
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
     if let Ok(mut stmt) = db.prepare("SELECT path, tag FROM file_tags WHERE user = ?1 ORDER BY tag") {
@@ -377,7 +377,6 @@ pub(crate) async fn tags_add(
     let Some(path) = authorized_tag_path(&state, &user, body.path.trim(), true) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    ensure_tags_table(&state);
     let db = state.db.lock().unwrap();
     let _ = db.execute(
         "INSERT OR IGNORE INTO file_tags(user, path, tag) VALUES(?1, ?2, ?3)",
@@ -397,7 +396,6 @@ pub(crate) async fn tags_remove(
     let Some(path) = authorized_tag_path(&state, &user, body.path.trim(), false) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    ensure_tags_table(&state);
     let db = state.db.lock().unwrap();
     let _ = db.execute(
         "DELETE FROM file_tags WHERE user = ?1 AND path = ?2 AND tag = ?3",
