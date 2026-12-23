@@ -181,6 +181,12 @@
     opacity: 1;
     pointer-events: auto;
   }
+  .rc-buf-row .rc-buf-remove {
+    opacity: 0;
+  }
+  .rc-buf-row:hover .rc-buf-remove {
+    opacity: 1;
+  }
 }
 
 /* Draw selection/focus frames above card previews and checkboxes. */
@@ -327,7 +333,7 @@ aside nav button.rc-search-input:hover {
 
 .rc-sel-bar {
   background-color: var(--sel-bar-bg);
-  border: 1px solid var(--sel-bar-border);
+  border: 1px solid var(--border-color);
   border-radius: 6px;
   color: var(--text-primary);
   box-shadow: none;

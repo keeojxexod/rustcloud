@@ -10,12 +10,15 @@
     MoreVertical,
     Copy,
     Check,
+    CheckSquare,
+    Square,
     Trash2,
     RotateCcw,
     Activity,
     Download,
     FolderInput,
     ClipboardPaste,
+    ClipboardList,
     Share2,
     X,
     FolderOpen,
@@ -86,6 +89,7 @@
   import AutoScrollbar from './components/AutoScrollbar.svelte';
   import Toasts from './components/Toasts.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
+  import FileTypeIcon from './components/FileTypeIcon.svelte';
   import MenuPopup from './components/MenuPopup.svelte';
   import SettingsModal from './components/SettingsModal.svelte';
   import ShareModal from './components/ShareModal.svelte';
@@ -190,8 +194,13 @@
     if (!(t instanceof Element)) return;
     // Controls and file rows keep their normal click/drag behavior. Empty
     // areas everywhere else can start a selection, including the side panels.
-    if (t.closest('input, button, a, select, textarea, [role="button"], [role="link"], [contenteditable="true"], [data-path]')) return;
+    if (t.closest('input, button, a, select, textarea, [role="button"], [role="link"], [contenteditable="true"], [data-path], .buffer-menu-wrap, .new-btn-wrap, .sort-menu-wrap, .filter-menu-wrap, .avatar-wrap')) return;
     if (searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || selMenuOpen || previewIndex >= 0) return;
+    bufferMenuOpen = false;
+    newMenuOpen = false;
+    sortMenuOpen = false;
+    filterMenuOpen = false;
+    userMenuOpen = false;
     const listRect = scrollContainerEl?.getBoundingClientRect();
     const inside = pointInMarqueeList(e.clientX, e.clientY, listRect);
     marqueeSession = {
@@ -436,6 +445,7 @@
   const SEARCH_PAGE_SIZE = 100;
   let searching = $state(false);
   let newMenuOpen = $state(false);
+  let bufferMenuOpen = $state(false);
   let userMenuOpen = $state(false);
   let settingsOpen = $state(false);
   let shareModalOpen = $state(false);
@@ -470,7 +480,24 @@
   let mainEl = $state(null);
 
   // Virtual clipboard for Move / Paste
-  let clipboardPaths = $state([]);
+  function loadStoredClipboard() {
+    try {
+      const raw = localStorage.getItem('rc_clipboard_items');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x.path === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+  const initialClipboard = loadStoredClipboard();
+  let clipboardItems = $state(initialClipboard);
+  let clipboardPaths = $state(initialClipboard.map((x) => x.path));
+
+  $effect(() => {
+    try {
+      localStorage.setItem('rc_clipboard_items', JSON.stringify(clipboardItems));
+    } catch {}
+  });
 
   let selectedItem = $state(null);
   let currentFolderItem = $state(null);
@@ -914,6 +941,7 @@
         settingsOpen = false;
         shareModalOpen = false;
         newMenuOpen = false;
+        bufferMenuOpen = false;
         userMenuOpen = false;
         sortMenuOpen = false;
         filterMenuOpen = false;
@@ -1047,6 +1075,7 @@
     const onDocClick = (e) => {
       if (userMenuOpen && !e.target.closest('.profile-menu-wrap')) userMenuOpen = false;
       if (newMenuOpen && !e.target.closest('.new-btn-wrap')) newMenuOpen = false;
+      if (bufferMenuOpen && !e.target.closest('.buffer-menu-wrap')) bufferMenuOpen = false;
       if (sortMenuOpen && !e.target.closest('.sort-menu-wrap')) sortMenuOpen = false;
       if (filterMenuOpen && !e.target.closest('.filter-menu-wrap')) filterMenuOpen = false;
       if (selMenuOpen && !e.target.closest('.sel-menu-wrap')) selMenuOpen = false;
@@ -1068,6 +1097,8 @@
     };
 
     window.addEventListener('keydown', onDialogKeyDownCapture, true);
+    const onWinPointerDown = (e) => { lastPointer = { x: e.clientX, y: e.clientY }; };
+    window.addEventListener('pointerdown', onWinPointerDown, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
@@ -1081,6 +1112,7 @@
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('keydown', onDialogKeyDownCapture, true);
+      window.removeEventListener('pointerdown', onWinPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
@@ -1119,7 +1151,8 @@
     inspectorOpen = false;
     userMenuOpen = false;
     checkedPaths = new Set();
-    clipboardPaths = [];
+    clearClipboard();
+    bufferMenuOpen = false;
     localStorage.removeItem('rc_user');
     localStorage.removeItem('rc_auth');
   }
@@ -1227,6 +1260,7 @@
       syncUrl('files', path, options.historyState || {});
     }
     newMenuOpen = false;
+    bufferMenuOpen = false;
     if (!preserveSelection) {
       items = [];
       checkedPaths = new Set();
@@ -1402,6 +1436,7 @@
     targetShares = [];
     itemActivity = [];
     newMenuOpen = false;
+    bufferMenuOpen = false;
     checkedPaths = new Set();
     lastCheckedPath = '';
     if (sec === 'files' || sec === 'tags') {
@@ -1579,9 +1614,99 @@
     selMenuOpen = true;
   }
 
-  function cutItems(paths) {
+  function openFileContextMenu(event, item) {
+    if (section === 'trash') {
+      selMenuOpen = false;
+      selMenuPointer = null;
+      selectItem(item);
+      contextMenu = { item, x: event.clientX, y: event.clientY };
+      return;
+    }
+
+    const isChecked = checkedPaths.has(item.path);
+    const useSelectionMenu = isChecked && checkedPaths.size > 0;
+    if (!isChecked && checkedPaths.size > 0) checkedPaths = new Set();
+    selectItem(item);
+    if (useSelectionMenu) {
+      contextMenu = { item: null, x: 0, y: 0 };
+      selMenuPointer = { x: event.clientX, y: event.clientY };
+      selMenuOpen = true;
+    } else {
+      selMenuOpen = false;
+      selMenuPointer = null;
+      contextMenu = { item, x: event.clientX, y: event.clientY };
+    }
+  }
+
+  function clearClipboard() {
+    clipboardPaths = [];
+    clipboardItems = [];
+  }
+
+  let lastPointer = { x: 0, y: 0 };
+
+  function animateFlyToBuffer(paths, fromCounter = false) {
+    const target = document.querySelector('[data-testid="buffer-button"]');
+    if (!target) return;
+    const tRect = target.getBoundingClientRect();
+    const tx = tRect.left + tRect.width / 2;
+    const ty = tRect.top + tRect.height / 2;
+    const visibleEls = [];
+    if (fromCounter === 'pointer' && lastPointer.x > 0 && lastPointer.y > 0) {
+      visibleEls.push({ r: { left: lastPointer.x - 16, top: lastPointer.y - 14, height: 28 } });
+    } else if (fromCounter === 'inspector') {
+      const btnEl = document.querySelector('[data-testid="inspector-add-to-buffer"]');
+      if (btnEl) visibleEls.push({ r: btnEl.getBoundingClientRect() });
+    } else if (fromCounter) {
+      const counterEl = document.querySelector('[data-testid="selection-panel"] .rc-sel-badge') || document.querySelector('[data-testid="selection-panel"]');
+      if (counterEl) visibleEls.push({ r: counterEl.getBoundingClientRect() });
+    } else {
+      const cRect = scrollContainerEl?.getBoundingClientRect() || { top: 0, bottom: window.innerHeight };
+      for (const p of paths) {
+        const el = document.querySelector(`[data-path="${CSS.escape(p)}"]`);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.bottom > cRect.top && r.top < cRect.bottom) {
+          const clampedTop = Math.max(cRect.top + 12, Math.min(cRect.bottom - 12, r.top + r.height / 2)) - r.height / 2;
+          visibleEls.push({ r: { left: r.left, top: clampedTop, height: r.height } });
+          if (visibleEls.length >= 4) break;
+        }
+      }
+    }
+    visibleEls.forEach(({ r }, idx) => {
+      const ghost = document.createElement('div');
+      ghost.style.cssText = `position:fixed;left:${r.left + 16}px;top:${r.top + r.height / 2 - 14}px;width:28px;height:28px;border-radius:8px;background:var(--accent);color:var(--accent-on-solid);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;opacity:0.95;z-index:200;pointer-events:none;box-shadow:0 8px 20px rgba(0,0,0,0.22);`;
+      ghost.textContent = paths.length > 1 && idx === 0 ? String(paths.length) : '';
+      document.body.appendChild(ghost);
+      const dx = tx - (r.left + 30);
+      const dy = ty - (r.top + r.height / 2);
+      const anim = ghost.animate(
+        [
+          { transform: 'translate(0, 0) scale(1)', opacity: 0.95 },
+          { transform: `translate(${dx * 0.5}px, ${dy * 0.5 - 18}px) scale(0.85)`, opacity: 0.9, offset: 0.5 },
+          { transform: `translate(${dx}px, ${dy}px) scale(0.35)`, opacity: 0 },
+        ],
+        { duration: 950, delay: idx * 80, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+      );
+      anim.onfinish = () => ghost.remove();
+    });
+  }
+
+  function cutItems(paths, fromCounter = false) {
     if (!paths || paths.length === 0) return;
+    animateFlyToBuffer(paths, fromCounter);
+    const knownItems = [...items, ...displayedItems, ...searchListItems];
     clipboardPaths = [...paths];
+    clipboardItems = clipboardPaths.map((path) => {
+      const item = knownItems.find((candidate) => candidate.path === path)
+        || (selectedItem?.path === path ? selectedItem : null)
+        || (contextMenu.item?.path === path ? contextMenu.item : null);
+      return {
+        path,
+        name: item?.name || path.split('/').filter(Boolean).pop() || path,
+        isDir: Boolean(item?.isDir),
+      };
+    });
     checkedPaths = new Set();
   }
 
@@ -1599,7 +1724,8 @@
       const results = await moveItems(user, auth, moves);
       const moved = results.filter(Boolean).length;
       const failed = results.length - moved;
-      clipboardPaths = [];
+      clearClipboard();
+      bufferMenuOpen = false;
       if (failed > 0) addToast(`Moved ${moved}, ${failed} failed`, 'error');
       else addToast(`Moved ${moved} item(s) here`, 'success');
       await loadDirectory(currentPath);
@@ -1939,6 +2065,39 @@
       items = [...items];
       selectItem(item);
       addToast(err.message, 'error');
+    }
+  }
+
+  function applyFavoriteStates(states) {
+    const update = (list) => list.map((item) => states.has(item.path)
+      ? { ...item, favorite: states.get(item.path) }
+      : item);
+    items = update(items);
+    searchListItems = update(searchListItems);
+    if (selectedItem && states.has(selectedItem.path)) {
+      selectedItem = { ...selectedItem, favorite: states.get(selectedItem.path) };
+    }
+    if (currentFolderItem && states.has(currentFolderItem.path)) {
+      currentFolderItem = { ...currentFolderItem, favorite: states.get(currentFolderItem.path) };
+    }
+  }
+
+  async function handleBulkFavorite() {
+    const targets = checkedItems;
+    if (targets.length === 0) return;
+    const favorite = !targets.every((item) => item.favorite);
+    const previous = new Map(targets.map((item) => [item.path, item.favorite]));
+    applyFavoriteStates(new Map(targets.map((item) => [item.path, favorite])));
+    const results = await Promise.allSettled(
+      targets.map((item) => toggleFavorite(user, auth, item.path, favorite)),
+    );
+    const failed = targets.filter((_, index) => results[index].status === 'rejected');
+    if (failed.length > 0) {
+      applyFavoriteStates(new Map(failed.map((item) => [item.path, previous.get(item.path)])));
+      const error = results.find((result) => result.status === 'rejected')?.reason;
+      addToast(error?.message || `Failed to update ${failed.length} item(s)`, 'error');
+    } else {
+      addToast(favorite ? 'Added to Favorites' : 'Removed from Favorites', 'info');
     }
   }
 
@@ -2381,11 +2540,55 @@
         onSelect: () => requestTrashPermanentDelete(checkedItems),
       }];
     }
-    return [
+
+    const hasSelection = checkedPaths.size > 0;
+    const targets = hasSelection ? checkedItems : selectedItem ? [selectedItem] : [];
+    const allFavorite = targets.length > 0 && targets.every((item) => item.favorite);
+    const menuItems = [
       {
-        label: 'move ...',
-        icon: FolderInput,
-        onSelect: () => cutItems(checkedPaths.size > 0 ? [...checkedPaths] : [selectedItem.path]),
+        label: hasSelection ? 'Deselect' : 'Select',
+        icon: hasSelection ? CheckSquare : Square,
+        onSelect: () => {
+          if (hasSelection) {
+            checkedPaths = new Set();
+            selectedItem = null;
+          } else if (selectedItem) {
+            const index = displayedItems.findIndex((item) => item.path === selectedItem.path);
+            toggleCheck(selectedItem.path, index >= 0 ? index : 0, false);
+          }
+        },
+      },
+      { separator: true },
+      {
+        label: allFavorite ? 'Remove favorite' : 'Add to favorites',
+        icon: Star,
+        onSelect: () => {
+          if (hasSelection) handleBulkFavorite();
+          else if (selectedItem) handleToggleFav(selectedItem);
+        },
+      },
+    ];
+
+    if (targets.some((item) => !item.isDir)) {
+      menuItems.push({
+        label: 'Download',
+        icon: Download,
+        onSelect: () => {
+          if (hasSelection) downloadSelectedItems();
+          else if (selectedItem && !selectedItem.isDir) downloadItem(selectedItem);
+        },
+      });
+    }
+
+    menuItems.push(
+      { separator: true },
+      {
+        label: 'Add to buffer',
+        icon: ClipboardList,
+        onSelect: () => {
+          const paths = hasSelection ? [...checkedPaths] : selectedItem ? [selectedItem.path] : [];
+          cutItems(paths, hasSelection);
+        },
       },
       { separator: true },
       {
@@ -2393,10 +2596,12 @@
         icon: Trash2,
         danger: true,
         onSelect: () => {
-          checkedPaths.size > 0 ? handleBulkDelete() : handleDelete(selectedItem);
+          if (hasSelection) handleBulkDelete();
+          else if (selectedItem) handleDelete(selectedItem);
         },
       },
-    ];
+    );
+    return menuItems;
   });
 
   async function downloadItem(item) {
@@ -2497,7 +2702,7 @@
 
 {#snippet commandPanel()}
         <!-- Header command panel: breadcrumbs + actions -->
-        <div class="h-[46px] px-0 flex items-center justify-between gap-2 w-full min-w-0 {previewIndex >= 0 ? 'hidden' : ''}">
+        <div class="h-[46px] px-0 flex items-center justify-between gap-2 w-full min-w-0">
               <div class="flex items-center gap-0.5 min-w-0 overflow-hidden flex-1 pl-2.5">
                 {#if section === 'files'}
                   <Breadcrumbs
@@ -2522,13 +2727,101 @@
 
               {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
                 <div class="flex items-center gap-2 shrink-0">
+                  {#if section !== 'trash'}
+                    <div class="relative buffer-menu-wrap shrink-0">
+                      <button
+                        onclick={(e) => { e.stopPropagation(); bufferMenuOpen = !bufferMenuOpen; newMenuOpen = false; }}
+                        title="Move buffer"
+                        aria-label="Buffer"
+                        aria-expanded={bufferMenuOpen}
+                        aria-haspopup="menu"
+                        data-testid="buffer-button"
+                        class="h-[28px] inline-flex items-center justify-center rounded-md text-[12.5px] font-medium cursor-pointer bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-color)] {clipboardPaths.length > 0 ? 'gap-1.5 px-2.5' : 'w-[28px]'}"
+                      >
+                        {#if clipboardPaths.length > 0}
+                          <span class="min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-on-solid)] text-[10px] font-semibold tabular-nums" data-testid="buffer-count">
+                            {clipboardPaths.length}
+                          </span>
+                          <span>Buffer</span>
+                        {:else}
+                          <ClipboardList size={14} class="text-[var(--text-secondary)]" />
+                        {/if}
+                      </button>
+                      {#if bufferMenuOpen}
+                        <div onpointerdown={(e) => e.stopPropagation()} onclick={(e) => e.stopPropagation()} class="absolute right-0 top-[32px] w-[350px] max-w-[calc(100vw-24px)] bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)] rounded-lg shadow-xl p-1.5 z-50" data-testid="buffer-menu" role="menu">
+                          <div class="flex items-center justify-between gap-2 px-1.5 pb-1.5">
+                            <span class="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">Buffer</span>
+                            {#if clipboardPaths.length > 0}
+                              <button
+                                type="button"
+                                onclick={(event) => { event.stopPropagation(); clearClipboard(); }}
+                                class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] cursor-pointer"
+                                aria-label="Clear buffer"
+                              >
+                                <X size={12} />
+                                <span>Empty buffer</span>
+                              </button>
+                            {/if}
+                          </div>
+                          {#if clipboardPaths.length === 0}
+                            <div class="px-2.5 py-4 text-center text-[12px] leading-5 text-[var(--text-secondary)]" data-testid="buffer-empty">
+                              Your buffer is empty.<br />
+                              <span class="text-[var(--text-tertiary)]">Add files or folders and they’ll be kept here.</span>
+                            </div>
+                          {:else}
+                            <div class="relative">
+                              <div class="max-h-[196px] overflow-y-auto pr-0.5 pb-1" data-testid="buffer-items">
+                                {#each clipboardItems as entry (entry.path)}
+                                  <div class="rc-buf-row rc-menu-item h-[32px] flex items-center justify-between gap-2 px-2 rounded-md text-[12.5px] text-[var(--text-primary)]" title={entry.path}>
+                                    <div class="flex items-center gap-2 min-w-0">
+                                      {#if !entry.isDir && isImage(entry) && previewCache[entry.path]}
+                                        <img src={previewCache[entry.path]} alt="" class="w-4.5 h-4.5 rounded-[3px] object-cover shrink-0" />
+                                      {:else}
+                                        <FileTypeIcon item={entry} size={15} {isImage} />
+                                      {/if}
+                                      <span class="truncate">{entry.name}</span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onclick={(e) => {
+                                        e.stopPropagation();
+                                        clipboardPaths = clipboardPaths.filter((p) => p !== entry.path);
+                                        clipboardItems = clipboardItems.filter((i) => i.path !== entry.path);
+                                      }}
+                                      title="Remove from buffer"
+                                      aria-label="Remove {entry.name} from buffer"
+                                      class="rc-buf-remove p-0.5 rounded hover:bg-[var(--bg-active)] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0 transition-opacity"
+                                    >
+                                      <X size={13} />
+                                    </button>
+                                  </div>
+                                {/each}
+                              </div>
+                            </div>
+                            <div class="mt-1 pt-1 border-t border-[var(--border-subtle)]">
+                              <button
+                                type="button"
+                                disabled={section !== 'files'}
+                                title={section === 'files' ? 'Move items to this folder' : 'Open a folder in All files to move items here'}
+                                onclick={() => { if (section === 'files') { bufferMenuOpen = false; pasteItems(); } }}
+                                class="rc-sel-btn-primary w-full h-[30px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12px] font-medium {section === 'files' ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed pointer-events-none'}"
+                              >
+                                <ClipboardPaste size={13} />
+                                <span>Move here</span>
+                              </button>
+                            </div>
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
                   {#if section === 'files'}
                     <div class="relative new-btn-wrap shrink-0">
                       <button
-                        onclick={() => (newMenuOpen = !newMenuOpen)}
+                        onclick={() => { newMenuOpen = !newMenuOpen; bufferMenuOpen = false; }}
                         title="Create or upload"
                         data-testid="new-button"
-                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12.5px] font-medium cursor-pointer {checkedPaths.size > 0 ? 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-color)]' : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)]'}"
+                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12.5px] font-medium cursor-pointer bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)]"
                       >
                         <Plus size={14} />
                         <span>New</span>
@@ -2616,50 +2909,53 @@
       />
       </div>
 
+      <div class="flex-1 min-w-0 h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden">
+        <div class="px-4 shrink-0">
+          <Topbar
+            commandPanel={commandPanel}
+            bind:searchQuery
+            {searchResults}
+            {searching}
+            {onSearchInput}
+            onOpenSearchList={openSearchResultsList}
+            onSelectSearchResult={async (res) => {
+              const fromUrl = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
+              const dir = fromUrl
+                ? (fromUrl.includes('/') ? fromUrl.slice(0, fromUrl.lastIndexOf('/')) : '')
+                : (res.subline || '').replace(/^\/+|\/+$/g, '');
+              const targetName = res.title || '';
+              const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
+              section = 'files';
+              searchOpen = false;
+              if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+              }
+              await loadDirectory(dir);
+              const found = items.find((i) => i.path === targetPath || i.name === targetName);
+              if (found) {
+                selectItem(found);
+                await tick();
+                const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
+                el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+              }
+            }}
+            onOpenMobileMenu={() => (mobileMenuOpen = true)}
+            onSwitchSection={switchSection}
+            wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
+            onOpenSearch={() => (searchOpen = true)}
+          />
+        </div>
+      <div class="flex-1 min-h-0 flex overflow-hidden">
       <main bind:this={mainEl} class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
-        <div class="files-central-panel flex-1 min-h-0 flex flex-col {previewIndex >= 0 ? 'preview-active' : ''}">
-        {#if previewIndex < 0}
-        <Topbar
-          commandPanel={commandPanel}
-          bind:searchQuery
-          {searchResults}
-          {searching}
-          {onSearchInput}
-          onOpenSearchList={openSearchResultsList}
-          onSelectSearchResult={async (res) => {
-            const fromUrl = (res.resourceUrl || '').replace(/^\/remote\.php\/dav\/files\/[^/]+\//, '');
-            const dir = fromUrl
-              ? (fromUrl.includes('/') ? fromUrl.slice(0, fromUrl.lastIndexOf('/')) : '')
-              : (res.subline || '').replace(/^\/+|\/+$/g, '');
-            const targetName = res.title || '';
-            const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
-            section = 'files';
-            searchOpen = false;
-            if (document.activeElement instanceof HTMLElement) {
-              document.activeElement.blur();
-            }
-            await loadDirectory(dir);
-            const found = items.find((i) => i.path === targetPath || i.name === targetName);
-            if (found) {
-              selectItem(found);
-              await tick();
-              const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
-              el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-            }
-          }}
-          onOpenMobileMenu={() => (mobileMenuOpen = true)}
-          onSwitchSection={switchSection}
-          wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
-          onOpenSearch={() => (searchOpen = true)}
-        />
-        {/if}
+        <div class="files-central-panel flex-1 min-h-0 flex flex-col">
 
         <div class="z-20 bg-[var(--bg-surface)] select-none shrink-0 {previewIndex >= 0 ? 'hidden' : ''}">
-            <!-- Row 2: Filters & Sort OR Selection Action Bar (exact same h-[44px], zero jump) -->
+            <!-- Row 2: filters, compact selection/move panels, flexible space, and view switch -->
             {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
-              <div class="relative h-[44px] files-central-content flex items-center justify-between gap-2 {checkedPaths.size > 0 ? 'rc-sel-bar' : ''}">
+              <div class="relative h-[44px] files-central-content flex items-center justify-between gap-2 min-w-0">
                 {#if checkedPaths.size > 0}
                   {@const activeSingle = checkedPaths.size === 1 ? checkedItems[0] : null}
+                  <div class="rc-sel-bar order-2 flex items-center gap-3 py-1 px-1.5 min-w-0 max-w-full shrink-0" data-testid="selection-panel">
                   <div class="flex items-center gap-1.5 min-w-0">
                     <button
                       onclick={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
@@ -2678,7 +2974,7 @@
                       </span>
                     {/if}
                   </div>
-                  <div class="flex items-center gap-1 shrink-0 ml-auto">
+                  <div class="flex items-center gap-1 shrink-0">
                     {#if section === 'trash'}
                       <button
                         onclick={() => restoreTrashItems(checkedItems)}
@@ -2712,7 +3008,7 @@
                           downloadZip(auth, [selectedItem.path]);
                         }
                       }}
-                      class="rc-sel-btn-primary h-[30px] sm:w-[104px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[13px] font-medium cursor-pointer"
+                      class="h-[28px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[12.5px] font-medium bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] transition-colors cursor-pointer"
                     >
                       <Download size={14} strokeWidth={1.5} />
                       <span class="hidden sm:inline">Download</span>
@@ -2737,8 +3033,9 @@
                     </div>
                     {/if}
                   </div>
-                {:else}
-                  <div class="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+                  </div>
+                {/if}
+                  <div class="flex items-center gap-2 min-w-0 shrink-0 order-1">
                     <!-- Filter menu dropdown -->
                     <div class="relative flex items-center filter-menu-wrap">
                       <button
@@ -2802,10 +3099,9 @@
                       </button>
                     </div>
                   </div>
-                {/if}
+                <div class="flex-1 min-w-0 order-3" aria-hidden="true"></div>
 
-                {#if checkedPaths.size === 0}
-                <div class="flex items-center gap-2 shrink-0 ml-auto" data-testid="view-switch">
+                <div class="flex items-center gap-2 shrink-0 ml-auto order-4" data-testid="view-switch">
                   {#if section === 'trash' && checkedPaths.size === 0 && trashItems.length > 0}
                     <button
                       type="button"
@@ -2838,7 +3134,6 @@
                     </button>
                   </div>
                 </div>
-                {/if}
 
                 {#if isBusy}
                   <div class="absolute bottom-[-1px] left-0 right-0 h-[2px] z-20 overflow-hidden pointer-events-none" role="progressbar" aria-label="Loading">
@@ -2852,7 +3147,7 @@
         <div
           bind:this={scrollContainerEl}
           onscroll={onListScroll}
-          class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 min-h-0 {previewIndex >= 0 ? 'overflow-hidden p-0' : 'overflow-y-auto'} {previewIndex < 0 && section !== 'activity' && section !== 'trash' && (checkedPaths.size > 0 || clipboardPaths.length > 0) ? 'pb-20' : ''}"
+          class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 min-h-0 {previewIndex >= 0 ? '-mx-4 overflow-hidden p-0' : 'overflow-y-auto'}"
         >
           {#if previewIndex >= 0}
             <Lightbox
@@ -3043,7 +3338,7 @@
                 onOpenFolder={openFolder}
                 onSelectItem={selectItem}
                 onDoubleClickFile={openFile}
-                onContextMenu={(e, item) => { selMenuOpen = false; selMenuPointer = null; selectItem(item); contextMenu = { item, x: e.clientX, y: e.clientY }; }}
+                onContextMenu={openFileContextMenu}
                 {isImage}
                 trash={section === 'trash'}
                 scrollContainer={scrollContainerEl}
@@ -3065,7 +3360,7 @@
                 onOpenFolder={openFolder}
                 onSelectItem={selectItem}
                 onDoubleClickFile={openFile}
-                onContextMenu={(e, item) => { selMenuOpen = false; selMenuPointer = null; selectItem(item); contextMenu = { item, x: e.clientX, y: e.clientY }; }}
+                onContextMenu={openFileContextMenu}
                 {isImage}
                 trash={section === 'trash'}
                 scrollContainer={scrollContainerEl}
@@ -3097,29 +3392,6 @@
         </div>
         <AutoScrollbar scrollContainer={scrollContainerEl} trackContainer={mainEl} active={isScrolling} zIndex={30} />
 
-        <!-- Move buffer: shown after Move/Cut until Move here or X. -->
-        {#if section !== 'activity' && section !== 'trash' && clipboardPaths.length > 0}
-          <div data-testid="move-tray" class="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 h-[44px] max-w-[calc(100%-32px)] px-3.5 rounded-xl rc-move-buffer border border-[var(--accent)] flex items-center gap-2.5 text-[12.5px] select-none">
-            <button
-              onclick={() => { clipboardPaths = []; }}
-              title="Clear move buffer"
-              aria-label="Clear move buffer"
-              class="rc-sel-btn-close h-[28px] w-[26px] flex items-center justify-center rounded-[6px] cursor-pointer shrink-0"
-            >
-              <X size={15} strokeWidth={1.75} />
-            </button>
-            <span class="font-semibold whitespace-nowrap shrink-0">
-              Moving {clipboardPaths.length} items
-            </span>
-            <button
-              onclick={pasteItems}
-              class="rc-sel-btn-primary ml-1 h-[30px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[13px] font-medium cursor-pointer"
-            >
-              <ClipboardPaste size={13} />
-              <span>Move here</span>
-            </button>
-          </div>
-        {/if}
       </main>
 
       {#if inspectorOpen && section !== 'shares' && section !== 'activity'}
@@ -3160,7 +3432,7 @@
           {isImage}
           {fileUrl}
           onDownloadZip={(it) => downloadZip(auth, [it.path])}
-          onMove={(it) => cutItems([it.path])}
+          onMove={(it) => cutItems([it.path], previewIndex >= 0 ? 'inspector' : false)}
           onToggleFav={handleToggleFav}
           onRename={handleRename}
           onAddTag={addTag}
@@ -3174,6 +3446,8 @@
         />
         {/if}
       {/if}
+      </div>
+      </div>
     </div>
   </div>
 
@@ -3258,18 +3532,23 @@
     x={contextMenu.x}
     y={contextMenu.y}
     isChecked={contextMenu.item ? checkedPaths.has(contextMenu.item.path) : false}
+    checkedCount={checkedPaths.size}
+    allCheckedFavorite={checkedItems.length > 0 && checkedItems.every((i) => i.favorite)}
     {fileUrl}
     onToggleSelect={(item) => {
       const idx = displayedItems.findIndex((i) => i.path === item.path);
       toggleCheck(item.path, idx >= 0 ? idx : 0, false);
     }}
     onToggleFav={handleToggleFav}
+    onBulkFavorite={handleBulkFavorite}
     onOpen={(item) => (item.isDir ? openFolder(item) : openFile(item))}
     onRename={(item) => { selectItem(item); renamingPath = item.path; }}
-    onMove={(item) => cutItems([item.path])}
+    onMove={(item) => cutItems([item.path], 'pointer')}
+    onBulkMove={() => cutItems([...checkedPaths], 'pointer')}
     onShare={(item) => { selectItem(item); openShareModal(item); }}
     onDetails={(item) => { selectItem(item); openDetailsModal(item); }}
     onDelete={handleDelete}
+    onBulkDelete={handleBulkDelete}
     onRestore={restoreTrashItems}
     onPermanentDelete={requestTrashPermanentDelete}
     trash={section === 'trash'}

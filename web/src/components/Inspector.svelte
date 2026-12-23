@@ -1,6 +1,6 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { Star, Download, Copy, Check, Trash2, X, Plus, Share2, FolderInput, MoreVertical, RotateCcw, Activity, History, UserRound, LoaderCircle } from 'lucide-svelte';
+  import { Star, Download, Copy, Check, Trash2, X, Plus, Share2, ClipboardList, MoreVertical, RotateCcw, Activity, History, UserRound, LoaderCircle } from 'lucide-svelte';
   import { formatBytes, formatDate, formatDateTime, formatSizeParts } from '../lib/api.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import MenuPopup from './MenuPopup.svelte';
@@ -388,12 +388,13 @@
       <div class="flex items-center gap-1.5 pt-1" data-testid="inspector-command-bar">
         <button
           type="button"
+          data-testid="inspector-add-to-buffer"
           onclick={() => onMove?.(selectedItem)}
-          title="Move"
+          title="Add to buffer"
           class="h-7 px-2.5 inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-[12px] font-medium cursor-pointer"
         >
-          <FolderInput size={13} strokeWidth={1.5} />
-          <span>Move</span>
+          <ClipboardList size={13} strokeWidth={1.5} />
+          <span>Add to buffer</span>
         </button>
         <div class="relative">
           <button

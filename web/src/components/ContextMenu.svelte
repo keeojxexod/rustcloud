@@ -1,5 +1,5 @@
 <script>
-  import { CheckSquare, Square, Star, FolderOpen, Download, Pencil, FolderInput, Share2, Info, Trash2, RotateCcw } from 'lucide-svelte';
+  import { CheckSquare, Square, Star, FolderOpen, Download, Pencil, ClipboardList, Share2, Info, Trash2, RotateCcw } from 'lucide-svelte';
   import MenuPopup from './MenuPopup.svelte';
 
   let {
@@ -7,15 +7,20 @@
     y = 0,
     item = null,
     isChecked = false,
+    checkedCount = 0,
+    allCheckedFavorite = false,
     fileUrl,
     onToggleSelect,
     onToggleFav,
+    onBulkFavorite,
     onOpen,
     onRename,
     onMove,
+    onBulkMove,
     onShare,
     onDetails,
     onDelete,
+    onBulkDelete,
     onRestore,
     onPermanentDelete,
     trash = false,
@@ -26,7 +31,26 @@
     const currentItem = item;
     if (!currentItem) return [];
     if (trash) {
+      if (checkedCount > 0) {
       return [
+        {
+          label: isChecked ? 'Deselect' : 'Select',
+          icon: isChecked ? CheckSquare : Square,
+          onSelect: () => onToggleSelect?.(currentItem),
+        },
+        { separator: true },
+        {
+          label: allCheckedFavorite ? 'Remove favorite' : 'Add to favorites',
+          icon: Star,
+          onSelect: () => onBulkFavorite?.(),
+        },
+        { separator: true },
+        { label: 'Add to buffer', icon: ClipboardList, onSelect: () => onBulkMove?.() },
+        { separator: true },
+        { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onBulkDelete?.() },
+      ];
+    }
+    return [
         {
           label: isChecked ? 'Deselect' : 'Select',
           icon: isChecked ? CheckSquare : Square,
@@ -46,6 +70,25 @@
           danger: true,
           onSelect: () => onPermanentDelete?.([currentItem]),
         },
+      ];
+    }
+    if (checkedCount > 0) {
+      return [
+        {
+          label: isChecked ? 'Deselect' : 'Select',
+          icon: isChecked ? CheckSquare : Square,
+          onSelect: () => onToggleSelect?.(currentItem),
+        },
+        { separator: true },
+        {
+          label: allCheckedFavorite ? 'Remove favorite' : 'Add to favorites',
+          icon: Star,
+          onSelect: () => onBulkFavorite?.(),
+        },
+        { separator: true },
+        { label: 'Add to buffer', icon: ClipboardList, onSelect: () => onBulkMove?.() },
+        { separator: true },
+        { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onBulkDelete?.() },
       ];
     }
     return [
@@ -69,7 +112,7 @@
       }] : []),
       { separator: true },
       { label: 'Rename', icon: Pencil, onSelect: () => onRename?.(currentItem) },
-      { label: 'Move', icon: FolderInput, onSelect: () => onMove?.(currentItem) },
+      { label: 'Add to buffer', icon: ClipboardList, onSelect: () => onMove?.(currentItem) },
       { label: 'Share', icon: Share2, onSelect: () => onShare?.(currentItem) },
       { label: 'Details', icon: Info, onSelect: () => onDetails?.(currentItem) },
       { separator: true },

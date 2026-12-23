@@ -233,7 +233,7 @@
         aria-label={currentItem.favorite ? 'Remove from favorites' : 'Add to favorites'}
         data-testid="breadcrumb-favorite"
         onclick={() => onToggleFavorite?.(currentItem)}
-        class="h-6 w-6 inline-flex items-center justify-center rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 transition-opacity {currentItem.favorite || hovered || renamingPath ? 'opacity-100' : 'opacity-0 pointer-events-none'}"
+        class="h-[28px] w-[28px] inline-flex items-center justify-center rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 transition-opacity {currentItem.favorite || hovered || renamingPath ? 'opacity-100' : 'opacity-0 pointer-events-none'}"
       >
         <Star size={14} fill={currentItem.favorite ? 'currentColor' : 'none'} class={currentItem.favorite ? 'text-[var(--text-secondary)]/55' : 'text-[var(--text-tertiary)]/35'} />
       </button>
@@ -243,7 +243,7 @@
         aria-label="Share current folder"
         data-testid="share-current-folder"
         onclick={() => onShare?.(currentItem)}
-        class="h-6 w-6 inline-flex items-center justify-center rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 {currentItemShared ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}"
+        class="h-[28px] w-[28px] inline-flex items-center justify-center rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 {currentItemShared ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}"
       >
         <Share2 size={14} strokeWidth={1.5} />
       </button>

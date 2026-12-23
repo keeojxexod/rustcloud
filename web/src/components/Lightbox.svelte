@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
-  import { Download, ChevronLeft, ChevronRight, X } from 'lucide-svelte';
+  import { Download, ChevronLeft, ChevronRight, ArrowLeft, X } from 'lucide-svelte';
 
   let {
     items = [],
@@ -195,27 +195,18 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       onclick={(e) => e.stopPropagation()}
-      class="absolute top-0 left-0 right-0 h-12 px-4 flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
+      class="absolute top-0 left-0 right-0 h-12 px-2.5 flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
     >
       <div class="flex items-center gap-3 min-w-0 flex-1 h-8">
-        <nav aria-label="File path" class="flex items-center min-w-0 overflow-hidden h-8">
-          {#each breadcrumbs as crumb, index}
-            {#if index > 0}
-              <ChevronRight size={12} class="text-white/35 shrink-0" />
-            {/if}
-            {#if crumb.ellipsis}
-              <span class="px-1 text-white/45 shrink-0 h-8 inline-flex items-center">...</span>
-            {:else if crumb.isFile}
-              <span class="rc-preview-current max-w-[220px] truncate font-medium text-white/90 h-8 inline-flex items-center">{crumb.name}</span>
-            {:else}
-              <button
-                type="button"
-                onclick={(e) => { e.stopPropagation(); onOpenFolder?.(crumb.path); }}
-                class="rc-preview-breadcrumb max-w-[180px] truncate px-1.5 h-8 inline-flex items-center rounded-md text-white/70 cursor-pointer"
-              >{crumb.name}</button>
-            {/if}
-          {/each}
-        </nav>
+        <button
+          type="button"
+          onclick={onClose}
+          title="Back"
+          aria-label="Back"
+          class="rc-preview-close h-8 w-8 rounded-md bg-white/10 hover:bg-white/20 inline-flex items-center justify-center cursor-pointer shrink-0"
+        >
+          <ArrowLeft size={16} />
+        </button>
         {#if counterTotal > 1}
           <span class="text-white/50 text-[13px] tabular-nums shrink-0 h-8 inline-flex items-center">{currentIndex + 1} / {counterTotal}</span>
         {/if}
