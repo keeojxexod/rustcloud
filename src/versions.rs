@@ -48,18 +48,6 @@ fn version_file(state: &AppState, user: &str, current: &Path, ts: u64) -> PathBu
     versions_root(state, user).join(format!("{}.v{}", rel.display(), ts))
 }
 
-fn rel_of_version(state: &AppState, user: &str, vpath: &Path) -> Option<String> {
-    let s = path_str(vpath);
-    let base = path_str(&versions_root(state, user));
-    let rest = s.strip_prefix(&base)?.trim_start_matches('\\').trim_start_matches('/');
-    let dot = rest.rfind(".v")?;
-    if rest[dot + 2..].chars().all(|c| c.is_ascii_digit()) {
-        Some(rest[..dot].to_string())
-    } else {
-        None
-    }
-}
-
 /// Save the file's current content as a version (before overwrite/deletion).
 pub(crate) fn save(state: &AppState, user: &str, current: &Path) {
     save_impl(state, user, current, true);
@@ -145,6 +133,26 @@ fn list_versions(state: &AppState, user: &str, current: &Path) -> Vec<(u64, u64,
     out
 }
 
+/// Move a version directory tree without scanning unrelated files.
+fn move_version_tree(source: &Path, destination: &Path) {
+    if source == destination || destination.starts_with(source) {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(source) else { return };
+    for entry in rd.flatten() {
+        let src = entry.path();
+        let dst = destination.join(entry.file_name());
+        if src.is_dir() {
+            move_version_tree(&src, &dst);
+        } else {
+            if let Some(parent) = dst.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::rename(src, dst);
+        }
+    }
+}
+
 /// On MOVE/rename, move the versions of a file or a folder subtree.
 pub(crate) fn move_versions(state: &AppState, user: &str, from: &Path, to: &Path) {
     let root = state.user_root(user);
@@ -153,37 +161,26 @@ pub(crate) fn move_versions(state: &AppState, user: &str, from: &Path, to: &Path
         _ => return,
     };
     let vroot = versions_root(state, user);
-    fn scan_matching(state: &AppState, user: &str, sub: &Path, rel_from: &str) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        if let Ok(rd) = fs::read_dir(sub) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    out.extend(scan_matching(state, user, &p, rel_from));
-                } else if rel_of_version(state, user, &p)
-                    .map(|r| r.starts_with(rel_from) && (r.len() == rel_from.len() || r[rel_from.len()..].starts_with('\\') || r[rel_from.len()..].starts_with('/')))
-                    .unwrap_or(false)
-                {
-                    out.push(p);
-                }
-            }
-        }
-        out
-    }
-    for vp in scan_matching(state, user, &vroot, &rel_from) {
-        let Some(rel) = rel_of_version(state, user, &vp) else { continue };
-        // Keep the ".v<ts>" suffix: rel_of_version returns the path WITHOUT it.
-        // "v.txt.v123" -> "v-renamed.txt.v123", not "v-renamed.txt" (otherwise
-        // versions after renaming are lost/broken).
+    let from_name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let to_name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+
+    // A file has versions only beside its mirrored path. Reading that one
+    // directory avoids scanning the whole versions tree for every MOVE.
+    for (_, _, vp) in list_versions(state, user, from) {
         let fname = vp.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let from_name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Some(suffix) = fname.strip_prefix(&from_name) else { continue };
-        let new_rel = format!("{}{}", rel, suffix).replacen(&rel_from, &rel_to, 1);
-        let dst = vroot.join(&new_rel);
+        // Keep the ".v<timestamp>" suffix when renaming the version.
+        let dst = vroot.join(&rel_to).with_file_name(format!("{}{}", to_name, suffix));
         if let Some(parent) = dst.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let _ = fs::rename(&vp, &dst);
+        let _ = fs::rename(vp, dst);
+    }
+
+    // A folder can have versions for any descendant. Only its mirrored
+    // subtree needs to be walked, not every other file in the user's versions.
+    if to.is_dir() {
+        move_version_tree(&vroot.join(&rel_from), &vroot.join(&rel_to));
     }
 }
 
@@ -472,7 +469,7 @@ pub(crate) async fn handler(
 
 #[cfg(test)]
 mod tests {
-    use super::{prune, save, save_impl, valid_restore_destination, VERSIONS_DIR};
+    use super::{move_versions, prune, save, save_impl, valid_restore_destination, VERSIONS_DIR};
     use crate::state::AppState;
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -553,6 +550,43 @@ mod tests {
         let left = remaining(&state, &current);
         assert_eq!(left.len(), 20);
         assert_eq!(left[0], 105); // versions 100..104 were evicted
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_versions_only_moves_the_target_file_or_folder_tree() {
+        let (state, dir) = test_state("move-targeted", 0);
+        let root = state.user_root("demo");
+        let vroot = root.join(VERSIONS_DIR);
+        let from = root.join("old/file.txt");
+        let to = root.join("new/file.txt");
+        std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(&from, b"current").unwrap();
+        std::fs::create_dir_all(vroot.join("old")).unwrap();
+        std::fs::write(vroot.join("old/file.txt.v100"), b"old").unwrap();
+        std::fs::write(vroot.join("old/sibling.txt.v100"), b"sibling").unwrap();
+
+        move_versions(&state, "demo", &from, &to);
+
+        assert!(!vroot.join("old/file.txt.v100").exists());
+        assert!(vroot.join("new/file.txt.v100").exists());
+        assert!(vroot.join("old/sibling.txt.v100").exists());
+
+        let folder_from = root.join("old-folder");
+        let folder_to = root.join("new-folder");
+        std::fs::create_dir_all(&folder_to).unwrap();
+        std::fs::create_dir_all(vroot.join("old-folder/sub")).unwrap();
+        std::fs::create_dir_all(vroot.join("unrelated")).unwrap();
+        std::fs::write(vroot.join("old-folder/sub/file.txt.v101"), b"nested").unwrap();
+        std::fs::write(vroot.join("old-folder/other.txt.v102"), b"other").unwrap();
+        std::fs::write(vroot.join("unrelated/file.txt.v103"), b"unrelated").unwrap();
+
+        move_versions(&state, "demo", &folder_from, &folder_to);
+
+        assert!(vroot.join("new-folder/sub/file.txt.v101").exists());
+        assert!(vroot.join("new-folder/other.txt.v102").exists());
+        assert!(vroot.join("unrelated/file.txt.v103").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

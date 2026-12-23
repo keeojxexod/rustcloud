@@ -111,6 +111,30 @@ function parsePropfind(xmlText, user, currentPath, includeSelf = false) {
   return { items, quotaUsed, quotaAvailable };
 }
 
+export async function listFavorites(user, auth) {
+  const cleanUser = encodeURIComponent(user);
+  const res = await fetch(`/remote.php/dav/files/${cleanUser}/`, {
+    method: 'SEARCH',
+    headers: {
+      Authorization: auth,
+      'Content-Type': 'application/xml',
+    },
+    body: `<?xml version="1.0"?>
+<d:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:basicsearch>
+    <d:select><d:prop><oc:favorite/></d:prop></d:select>
+    <d:from><d:scope><d:href>/remote.php/dav/files/${cleanUser}/</d:href></d:scope></d:from>
+    <d:where><d:eq><d:prop><oc:favorite/></d:prop><d:literal>1</d:literal></d:eq></d:where>
+  </d:basicsearch>
+</d:searchrequest>`,
+  });
+  if (!res.ok && res.status !== 207) {
+    throw new Error(`Favorites search failed: ${res.status}`);
+  }
+  const xml = await res.text();
+  return parsePropfind(xml, user, '', false).items;
+}
+
 export async function createFolder(user, auth, folderPath) {
   const clean = folderPath.replace(/^\/+|\/+$/g, '').split('/').map(encodeURIComponent).join('/');
   const res = await fetch(`/remote.php/dav/files/${encodeURIComponent(user)}/${clean}/`, {
@@ -166,6 +190,57 @@ export async function moveItem(user, auth, fromPath, toPath) {
   if (!res.ok && res.status !== 201 && res.status !== 204) {
     throw new Error(`Move failed: ${res.status}`);
   }
+}
+
+function normalizedMovePath(path) {
+  return path.replace(/^\/+|\/+$/g, '').replace(/\\/g, '/');
+}
+
+function movePathContains(parent, child) {
+  const normalizedParent = normalizedMovePath(parent);
+  const normalizedChild = normalizedMovePath(child);
+  return normalizedParent === ''
+    || normalizedChild === normalizedParent
+    || normalizedChild.startsWith(`${normalizedParent}/`);
+}
+
+export async function moveItems(user, auth, moves, concurrency = 8) {
+  const results = new Array(moves.length).fill(false);
+  const groups = new Map();
+  moves.forEach((move, index) => {
+    // Overwrite:F is a check-then-act operation on the server. Keep moves
+    // targeting the same name ordered instead of racing to overwrite it.
+    const key = normalizedMovePath(move.toPath).toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(index);
+  });
+  const hasOverlappingPaths = moves.some((move, index) => moves.some((other, otherIndex) =>
+    index !== otherIndex && (
+      movePathContains(move.fromPath, other.toPath)
+      || movePathContains(other.fromPath, move.toPath)
+    )
+  ));
+  const groupsToRun = hasOverlappingPaths
+    ? [moves.map((_, index) => index)]
+    : [...groups.values()];
+  let nextGroup = 0;
+  const worker = async () => {
+    while (nextGroup < groupsToRun.length) {
+      const group = groupsToRun[nextGroup++];
+      for (const index of group) {
+        const { fromPath, toPath } = moves[index];
+        try {
+          await moveItem(user, auth, fromPath, toPath);
+          results[index] = true;
+        } catch {
+          results[index] = false;
+        }
+      }
+    }
+  };
+  const workerCount = Math.min(Math.max(1, concurrency), groupsToRun.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
 }
 
 export async function toggleFavorite(user, auth, itemPath, fav) {
@@ -263,15 +338,16 @@ export async function fetchRecentFiles(auth, limit = 50) {
   const res = await fetch(`/api/recent?limit=${limit}`, {
     headers: { Authorization: auth },
   });
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`Failed to load recent files (HTTP ${res.status})`);
   const data = await res.json();
-  return (data || []).map((e) => ({
+  if (!Array.isArray(data)) throw new Error('Invalid recent files response');
+  return data.map((e) => ({
     name: e.name,
     path: e.path,
     isDir: !!e.isDir,
     size: e.size || 0,
     lastModified: e.lastModified ? new Date(e.lastModified * 1000) : null,
-    contentType: '',
+    contentType: e.contentType || '',
     fileId: '',
     favorite: false,
   }));

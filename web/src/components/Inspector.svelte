@@ -507,7 +507,7 @@
         </div>
       {/if}
 
-      {#if !selectedItem.isDir && selectedItem.fileId}
+      {#if !selectedItem.isDir && selectedItem.fileId && (versionsLoading || restoreLoading || versionsError || fileVersions.length > 1)}
         <div class="border-t border-[var(--border-subtle)] mt-2 pt-5 flex flex-col gap-2" data-testid="file-versions">
           <div class="flex items-center justify-between">
             <span class="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">

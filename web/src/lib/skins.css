@@ -234,6 +234,17 @@
   height: 0;
 }
 
+/* The move buffer follows the theme surface with a restrained accent shadow. */
+.rc-move-buffer {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+[data-theme="dark"] .rc-move-buffer {
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
 /* Guaranteed crisp hover/active highlight on floating action bar buttons */
 .rc-bar-btn {
   transition: background-color 120ms ease, transform 80ms ease;
@@ -304,12 +315,12 @@
   border-color: var(--border-color) !important;
 }
 
-/* Sidebar sections get a darker hover; the search field stays white with a gray border. */
+/* Sidebar sections and search use theme-aware surfaces. */
 aside nav button:not(.rc-search-input):hover {
   background-color: var(--bg-active) !important;
 }
 aside nav button.rc-search-input:hover {
-  background-color: #FFFFFF !important;
+  background-color: var(--bg-surface) !important;
   border-color: var(--border-color) !important;
   box-shadow: none !important;
 }
@@ -405,18 +416,7 @@ aside nav button.rc-search-input:hover {
   background: color-mix(in srgb, var(--text-tertiary) 70%, transparent);
 }
 
-/* The left sidebar keeps a light, readable surface in every theme. */
+/* Sidebar colors follow the active theme. */
 .rc-sidebar-surface {
-  --bg-sidebar: #FFFFFF;
-  --bg-surface: #FFFFFF;
-  --bg-subtle: #F5F5F5;
-  --bg-hover: #F3F4F6;
-  --bg-active: #ECECEC;
-  --text-primary: #1F1D1A;
-  --text-secondary: #5E5953;
-  --text-tertiary: #7A746D;
-  --text-active: #1F1D1A;
-  --border-color: #E8E5DF;
-  --border-subtle: #F2EFEA;
-  background-color: #FFFFFF;
+  background-color: var(--bg-sidebar);
 }

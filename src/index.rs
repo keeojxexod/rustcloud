@@ -383,6 +383,40 @@ pub(crate) fn all_dirs(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Update a directory's etag without rescanning its subtree. File events
+/// update size/count through `upsert_file`; a missing row is the only case
+/// that needs a full fallback scan.
+fn touch_dir(state: &AppState, path: &Path) {
+    let mtime = fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let ps = path_str(path);
+    let exists = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row("SELECT 1 FROM dirs WHERE path = ?1", [&ps], |_| Ok(()))
+            .is_ok()
+    };
+    if !exists {
+        let (size, nfiles, maxmtime) = dir_stats(path);
+        let conn = state.db.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO dirs(path, size, nfiles, maxmtime) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![ps, size as i64, nfiles as i64, maxmtime],
+        );
+        adjust_dirs(&conn, &state.root_of(path), path, 0, 0, maxmtime);
+        return;
+    }
+    let conn = state.db.lock().unwrap();
+    let _ = conn.execute(
+        "UPDATE dirs SET maxmtime = MAX(maxmtime, ?1) WHERE path = ?2",
+        rusqlite::params![mtime, ps],
+    );
+    adjust_dirs(&conn, &state.root_of(path), path, 0, 0, mtime);
+}
+
 /// Apply a single FS event to the index.
 
 /// Matches the index rules: any path component starting with '.' is hidden
@@ -403,6 +437,10 @@ pub(crate) fn apply_event(state: &AppState, event: &notify::Event) {
             EventKind::Remove(_) => db_remove_prefix(state, path),
             EventKind::Create(_) | EventKind::Modify(_) => {
                 if path.is_dir() {
+                    if matches!(event.kind, EventKind::Modify(_)) {
+                        touch_dir(state, path);
+                        continue;
+                    }
                     // New folder: register it and all files inside.
                     let conn = state.db.lock().unwrap();
                     let (size, nfiles, maxmtime) = dir_stats(path);
@@ -679,10 +717,20 @@ pub(crate) fn favorite_set(state: &AppState, path: &Path, fav: bool) {
 /// On rename/move — move the favorite flag along with the file.
 
 pub(crate) fn favorite_move(state: &AppState, from: &Path, to: &Path) {
+    let fs = path_str(from);
+    let ts = path_str(to);
+    let escaped = fs.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let pattern_bs = format!("{escaped}\\\\%");
+    let pattern_fs = format!("{escaped}/%");
     let conn = state.db.lock().unwrap();
     let _ = conn.execute(
         "UPDATE OR REPLACE favorites SET path = ?2 WHERE path = ?1",
-        [path_str(from), path_str(to)],
+        rusqlite::params![fs, ts],
+    );
+    let _ = conn.execute(
+        "UPDATE OR REPLACE favorites SET path = ?2 || substr(path, length(?1) + 1)
+         WHERE path LIKE ?3 ESCAPE '\\' OR path LIKE ?4 ESCAPE '\\'",
+        rusqlite::params![fs, ts, pattern_bs, pattern_fs],
     );
 }
 
@@ -828,6 +876,27 @@ mod tests {
         assert!(favorite_get(&state, &p), "читатель должен видеть коммит писателя");
         favorite_set(&state, &p, false);
         assert!(!favorite_get(&state, &p));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn favorite_move_preserves_nested_favorites() {
+        let (state, dir) = test_state("favorite-move");
+        db_init(&state);
+        let root = state.user_root("test");
+        let from = root.join("old-folder");
+        let to = root.join("new-folder");
+        let child = from.join("nested.txt");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(&child, "data").unwrap();
+        favorite_set(&state, &from, true);
+        favorite_set(&state, &child, true);
+
+        favorite_move(&state, &from, &to);
+
+        assert!(favorite_get(&state, &to));
+        assert!(favorite_get(&state, &to.join("nested.txt")));
+        assert!(!favorite_get(&state, &child));
         let _ = fs::remove_dir_all(&dir);
     }
 

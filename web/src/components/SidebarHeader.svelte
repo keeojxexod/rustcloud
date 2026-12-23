@@ -9,7 +9,7 @@
   } = $props();
 </script>
 
-<div class="rc-sidebar-surface hidden md:flex items-center w-full h-[54px] shrink-0 {sidebarExpanded ? 'justify-between px-3.5' : 'justify-center px-1'} bg-white border-r border-[var(--border-subtle)]/55 transition-all duration-200">
+<div class="rc-sidebar-surface hidden md:flex items-center w-full h-[54px] shrink-0 {sidebarExpanded ? 'justify-between px-3.5' : 'justify-center px-1'} bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)]/55 transition-all duration-200">
   {#if sidebarExpanded}
     <button
       type="button"

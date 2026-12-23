@@ -334,6 +334,23 @@ Offline mode intentionally disables editing because changes cannot be applied wi
 
 **Constraints:** do not implement the entire Talk application. Official Nextcloud web Talk, PHP Talk integration, calls, WebRTC, HPB, TURN, and signaling are out of scope. Do not start this task without separate authorization.
 
+### Task 13: Isolate file history after trash and recreation with the same name
+
+**Status:** deferred; backlog only, no implementation requested.
+
+**Goal:** ensure that deleting a file to Trash and creating a new file with the same name does not attach the deleted file's per-file activity or versions to the new file.
+
+**Required work:**
+
+- Give each file creation a stable, unique identity instead of deriving identity only from its path.
+- Preserve the deleted file's identity while it is in Trash and keep its history associated with that identity.
+- Store and query versions and per-file activity by file identity rather than by path or a reusable path hash.
+- Handle restore, rename, permanent delete, and creation of a replacement file without history leakage or data loss.
+- Migrate existing database records and version files, or provide an explicit compatibility strategy for existing data.
+- Add regression tests for create → Trash → recreate with the same name, restore, rename, and permanent deletion.
+
+**Constraints:** do not implement this backlog item without separate authorization. Global activity may retain historical events; per-file activity and versions for a newly created file must be isolated.
+
 ---
 
 ## Definition of done for all tasks

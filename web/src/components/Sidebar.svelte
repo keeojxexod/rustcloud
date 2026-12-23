@@ -61,7 +61,7 @@
 {/if}
 
 <aside
-  class="rc-sidebar-surface fixed inset-y-0 left-0 z-50 w-[224px] {expanded ? 'md:w-[224px]' : 'md:w-[58px]'} h-full md:h-auto md:flex-1 md:min-h-0 bg-white border-r border-[var(--border-subtle)]/55 flex flex-col select-none transition-all duration-200 md:static md:translate-x-0 md:z-auto shrink-0 {mobileOpen
+  class="rc-sidebar-surface fixed inset-y-0 left-0 z-50 w-[224px] {expanded ? 'md:w-[224px]' : 'md:w-[58px]'} h-full md:h-auto md:flex-1 md:min-h-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)]/55 flex flex-col select-none transition-all duration-200 md:static md:translate-x-0 md:z-auto shrink-0 {mobileOpen
     ? 'translate-x-0 shadow-2xl'
     : '-translate-x-full'}"
 >

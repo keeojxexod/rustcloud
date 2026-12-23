@@ -242,6 +242,8 @@ pub(crate) struct RecentEntry {
     pub size: u64,
     #[serde(rename = "lastModified")]
     pub last_modified: u64,
+    #[serde(rename = "contentType")]
+    pub content_type: &'static str,
 }
 
 pub(crate) fn collect_recent(root: &Path, limit: usize) -> Vec<RecentEntry> {
@@ -268,12 +270,14 @@ pub(crate) fn collect_recent(root: &Path, limit: usize) -> Vec<RecentEntry> {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
+                let content_type = crate::util::guess_mime(&name);
                 out.push(RecentEntry {
                     name,
                     path: rel,
                     is_dir: false,
                     size: md.len(),
                     last_modified: ts,
+                    content_type,
                 });
             }
         }
@@ -503,6 +507,7 @@ mod tests {
 
         let all = collect_recent(&base, 10);
         assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|e| e.content_type == "text/plain"));
         assert!(!all.iter().any(|e| e.path.contains(".rustcloud")));
         assert_eq!(collect_recent(&base, 1).len(), 1);
 

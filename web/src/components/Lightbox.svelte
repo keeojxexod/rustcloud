@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { Download, ChevronLeft, ChevronRight, X } from 'lucide-svelte';
 
   let {
@@ -12,8 +12,10 @@
     fullImageCache = {},
     inline = false,
     isImage = () => false,
+    isVideo = () => false,
     getFileUrl,
     onLoadFull,
+    onLoadVideo,
     onDownload,
     onChangeIndex,
     onOpenFolder,
@@ -31,6 +33,12 @@
     item && isImageItem ? (fullImageCache[item.path] || previewCache[item.path] || '') : ''
   );
   let isLoadingFull = $derived(item && isImageItem ? !fullImageCache[item.path] : false);
+  let isVideoItem = $derived(item ? isVideo(item) : false);
+  let videoUrl = $state('');
+  let videoLoading = $state(false);
+  let videoError = $state(false);
+  let activeVideoUrl = '';
+  let videoRequest = 0;
   let fileExtension = $derived(item
     ? (item.name.includes('.') ? item.name.split('.').pop()?.toUpperCase() || 'FILE' : 'FILE')
     : '');
@@ -94,6 +102,48 @@
     }
   });
 
+  $effect(() => {
+    const currentItem = item;
+    const currentPath = currentItem?.path;
+    const request = ++videoRequest;
+    if (activeVideoUrl) {
+      URL.revokeObjectURL(activeVideoUrl);
+      activeVideoUrl = '';
+    }
+    videoUrl = '';
+    videoError = false;
+    if (!currentItem || !isVideoItem) {
+      videoLoading = false;
+      return;
+    }
+    videoLoading = true;
+    Promise.resolve(onLoadVideo?.(currentItem))
+      .then((url) => {
+        if (request !== videoRequest || item?.path !== currentPath) {
+          if (url) URL.revokeObjectURL(url);
+          return;
+        }
+        videoLoading = false;
+        if (url) {
+          activeVideoUrl = url;
+          videoUrl = url;
+        } else {
+          videoError = true;
+        }
+      })
+      .catch(() => {
+        if (request === videoRequest) {
+          videoLoading = false;
+          videoError = true;
+        }
+      });
+  });
+
+  onDestroy(() => {
+    videoRequest += 1;
+    if (activeVideoUrl) URL.revokeObjectURL(activeVideoUrl);
+  });
+
   function handleDownload(event) {
     event.stopPropagation();
     if (onDownload) {
@@ -118,8 +168,12 @@
 
   function onKey(e) {
     if (!item) return;
-    if (e.key === 'Escape') onClose();
-    else if (e.key === 'ArrowLeft') prev();
+    if (e.key === 'Escape') {
+      onClose();
+      return;
+    }
+    if (e.target?.closest?.('video, input, textarea, [contenteditable="true"]')) return;
+    if (e.key === 'ArrowLeft') prev();
     else if (e.key === 'ArrowRight') next();
   }
 </script>
@@ -213,6 +267,21 @@
         {:else}
           <div class="text-white/60 text-sm">Loading image...</div>
         {/if}
+      {:else if isVideoItem && videoUrl}
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video
+          src={videoUrl}
+          controls
+          preload="metadata"
+          playsinline
+          aria-label={item.name}
+          onclick={(e) => e.stopPropagation()}
+          class={inline ? 'w-full h-full object-contain p-4 pt-16' : 'w-[88vw] h-[80vh] object-contain rounded-md bg-black'}
+        >
+          Your browser does not support video.
+        </video>
+      {:else if isVideoItem && videoLoading}
+        <div class="text-white/60 text-sm">Loading video...</div>
       {:else}
         <a
           href={downloadUrl}
@@ -222,7 +291,7 @@
           class="w-44 h-52 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 flex flex-col items-center justify-center gap-3 p-4 text-center cursor-pointer"
         >
           <div class="px-3 py-2 rounded-md bg-white/10 text-white/85 text-lg font-semibold tracking-wider">
-            {fileExtension}
+            {isVideoItem && videoError ? 'Unavailable' : fileExtension}
           </div>
           <div class="max-w-full truncate text-white/50 hover:text-white text-xs" title={item.name}>{item.name}</div>
         </a>
