@@ -17,6 +17,7 @@
 
 mod auth;
 mod activity;
+mod avatar;
 mod config;
 mod dav;
 mod index;
@@ -57,7 +58,7 @@ use push::ws_handler;
 use state::{AppState, PushPayload};
 use watcher::storage_watcher;
 use shares::{shares_create, shares_delete, shares_list};
-use web::{app_icon_svg, avatar, heartbeat, index, log_requests, photos_albums, preview, status_php, web_asset};
+use web::{app_icon_svg, heartbeat, index, log_requests, photos_albums, preview, status_php, web_asset};
 use util::init_etag_salt;
 
 /// One-time migration from the old layout (files next to the binary / in the
@@ -409,9 +410,11 @@ async fn main() {
         // navigation
         .route("/ocs/v1.php/core/navigation/apps", get(navigation_apps))
         .route("/ocs/v2.php/core/navigation/apps", get(navigation_apps))
-        // Avatar: 200 image/png stub (as the real server generates).
-        .route("/remote.php/dav/avatars/{*rest}", get(avatar))
-        .route("/index.php/avatar/{*rest}", get(avatar))
+        // User avatars: generated default or the authenticated user's custom image.
+        .route("/remote.php/dav/avatars/{*rest}", get(avatar::get))
+        .route("/index.php/avatar/{*rest}", get(avatar::get))
+        .route("/index.php/avatar", post(avatar::upload).delete(avatar::delete))
+        .route("/index.php/avatar/", post(avatar::upload).delete(avatar::delete))
         .route("/index.php/core/preview", get(preview))
         // Yaga/Neon and other clients request previews as preview.png.
         .route("/index.php/core/preview.png", get(preview))
