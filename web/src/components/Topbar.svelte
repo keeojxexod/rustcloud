@@ -56,6 +56,7 @@
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
+      e.stopPropagation();
       if (activeIdx >= 0 && searchResults[activeIdx]) {
         onSelectSearchResult?.(searchResults[activeIdx]);
         searchFocused = false;

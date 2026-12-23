@@ -37,6 +37,7 @@
     Video,
     Archive,
     FileText,
+    Search,
   } from 'lucide-svelte';
   import './lib/skins.css';
   import {
@@ -390,9 +391,13 @@
   let loginLoading = $state(false);
 
   let currentPath = $state('');
+  let dropTargetLabel = $derived(currentPath ? `/${currentPath}` : 'All files (/)');
+  let routeReady = $state(false);
+  let routeSequence = 0;
   let section = $state('files'); // 'files' | 'recent' | 'favorites' | 'tags' | 'shares' | 'activity' | 'search'
   let typeFilter = $state('all'); // all | folders | images | audio | video | archives | docs
-  let viewMode = $state('list'); // 'list' | 'grid'
+  const storedViewMode = localStorage.getItem('rc_view_mode');
+  let viewMode = $state(storedViewMode === 'grid' ? 'grid' : 'list'); // 'list' | 'grid'
   let sidebarExpanded = $state(true);
   let inspectorOpen = $state(false);
   let selMenuOpen = $state(false);
@@ -402,6 +407,13 @@
   let searchOpen = $state(false);
 
   let items = $state([]);
+  let recentFiles = $state([]);
+  let recentLoading = $state(true);
+  let recentRequest = 0;
+  let recentRequestActive = false;
+  let recentLoaded = false;
+  let recentOwner = '';
+  let recentClientUpdated = false;
   let trashItems = $state([]);
   let quotaUsed = $state(0);
   let quotaAvailable = $state(0);
@@ -456,8 +468,19 @@
   let sortMenuOpen = $state(false);
   let filterMenuOpen = $state(false);
 
-  let sortBy = $state('name');
-  let sortDir = $state('asc');
+  const storedSortBy = localStorage.getItem('rc_sort_by');
+  const storedSortDir = localStorage.getItem('rc_sort_dir');
+  let sortBy = $state(['name', 'date', 'size', 'originalPath'].includes(storedSortBy) ? storedSortBy : 'name');
+  let sortDir = $state(storedSortDir === 'desc' || storedSortDir === 'asc' ? storedSortDir : 'asc');
+
+  $effect(() => {
+    localStorage.setItem('rc_view_mode', viewMode);
+  });
+
+  $effect(() => {
+    localStorage.setItem('rc_sort_by', sortBy);
+    localStorage.setItem('rc_sort_dir', sortDir);
+  });
   let tagsMap = $state(JSON.parse(localStorage.getItem('rc_tags') || '{}'));
   let selectedTag = $state('');
   let tagFolders = $derived.by(() => {
@@ -513,6 +536,7 @@
   let previewCache = $state({});
   let fullImageCache = $state({});
   let previewIndex = $state(-1);
+  let dragDropAllowed = $derived(section === 'files' && previewIndex < 0);
   let draggingOver = $state(false);
   let dragCounter = 0;
   let uploadQueue = $state([]); // [{ id, name, percent, status: 'pending' | 'uploading' | 'done' | 'error' }]
@@ -695,17 +719,27 @@
     };
   });
 
-  function syncUrl(sec, path, state = {}, file = null, query = '') {
+  function syncUrl(sec, path, state = {}, file = null, query = '', replace = false) {
     const clean = path ? path.split('/').map(encodeURIComponent).join('/') : '';
     const params = new URLSearchParams();
     if (file) params.set('file', file);
-    if (query) params.set('q', query);
+    if (query || sec === 'search') params.set('q', query);
+    if (sec === 'files' || sec === 'search') {
+      params.set('sort', sortBy);
+      params.set('dir', sortDir);
+      params.set('type', typeFilter);
+      params.set('view', viewMode);
+    }
     const queryString = params.toString();
     const hash = sec === 'files'
       ? `#/files${clean ? `/${clean}` : ''}${queryString ? `?${queryString}` : ''}`
       : `#/${sec}${queryString ? `?${queryString}` : ''}`;
     if (window.location.hash !== hash) {
-      history.pushState({ ...state }, '', hash);
+      if (replace) {
+        history.replaceState({ ...(history.state || {}), ...state }, '', hash);
+      } else {
+        history.pushState({ ...state }, '', hash);
+      }
     }
   }
 
@@ -744,6 +778,16 @@
   }
 
   async function applyHashRoute(fromHistory = false) {
+    const sequence = ++routeSequence;
+    routeReady = false;
+    try {
+      await applyHashRouteInternal(fromHistory);
+    } finally {
+      if (sequence === routeSequence) routeReady = true;
+    }
+  }
+
+  async function applyHashRouteInternal(fromHistory = false) {
     const previousSection = section;
     const previousPath = currentPath;
     const raw = (window.location.hash || '').replace(/^#\/?/, '');
@@ -753,6 +797,16 @@
     const params = new URLSearchParams(query);
     const filePath = params.get('file') || '';
     const routeSearchQuery = params.get('q') || '';
+    if (route === 'search' || route === 'files' || route.startsWith('files/')) {
+      const routeSort = params.get('sort');
+      const routeDirection = params.get('dir');
+      const routeType = params.get('type');
+      const routeView = params.get('view');
+      if (['name', 'date', 'size'].includes(routeSort)) sortBy = routeSort;
+      if (['asc', 'desc'].includes(routeDirection)) sortDir = routeDirection;
+      if (FILE_TYPE_FILTERS.some((filter) => filter.id === routeType)) typeFilter = routeType;
+      if (['list', 'grid'].includes(routeView)) viewMode = routeView;
+    }
     const openRouteFile = (list) => {
       const item = filePath ? list.find((entry) => entry.path === filePath && !entry.isDir) : null;
       if (item) openFile(item, { updateUrl: false });
@@ -767,6 +821,9 @@
         restorePath,
         updateUrl: !fromHistory && !filePath,
       });
+      if (!result?.file && path && section === 'files' && currentPath === path && currentFolderItem?.path === path) {
+        addRecentItem(currentFolderItem);
+      }
       if (result?.file) {
         const file = result.file;
         const parentPath = file.path.includes('/')
@@ -787,6 +844,7 @@
       const p = route.slice('files/'.length).split('/').map(decodeURIComponent).join('/');
       await loadFilesRoute(p);
     } else if (route === 'search') {
+      if (previewIndex >= 0) closeImagePreview(false);
       section = 'search';
       searchOpen = false;
       searchQuery = routeSearchQuery;
@@ -846,6 +904,7 @@
   }
 
   function blockMainWindowKeys(e) {
+    if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]')) return;
     const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || previewIndex >= 0;
     if (!modalOpen || e.key === 'Escape') return;
     e.preventDefault();
@@ -1055,6 +1114,7 @@
       } else if (section === 'files' && e.key === 'Backspace' && currentPath) {
         e.preventDefault();
         const parent = currentPath.includes('/') ? currentPath.slice(0, currentPath.lastIndexOf('/')) : '';
+        addRecentItem({ path: parent, isDir: true });
         loadDirectory(parent);
       }
     };
@@ -1341,11 +1401,30 @@
     }
   }
 
+  function addRecentItem(item) {
+    const path = item?.path || '';
+    if (!path) return;
+    const entry = {
+      ...item,
+      path,
+      name: item.name || path.split('/').filter(Boolean).pop() || path,
+      isDir: !!item.isDir,
+      lastModified: item.lastModified || new Date(),
+    };
+    recentClientUpdated = true;
+    recentFiles = [
+      entry,
+      ...recentFiles.filter((recent) => recent.path !== path),
+    ].slice(0, 60);
+    if (section === 'recent') items = recentFiles;
+  }
+
   function openFolder(item) {
     if (section === 'trash') {
       selectItem(item);
       return;
     }
+    addRecentItem(item);
     const fromFiles = section === 'files';
     const fromPath = currentPath;
     if (fromFiles && item.isDir && isParentPath(fromPath, item.path)) {
@@ -1360,6 +1439,8 @@
   }
 
   function navigateFromBreadcrumb(path) {
+    if (previewIndex >= 0) closeImagePreview(false);
+    addRecentItem({ path, isDir: true });
     const restorePath = history.state?.openedFromFolder
       ? childPathFromParent(path, currentPath)
       : null;
@@ -1375,6 +1456,7 @@
 
   function openPreviewFolder(path) {
     closeImagePreview(false);
+    addRecentItem({ path, isDir: true });
     section = 'files';
     loadDirectory(path);
   }
@@ -1388,6 +1470,8 @@
       selectItem(item);
       return;
     }
+    addRecentItem(item);
+    ensurePreview(item);
     inspectorOpen = true;
     const idx = previewItems.findIndex((i) => i.path === item.path);
     previewIndex = idx >= 0 ? idx : 0;
@@ -1471,18 +1555,8 @@
         sortBy = 'date';
         sortDir = 'desc';
       }
-      loading = true;
-      try {
-        const recent = await fetchRecentFiles(auth, 60);
-        if (sequence === directoryLoadSequence && section === sec) items = recent;
-      } catch (err) {
-        if (sequence === directoryLoadSequence && section === sec) {
-          errorMsg = err.message;
-          addToast(err.message, 'error');
-        }
-      } finally {
-        if (sequence === directoryLoadSequence && section === sec) loading = false;
-      }
+      items = recentFiles;
+      loading = false;
     } else if (sec === 'shares' || sec === 'shared_others' || sec === 'shared_me') {
       loading = true;
       try {
@@ -1799,12 +1873,31 @@
     return Array.from(event.dataTransfer?.types || []).includes('Files');
   }
 
+  function onFileDragEnter(event) {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    dragCounter += 1;
+    draggingOver = true;
+  }
+
+  function onFileDragOver(event) {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = dragDropAllowed ? 'copy' : 'none';
+  }
+
+  function onFileDragLeave() {
+    if (!draggingOver) return;
+    dragCounter = Math.max(0, dragCounter - 1);
+    if (dragCounter === 0) draggingOver = false;
+  }
+
   async function handleDrop(e) {
-    if (section === 'trash') return;
+    if (!hasFileDrag(e)) return;
     e.preventDefault();
     dragCounter = 0;
     draggingOver = false;
-    if (!hasFileDrag(e)) return;
+    if (!dragDropAllowed) return;
     const dtItems = e.dataTransfer?.items;
     if (!dtItems || dtItems.length === 0) {
       handleUploadFiles(e.dataTransfer?.files);
@@ -2298,6 +2391,11 @@
   let searchTimer;
   let searchSequence = 0;
   let searchError = $state('');
+  function openSearchDialog() {
+    searchOpen = true;
+    if (searchQuery.trim()) onSearchInput();
+  }
+
   function onSearchInput() {
     clearTimeout(searchTimer);
     const q = searchQuery.trim();
@@ -2355,6 +2453,13 @@
       favorite: false,
     };
   }
+
+  const searchDialogItems = $derived(
+    searchResults.map((res) => ({
+      ...res,
+      ...(res.resourceUrl ? mapSearchResult(res) : res),
+    })),
+  );
 
   function loadSearchMoreIfNeeded() {
     const el = scrollContainerEl;
@@ -2464,11 +2569,30 @@
   }
 
   function openSearchResultsList() {
+    if (previewIndex >= 0) closeImagePreview(false);
     searchOpen = false;
     section = 'search';
     selectedItem = null;
     checkedPaths = new Set();
     lastCheckedPath = '';
+    syncUrl('search', '', {}, null, searchQuery.trim());
+  }
+
+  function handleSearchPageKeydown(event) {
+    event.stopPropagation();
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    event.currentTarget.blur();
+    tick().then(() => {
+      const firstRow = scrollContainerEl?.querySelector('[data-path]');
+      if (firstRow instanceof HTMLElement) {
+        firstRow.focus({ preventScroll: true });
+        const item = displayedItems.find((entry) => entry.path === firstRow.dataset.path);
+        if (item) selectItem(item);
+      } else {
+        scrollContainerEl?.focus({ preventScroll: true });
+      }
+    });
   }
 
   $effect(() => {
@@ -2493,6 +2617,15 @@
     untrack(() => loadSearchResultsPage({ reset: true, query, sort, direction, type }));
   });
 
+  $effect(() => {
+    if (!routeReady || !auth || !user || previewIndex >= 0) return;
+    if (section === 'files') {
+      syncUrl('files', currentPath, {}, null, '', true);
+    } else if (section === 'search' && !searchOpen) {
+      syncUrl('search', '', {}, null, searchQuery.trim(), true);
+    }
+  });
+
   function isImage(item) {
     return item.contentType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg|tiff?|avif|heic|heif|ico)$/i.test(item.name);
   }
@@ -2508,9 +2641,50 @@
     return `/remote.php/dav/files/${encodeURIComponent(user)}/${clean}`;
   }
 
-  let recentItems = $derived(
-    [...items].sort((a, b) => (b.lastModified?.getTime() || 0) - (a.lastModified?.getTime() || 0))
-  );
+  let recentItems = $derived([...recentFiles]);
+
+  async function loadRecentFiles() {
+    if (!auth || !user || recentRequestActive) return;
+    const request = ++recentRequest;
+    const requestUser = user;
+    const requestAuth = auth;
+    recentRequestActive = true;
+    recentLoading = true;
+    try {
+      const recent = await fetchRecentFiles(requestAuth, 60);
+      if (request !== recentRequest || requestUser !== user || requestAuth !== auth) return;
+      if (recentClientUpdated) {
+        const paths = new Set(recentFiles.map((entry) => entry.path));
+        recentFiles = [
+          ...recentFiles,
+          ...recent.filter((entry) => !paths.has(entry.path)),
+        ].slice(0, 60);
+      } else {
+        recentFiles = recent;
+      }
+      if (section === 'recent') items = recentFiles;
+    } catch {} finally {
+      if (request === recentRequest) {
+        recentRequestActive = false;
+        recentLoaded = true;
+        recentLoading = false;
+      }
+    }
+  }
+
+  $effect(() => {
+    const owner = auth && user ? `${user}:${auth}` : '';
+    if (recentOwner !== owner) {
+      recentOwner = owner;
+      recentRequest += 1;
+      recentRequestActive = false;
+      recentLoaded = false;
+      recentLoading = true;
+      recentClientUpdated = false;
+      recentFiles = [];
+    }
+    if (owner && !recentLoaded) loadRecentFiles();
+  });
 
   let displayedItems = $derived.by(() => {
     let list = section === 'trash' ? trashItems : section === 'search' ? searchListItems : items;
@@ -2719,6 +2893,19 @@
                     onToggleFavorite={handleToggleFav}
                     onShare={openShareModal}
                   />
+                {:else if section === 'search'}
+                  <div class="relative flex-1 min-w-0 w-full">
+                    <Search size={14} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)] pointer-events-none" />
+                    <input
+                      type="text"
+                      bind:value={searchQuery}
+                      placeholder="Search files and folders..."
+                      aria-label="Search results"
+                      data-testid="search-page-input"
+                      onkeydown={handleSearchPageKeydown}
+                      class="w-full h-[30px] pl-8 pr-3 rounded-md bg-transparent border border-[var(--border-color)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none hover:bg-[var(--bg-surface)] hover:border-[var(--border-color)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent)] select-text"
+                    />
+                  </div>
                 {:else}
                   <span class="text-[14.5px] px-0 py-1.5 whitespace-nowrap {(breadcrumbs().length === 0 && !selectedTag) ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}">
                     {sectionTitle}
@@ -2871,18 +3058,7 @@
     role="application"
     onpointerdown={onMarqueeDown}
     onkeydowncapture={blockMainWindowKeys}
-    ondragenter={(e) => { if (section === 'trash' || !hasFileDrag(e)) return; e.preventDefault(); dragCounter++; draggingOver = true; }}
-    ondragover={(e) => { if (section === 'trash' || !hasFileDrag(e)) return; e.preventDefault(); }}
-    ondragleave={() => { if (!draggingOver) return; if (section === 'trash') { dragCounter = 0; draggingOver = false; return; } dragCounter = Math.max(0, dragCounter - 1); if (dragCounter === 0) draggingOver = false; }}
-    ondrop={handleDrop}
   >
-    {#if draggingOver}
-      <div class="fixed inset-2 z-[70] rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent)]/10 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 pointer-events-none">
-        <Upload size={36} class="text-[var(--accent)]" />
-        <span class="text-[15px] font-semibold text-[var(--accent)]">Drop files to upload</span>
-      </div>
-    {/if}
-
     <div class="flex-1 min-h-0 w-full max-w-[1312px] mx-auto border-x border-[var(--border-subtle)]/55 flex overflow-hidden">
       <div class="flex flex-col shrink-0 w-0 min-h-0 {sidebarExpanded ? 'md:w-[224px]' : 'md:w-[58px]'}">
         <SidebarHeader
@@ -2901,7 +3077,7 @@
         bind:userMenuOpen
         onSwitchSection={switchSection}
         onCloseMobile={() => (mobileMenuOpen = false)}
-        onOpenSearch={() => (searchOpen = true)}
+        onOpenSearch={openSearchDialog}
         onOpenSettings={() => {
           userMenuOpen = false;
           settingsOpen = true;
@@ -2930,29 +3106,32 @@
                 : (res.subline || '').replace(/^\/+|\/+$/g, '');
               const targetName = res.title || '';
               const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
+              const isDir = res.isDir || res.resourceType === 'collection';
+              const folderPath = res.path || mapSearchResult(res).path || targetPath;
+              if (previewIndex >= 0) closeImagePreview(false);
               section = 'files';
               searchOpen = false;
               if (document.activeElement instanceof HTMLElement) {
                 document.activeElement.blur();
               }
+              if (isDir) {
+                addRecentItem({ path: folderPath, isDir: true });
+                await loadDirectory(folderPath);
+                return;
+              }
               await loadDirectory(dir);
               const found = items.find((i) => i.path === targetPath || i.name === targetName);
-              if (found) {
-                selectItem(found);
-                await tick();
-                const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
-                el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-              }
+              if (found) openFile(found);
             }}
             onOpenMobileMenu={() => (mobileMenuOpen = true)}
             onSwitchSection={switchSection}
             wide={inspectorOpen && section !== 'shares' && section !== 'activity'}
-            onOpenSearch={() => (searchOpen = true)}
+            onOpenSearch={openSearchDialog}
           />
         </div>
       <div class="flex-1 min-h-0 flex overflow-hidden">
       <main bind:this={mainEl} class="flex-1 min-w-0 w-full h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden relative">
-        <div class="files-central-panel flex-1 min-h-0 flex flex-col">
+        <div class="files-central-panel flex-1 min-h-0 flex flex-col {previewIndex >= 0 ? 'preview-active' : ''}">
 
         <div class="z-20 bg-[var(--bg-surface)] select-none shrink-0 {previewIndex >= 0 ? 'hidden' : ''}">
             <!-- Row 2: filters, compact selection/move panels, flexible space, and view switch -->
@@ -3150,9 +3329,19 @@
         </div>
 
         <div
+          class="relative flex-1 min-h-0 flex"
+          role="region"
+          aria-label="File list"
+          ondragenter={onFileDragEnter}
+          ondragover={onFileDragOver}
+          ondragleave={onFileDragLeave}
+          ondrop={handleDrop}
+        >
+        <div
           bind:this={scrollContainerEl}
           onscroll={onListScroll}
-          class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 min-h-0 {previewIndex >= 0 ? '-mx-4 overflow-hidden p-0' : 'overflow-y-auto'}"
+          tabindex="-1"
+          class="rc-scroll-hover {isScrolling ? 'rc-scrolling' : ''} flex-1 min-h-0 {previewIndex >= 0 ? 'overflow-hidden p-0 bg-black' : 'overflow-y-auto'}"
         >
           {#if previewIndex >= 0}
             <Lightbox
@@ -3346,6 +3535,7 @@
                 onContextMenu={openFileContextMenu}
                 {isImage}
                 trash={section === 'trash'}
+                showPath={section === 'search'}
                 scrollContainer={scrollContainerEl}
               />
             {:else}
@@ -3392,6 +3582,18 @@
               </div>
             {/if}
           {/if}
+          {/if}
+        </div>
+          {#if draggingOver}
+            <div class="absolute inset-2 z-30 rounded-xl border-2 border-dashed {dragDropAllowed ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-[var(--border-color)] bg-[var(--bg-surface)]/95'} backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 pointer-events-none">
+              <Upload size={36} class={dragDropAllowed ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'} />
+              <span class="text-[15px] font-semibold {dragDropAllowed ? 'text-[var(--accent)]' : 'text-[var(--text-primary)]'}">
+                {dragDropAllowed ? `Drop files to upload to ${dropTargetLabel}` : 'You cannot drop files in this view'}
+              </span>
+              {#if !dragDropAllowed}
+                <span class="text-[12.5px] text-[var(--text-secondary)]">Open All files to upload files.</span>
+              {/if}
+            </div>
           {/if}
         </div>
         </div>
@@ -3460,7 +3662,12 @@
     open={searchOpen}
     bind:searchQuery
     {searchResults}
+    resultItems={searchDialogItems}
     {recentItems}
+    recentLoading={recentLoading}
+    {previewCache}
+    {isImage}
+    onEnsurePreview={ensurePreview}
     {searching}
     {searchError}
     {onSearchInput}
@@ -3472,21 +3679,33 @@
         : (res.subline || '').replace(/^\/+|\/+$/g, '');
       const targetName = res.title || '';
       const targetPath = targetName ? (dir ? `${dir}/${targetName}` : targetName) : fromUrl;
+      const isDir = res.isDir || res.resourceType === 'collection';
+      const folderPath = res.path || mapSearchResult(res).path || targetPath;
+      if (previewIndex >= 0) closeImagePreview(false);
       section = 'files';
       searchOpen = false;
+      if (isDir) {
+        addRecentItem({ path: folderPath, isDir: true });
+        await loadDirectory(folderPath);
+        return;
+      }
       await loadDirectory(dir);
       const found = items.find((i) => i.path === targetPath || i.name === targetName);
-      if (found) {
-        selectItem(found);
-        await tick();
-        const el = document.querySelector(`[data-path="${CSS.escape(found.path)}"]`);
-        el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }
+      if (found) openFile(found);
     }}
-    onSelectRecent={(item) => {
+    onSelectRecent={async (item) => {
       searchOpen = false;
-      if (item.isDir) openFolder(item);
-      else selectItem(item);
+      if (previewIndex >= 0) closeImagePreview(false);
+      if (item.isDir) {
+        openFolder(item);
+        return;
+      }
+      const path = item.path || '';
+      const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+      section = 'files';
+      await loadDirectory(dir);
+      const found = items.find((entry) => entry.path === path || entry.name === item.name) || item;
+      if (found) openFile(found);
     }}
     onClose={() => (searchOpen = false)}
   />

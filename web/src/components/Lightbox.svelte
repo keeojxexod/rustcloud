@@ -23,15 +23,15 @@
   } = $props();
 
   let viewportWidth = $state(1280);
+  let loadedFullPath = $state('');
   const LOAD_MORE_THRESHOLD = 10;
   let lastLoadMoreIndex = -1;
 
   let item = $derived(currentIndex >= 0 && currentIndex < items.length ? items[currentIndex] : null);
   let counterTotal = $derived(totalItems === undefined ? items.length : totalItems);
   let isImageItem = $derived(item ? isImage(item) : false);
-  let displayUrl = $derived(
-    item && isImageItem ? (fullImageCache[item.path] || previewCache[item.path] || '') : ''
-  );
+  let previewUrl = $derived(item && isImageItem ? (previewCache[item.path] || '') : '');
+  let fullUrl = $derived(item && isImageItem ? (fullImageCache[item.path] || '') : '');
   let isLoadingFull = $derived(item && isImageItem ? !fullImageCache[item.path] : false);
   let isVideoItem = $derived(item ? isVideo(item) : false);
   let videoUrl = $state('');
@@ -188,14 +188,14 @@
     role="dialog"
     tabindex="-1"
     class={inline
-      ? 'relative w-full h-full min-h-0 bg-black/92 flex flex-col items-center justify-center z-0 select-none overflow-hidden'
-      : 'fixed inset-0 bg-black/92 flex flex-col items-center justify-center z-50 select-none'}
+      ? 'relative w-full h-full min-h-0 bg-black flex flex-col items-center justify-center z-0 select-none overflow-hidden'
+      : 'fixed inset-0 bg-black flex flex-col items-center justify-center z-50 select-none'}
   >
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       onclick={(e) => e.stopPropagation()}
-      class="absolute top-0 left-0 right-0 h-12 px-2.5 flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
+      class="absolute top-0 left-0 right-0 h-12 {inline ? 'px-[26px]' : 'px-2.5'} flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
     >
       <div class="flex items-center gap-3 min-w-0 flex-1 h-8">
         <button
@@ -238,7 +238,7 @@
       <button
         onclick={(e) => { e.stopPropagation(); prev(); }}
         title="Previous (←)"
-        class="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+        class="absolute {inline ? 'left-[26px]' : 'left-3'} top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
       >
         <ChevronLeft size={22} />
       </button>
@@ -246,18 +246,33 @@
 
     {#key item.path}
       {#if isImageItem}
-        {#if displayUrl}
-          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-          <img
-            src={displayUrl}
-            alt={item.name}
-            onclick={(e) => e.stopPropagation()}
-            onkeydown={(e) => e.stopPropagation()}
-            class={inline ? 'w-full h-full object-contain p-4 pt-16' : 'w-[88vw] h-[80vh] object-contain rounded-md'}
-          />
-        {:else}
-          <div class="text-white/60 text-sm">Loading image...</div>
-        {/if}
+        <div class="relative {inline ? 'w-full h-full min-h-0' : 'w-[88vw] h-[80vh]'} flex items-center justify-center">
+          {#if !previewUrl && (!fullUrl || loadedFullPath !== item.path)}
+            <div class="text-white/60 text-sm">Loading image...</div>
+          {/if}
+          {#if previewUrl}
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+            <img
+              src={previewUrl}
+              alt={item.name}
+              onclick={(e) => e.stopPropagation()}
+              onkeydown={(e) => e.stopPropagation()}
+              class="absolute inset-0 w-full h-full object-contain {inline ? 'p-4 pt-16' : 'rounded-md'}"
+            />
+          {/if}
+          {#if fullUrl}
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+            <img
+              src={fullUrl}
+              alt=""
+              aria-hidden="true"
+              onclick={(e) => e.stopPropagation()}
+              onkeydown={(e) => e.stopPropagation()}
+              onload={() => (loadedFullPath = item.path)}
+              class="absolute inset-0 w-full h-full object-contain {inline ? 'p-4 pt-16' : 'rounded-md'} transition-opacity duration-300 {loadedFullPath === item.path ? 'opacity-100' : 'opacity-0'}"
+            />
+          {/if}
+        </div>
       {:else if isVideoItem && videoUrl}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
@@ -293,7 +308,7 @@
       <button
         onclick={(e) => { e.stopPropagation(); next(); }}
         title="Next (→)"
-        class="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+        class="absolute {inline ? 'right-[26px]' : 'right-3'} top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
       >
         <ChevronRight size={22} />
       </button>

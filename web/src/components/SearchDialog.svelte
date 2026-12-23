@@ -1,5 +1,5 @@
 <script>
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { Search, Clock, X } from 'lucide-svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import AutoScrollbar from './AutoScrollbar.svelte';
@@ -9,7 +9,12 @@
     open = false,
     searchQuery = $bindable(''),
     searchResults = [],
+    resultItems = [],
     recentItems = [],
+    recentLoading = false,
+    previewCache = {},
+    isImage = () => false,
+    onEnsurePreview,
     searching = false,
     searchError = '',
     onSearchInput,
@@ -33,10 +38,20 @@
     return showViewAll ? [{ viewAll: true }, ...items] : items;
   });
 
+  function resultItem(res, idx) {
+    return resultItems[idx] || {
+      ...res,
+      name: res.title || res.subline || '',
+      isDir: res.resourceType === 'collection',
+    };
+  }
+
   $effect(() => {
     if (open) {
       activeIndex = 0;
       hoverIndex = -1;
+      const items = searchQuery.trim() ? resultItems : recentItems.slice(0, 10);
+      untrack(() => items.forEach((item) => onEnsurePreview?.(item)));
       setTimeout(() => inputEl?.focus(), 20);
     }
   });
@@ -94,6 +109,7 @@
       moveActive(-1);
     } else if (e.key === 'Enter' && activeList.length > 0) {
       e.preventDefault();
+      e.stopImmediatePropagation();
       openActive();
     }
   }
@@ -124,24 +140,29 @@
           bind:this={inputEl}
           type="text"
           placeholder="Search files and folders..."
-          bind:value={searchQuery}
-          oninput={onSearchInput}
-          class="flex-1 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
+          value={searchQuery}
+          oninput={(event) => {
+            searchQuery = event.currentTarget.value;
+            onSearchInput?.();
+          }}
+          onkeydown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') event.stopPropagation();
+          }}
+          class="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none"
         />
-        {#if searchQuery}
-          <button
-            type="button"
-            onclick={() => { searchQuery = ''; onSearchInput(); inputEl?.focus(); }}
-            class="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-tertiary)] cursor-pointer"
-            aria-label="Clear search"
-          >
-            <X size={14} />
-          </button>
-        {/if}
+        <button
+          type="button"
+          onclick={onClose}
+          class="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-tertiary)] cursor-pointer shrink-0"
+          aria-label="Close search"
+          title="Close search"
+        >
+          <X size={14} />
+        </button>
       </div>
 
       <div class="relative h-[2px] shrink-0 overflow-hidden pointer-events-none">
-        {#if searching}
+        {#if searching || recentLoading}
           <div class="absolute inset-0 overflow-hidden" role="progressbar" aria-label="Searching">
             <div class="rc-shimmer h-full w-1/2"></div>
           </div>
@@ -171,13 +192,15 @@
               onmouseenter={() => (hoverIndex = 0)}
               class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-primary)] cursor-pointer {activeIndex === 0 ? 'bg-[var(--accent-soft)]' : hoverIndex === 0 ? 'rc-row-hover' : ''}"
             >
-              <Search size={14} class="shrink-0 text-[var(--text-secondary)]" />
+              <Search size={32} strokeWidth={1} class="shrink-0 text-[var(--text-secondary)]" />
               <span class="truncate">View all results for &quot;{searchQuery.trim()}&quot;</span>
             </button>
-            <div class="px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-              {searchResults.length} results found
+            <div class="px-2.5 py-3 text-[11px] font-medium text-[var(--text-secondary)]" data-testid="search-results-count">
+              {searchResults.length === 30 ? 'First 30 results' : `${searchResults.length} results found`}
             </div>
             {#each searchResults as res, idx}
+              {@const item = resultItem(res, idx)}
+              {@const resultPath = item.path || res.subline || ''}
               <button
                 type="button"
                 data-search-index={idx + 1}
@@ -185,22 +208,28 @@
                 onmouseenter={() => (hoverIndex = idx + 1)}
                 class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx + 1 ? 'bg-[var(--accent-soft)]' : hoverIndex === idx + 1 ? 'rc-row-hover' : ''}"
               >
-                <FileTypeIcon item={{ name: res.title || res.subline || '', isDir: res.resourceType === 'collection' }} size={15} />
+                {#if !item.isDir && isImage(item) && previewCache[item.path]}
+                  <img src={previewCache[item.path]} alt="" class="w-8 h-8 rounded-[4px] object-cover shrink-0" />
+                {:else}
+                  <FileTypeIcon {item} size={32} {isImage} />
+                {/if}
                 <div class="flex-1 min-w-0">
                   <div class="text-[13px] font-normal text-[var(--text-primary)] truncate">{res.title || res.subline}</div>
-                  {#if res.subline}
-                    <div class="text-[11px] text-[var(--text-secondary)] truncate">{res.subline}</div>
+                  {#if resultPath}
+                    <div class="mt-0.5 min-w-0">
+                      <span class="block max-w-full truncate text-[11px] text-[var(--text-tertiary)]" title={resultPath}>{resultPath}</span>
+                    </div>
                   {/if}
                 </div>
               </button>
             {/each}
           {/if}
         {:else}
-          <div class="px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+          <div class="px-2.5 py-3 text-[11px] font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
             <Clock size={12} />
             <span>Recent files</span>
           </div>
-          {#if recentItems.length === 0}
+          {#if !recentLoading && recentItems.length === 0}
             <div class="py-8 text-center text-[12.5px] text-[var(--text-tertiary)]">No recent files</div>
           {:else}
             {#each recentItems.slice(0, 10) as item, idx}
@@ -211,7 +240,11 @@
                 onmouseenter={() => (hoverIndex = idx)}
                 class="w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-left cursor-pointer {activeIndex === idx ? 'bg-[var(--accent-soft)]' : hoverIndex === idx ? 'rc-row-hover' : ''}"
               >
-                <FileTypeIcon {item} size={15} />
+                {#if !item.isDir && isImage(item) && previewCache[item.path]}
+                  <img src={previewCache[item.path]} alt="" class="w-8 h-8 rounded-[4px] object-cover shrink-0" />
+                {:else}
+                  <FileTypeIcon {item} size={32} {isImage} />
+                {/if}
                 <span class="flex-1 text-[13px] font-normal text-[var(--text-primary)] truncate">{item.name}</span>
                 {#if item.lastModified}
                   <small class="text-[11px] text-[var(--text-secondary)] tabular-nums shrink-0">

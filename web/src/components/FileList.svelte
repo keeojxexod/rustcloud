@@ -30,6 +30,7 @@
     onContextMenu,
     isImage,
     trash = false,
+    showPath = false,
     scrollContainer = null,
   } = $props();
   let newFolderName = $state('New folder');
@@ -115,7 +116,7 @@
         aria-label="Select all"
       />
     </div>
-    <div class="group flex-1 min-w-0" data-testid="header-name" role="group" aria-label="Name column" onmouseenter={() => enterHeader('name')} onmouseleave={() => leaveHeader('name')}>
+    <div class="group flex-1 min-w-0 {showPath ? 'pr-3 md:w-[30%] md:flex-none md:pr-6' : ''}" data-testid="header-name" role="group" aria-label="Name column" onmouseenter={() => enterHeader('name')} onmouseleave={() => leaveHeader('name')}>
       <button onclick={() => onToggleSort('name')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
         <span>Name</span>
         {#if sortBy === 'name'}
@@ -125,6 +126,11 @@
         {/if}
       </button>
     </div>
+    {#if showPath}
+      <div class="hidden md:flex flex-1 min-w-0 items-center justify-start px-4 whitespace-nowrap" data-testid="header-path" role="group" aria-label="Path column">
+        <span>Path</span>
+      </div>
+    {/if}
     {#if trash}
       <div class="group hidden lg:flex w-44 xl:w-56 items-center justify-start pr-3 whitespace-nowrap shrink-0" role="group" aria-label="Original path column" onmouseenter={() => enterHeader('originalPath')} onmouseleave={() => leaveHeader('originalPath')}>
         <button onclick={() => onToggleSort('originalPath')} class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer">
@@ -253,7 +259,7 @@
           aria-label="Select {item.name}"
         />
       </div>
-      <div class="flex-1 min-w-0 flex items-center gap-2 pr-3">
+      <div class="flex-1 min-w-0 flex items-center gap-2 pr-3 {showPath ? 'md:w-[30%] md:flex-none md:pr-6' : ''}">
         {#if !item.isDir && isImage(item)}
           <div use:lazyLoadPreview={item} class="w-5 h-5 shrink-0 flex items-center justify-center rounded overflow-hidden">
             {#if previewCache[item.path]}
@@ -288,6 +294,11 @@
           <Star size={11} class="text-[var(--text-tertiary)]/35 shrink-0" fill="currentColor" />
         {/if}
       </div>
+      {#if showPath}
+        <div class="hidden md:flex flex-1 min-w-0 items-center justify-start px-4" data-testid="file-path">
+          <span class="truncate text-[11.5px] text-[var(--text-secondary)]" title={item.path ? `/${item.path}` : '/'}>{item.path ? `/${item.path}` : '/'}</span>
+        </div>
+      {/if}
       {#if trash}
         <div class="hidden lg:flex w-44 xl:w-56 items-center justify-start pr-3 shrink-0">
           <span class="truncate text-[11.5px] text-[var(--text-secondary)]" title={item.originalPath ? `/${item.originalPath}` : ''}>{item.originalPath ? `/${item.originalPath}` : '—'}</span>
@@ -296,6 +307,7 @@
           {formatDate(item.deletedAt)}
         </div>
       {:else}
+        {#if hasAnyShared}
         <div class="hidden md:flex w-32 items-center justify-end gap-1 pr-3 shrink-0">
           {#if item.hasShareLink}
             <span class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0">Link</span>
@@ -313,6 +325,7 @@
             </span>
           {/if}
         </div>
+        {/if}
         <div class="hidden sm:block w-28 text-right text-[12px] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">
           {formatDate(item.lastModified)}
         </div>
