@@ -397,6 +397,7 @@
   let inspectorOpen = $state(false);
   let selMenuOpen = $state(false);
   let selMenuPointer = $state(null);
+  let selMenuFromPanel = $state(true);
   let mobileMenuOpen = $state(false);
   let searchOpen = $state(false);
 
@@ -1610,6 +1611,7 @@
   function openSelectionMenu(event) {
     event.stopPropagation();
     contextMenu = { item: null, x: 0, y: 0 };
+    selMenuFromPanel = true;
     selMenuPointer = { x: event.clientX, y: event.clientY };
     selMenuOpen = true;
   }
@@ -1629,6 +1631,7 @@
     selectItem(item);
     if (useSelectionMenu) {
       contextMenu = { item: null, x: 0, y: 0 };
+      selMenuFromPanel = false;
       selMenuPointer = { x: event.clientX, y: event.clientY };
       selMenuOpen = true;
     } else {
@@ -1645,14 +1648,16 @@
 
   let lastPointer = { x: 0, y: 0 };
 
-  function animateFlyToBuffer(paths, fromCounter = false) {
+  function animateFlyToBuffer(paths, fromCounter = false, origin = null) {
     const target = document.querySelector('[data-testid="buffer-button"]');
     if (!target) return;
     const tRect = target.getBoundingClientRect();
     const tx = tRect.left + tRect.width / 2;
     const ty = tRect.top + tRect.height / 2;
     const visibleEls = [];
-    if (fromCounter === 'pointer' && lastPointer.x > 0 && lastPointer.y > 0) {
+    if (origin && Number.isFinite(origin.x) && Number.isFinite(origin.y)) {
+      visibleEls.push({ r: { left: origin.x - 16, top: origin.y - 14, height: 28 } });
+    } else if (fromCounter === 'pointer' && lastPointer.x > 0 && lastPointer.y > 0) {
       visibleEls.push({ r: { left: lastPointer.x - 16, top: lastPointer.y - 14, height: 28 } });
     } else if (fromCounter === 'inspector') {
       const btnEl = document.querySelector('[data-testid="inspector-add-to-buffer"]');
@@ -1692,9 +1697,9 @@
     });
   }
 
-  function cutItems(paths, fromCounter = false) {
+  function cutItems(paths, fromCounter = false, origin = null) {
     if (!paths || paths.length === 0) return;
-    animateFlyToBuffer(paths, fromCounter);
+    animateFlyToBuffer(paths, fromCounter, origin);
     const knownItems = [...items, ...displayedItems, ...searchListItems];
     clipboardPaths = [...paths];
     clipboardItems = clipboardPaths.map((path) => {
@@ -2585,9 +2590,9 @@
       {
         label: 'Add to buffer',
         icon: ClipboardList,
-        onSelect: () => {
+        onSelect: (origin) => {
           const paths = hasSelection ? [...checkedPaths] : selectedItem ? [selectedItem.path] : [];
-          cutItems(paths, hasSelection);
+          cutItems(paths, hasSelection || selMenuFromPanel, selMenuFromPanel ? null : origin);
         },
       },
       { separator: true },
@@ -3543,8 +3548,8 @@
     onBulkFavorite={handleBulkFavorite}
     onOpen={(item) => (item.isDir ? openFolder(item) : openFile(item))}
     onRename={(item) => { selectItem(item); renamingPath = item.path; }}
-    onMove={(item) => cutItems([item.path], 'pointer')}
-    onBulkMove={() => cutItems([...checkedPaths], 'pointer')}
+    onMove={(item, origin) => cutItems([item.path], 'pointer', origin)}
+    onBulkMove={(origin) => cutItems([...checkedPaths], 'pointer', origin)}
     onShare={(item) => { selectItem(item); openShareModal(item); }}
     onDetails={(item) => { selectItem(item); openDetailsModal(item); }}
     onDelete={handleDelete}

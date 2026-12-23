@@ -55,10 +55,12 @@
     });
   });
 
-  function select(item) {
+  function select(item, event) {
     if (item.disabled) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     onClose();
-    item.onSelect?.();
+    item.onSelect?.(origin);
   }
 
   function handleKeydown(event) {
@@ -107,7 +109,7 @@
             type="button"
             disabled={entry.disabled}
             title={entry.title}
-            onclick={() => select(entry)}
+            onclick={(event) => select(entry, event)}
             class="rc-menu-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-left cursor-pointer disabled:opacity-50 disabled:cursor-default {entry.danger ? 'text-[var(--danger)]' : ''}"
           >
             {#if entry.icon}

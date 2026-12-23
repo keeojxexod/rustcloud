@@ -45,7 +45,7 @@
           onSelect: () => onBulkFavorite?.(),
         },
         { separator: true },
-        { label: 'Add to buffer', icon: ClipboardList, onSelect: () => onBulkMove?.() },
+        { label: 'Add to buffer', icon: ClipboardList, onSelect: (origin) => onBulkMove?.(origin) },
         { separator: true },
         { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onBulkDelete?.() },
       ];
@@ -86,7 +86,7 @@
           onSelect: () => onBulkFavorite?.(),
         },
         { separator: true },
-        { label: 'Add to buffer', icon: ClipboardList, onSelect: () => onBulkMove?.() },
+        { label: 'Add to buffer', icon: ClipboardList, onSelect: (origin) => onBulkMove?.(origin) },
         { separator: true },
         { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onBulkDelete?.() },
       ];
@@ -112,7 +112,7 @@
       }] : []),
       { separator: true },
       { label: 'Rename', icon: Pencil, onSelect: () => onRename?.(currentItem) },
-      { label: 'Add to buffer', icon: ClipboardList, onSelect: () => onMove?.(currentItem) },
+      { label: 'Add to buffer', icon: ClipboardList, onSelect: (origin) => onMove?.(currentItem, origin) },
       { label: 'Share', icon: Share2, onSelect: () => onShare?.(currentItem) },
       { label: 'Details', icon: Info, onSelect: () => onDetails?.(currentItem) },
       { separator: true },
