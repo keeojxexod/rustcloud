@@ -1551,7 +1551,10 @@
       for (const s of incomingList) {
         const sp = (s.file_target || s.path || '').replace(/^\/+|\/+$/g, '');
         if (!sp) continue;
-        incomingMap.set(sp, s.uid_file_owner || s.uid_owner || '');
+        incomingMap.set(sp, {
+          owner: s.uid_file_owner || s.uid_owner || '',
+          canDelete: Boolean(s.can_delete ?? ((Number(s.permissions) & 8) !== 0)),
+        });
       }
       const shareMap = new Map();
       for (const s of sharesList) {
@@ -1565,19 +1568,28 @@
       if (currentFolderItem) {
         const info = shareMap.get(normalizedPath);
         const topSeg = normalizedPath.split('/')[0];
-        const incOwner = incomingMap.get(topSeg) || '';
+        const inc = incomingMap.get(topSeg);
+        const incOwner = inc?.owner || '';
         currentFolderItem = {
           ...currentFolderItem,
           hasShareLink: info?.hasLink || false,
           sharedWith: info?.users || [],
           sharedBy: incOwner,
+          canDelete: inc ? inc.canDelete : true,
         };
       }
       items = directoryItems.map((it) => {
         const info = shareMap.get(it.path);
-        const incOwner = incomingMap.get(it.path) || '';
+        const inc = incomingMap.get(it.path);
+        const incOwner = inc?.owner || '';
         return info || incOwner
-          ? { ...it, hasShareLink: info?.hasLink || false, sharedWith: info?.users || [], sharedBy: incOwner }
+          ? {
+              ...it,
+              hasShareLink: info?.hasLink || false,
+              sharedWith: info?.users || [],
+              sharedBy: incOwner,
+              canDelete: inc ? inc.canDelete : true,
+            }
           : it;
       });
       if (preserveSelection) {
@@ -1815,6 +1827,7 @@
               hasShareLink: false,
               sharedWith: [],
               sharedBy: sec === 'shared_me' ? (s.uid_file_owner || s.uid_owner || '') : '',
+              canDelete: sec === 'shared_me' ? Boolean(s.can_delete ?? ((Number(s.permissions) & 8) !== 0)) : true,
             });
           }
           const entry = map.get(key);
@@ -2256,10 +2269,25 @@
     await queueUploadTargets(pairs);
   }
 
+  function canDeleteItem(item) {
+    if (!item || !canEditCurrent || isReadOnlyIncomingShare) return false;
+    if (item.sharedBy && item.canDelete === false) return false;
+    return true;
+  }
+
   function scheduleDelete(itemsToDelete) {
     if (!canEditCurrent || !itemsToDelete || itemsToDelete.length === 0) return;
-    const paths = new Set(itemsToDelete.map((i) => i.path));
-    const snapshot = [...itemsToDelete];
+    const deletable = itemsToDelete.filter((i) => canDeleteItem(i));
+    if (deletable.length === 0) {
+      addToast('Read-only shared items cannot be deleted', 'error');
+      return;
+    }
+    const skipped = itemsToDelete.length - deletable.length;
+    if (skipped > 0) {
+      addToast(`Skipped ${skipped} read-only shared ${skipped === 1 ? 'item' : 'items'}`, 'info');
+    }
+    const paths = new Set(deletable.map((i) => i.path));
+    const snapshot = [...deletable];
     items = items.filter((i) => !paths.has(i.path));
     if (selectedItem && paths.has(selectedItem.path)) selectedItem = null;
     checkedPaths = new Set();
@@ -4018,7 +4046,7 @@
             activeSingle={checkedPaths.size === 1 ? checkedItems[0] : null}
             publicShare={Boolean(publicShareToken)}
             canEdit={canEditCurrent}
-            editDisabled={isReadOnlyIncomingShare}
+            editDisabled={isReadOnlyIncomingShare || (checkedItems.length > 0 && checkedItems.every((i) => !canDeleteItem(i)))}
             onClear={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
             onRestore={() => restoreTrashItems(checkedItems)}
             onDownload={() => downloadSelectedItems()}
@@ -4189,7 +4217,7 @@
     y={contextMenu.y}
     publicShare={Boolean(publicShareToken)}
     canEdit={canEditCurrent}
-    editDisabled={isReadOnlyIncomingShare}
+    editDisabled={isReadOnlyIncomingShare || (checkedPaths.size <= 1 && contextMenu.item ? !canDeleteItem(contextMenu.item) : checkedItems.length > 0 && checkedItems.every((i) => !canDeleteItem(i)))}
     isChecked={contextMenu.item ? checkedPaths.has(contextMenu.item.path) : false}
     checkedCount={checkedPaths.size}
     allCheckedFavorite={checkedItems.length > 0 && checkedItems.every((i) => i.favorite)}
