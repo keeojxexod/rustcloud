@@ -408,6 +408,8 @@ pub(crate) async fn index_legacy_unused() -> Response {
 }
 
 /// Logging of all requests: method, path, key headers and response status.
+/// Request and response bodies are intentionally excluded: they may contain
+/// credentials, tokens, private files, or password-manager records.
 
 pub(crate) async fn log_requests(
     method: Method,
@@ -431,43 +433,9 @@ pub(crate) async fn log_requests(
         .unwrap_or("");
     let accept = headers.get("Accept").and_then(|v| v.to_str().ok()).unwrap_or("");
 
-    // Debug mode: log the request body (and small responses in full).
-    // Bodies larger than DEBUG_BODY_LIMIT and streamed (chunked) ones are left alone
-    // so as not to break file uploads.
-    const DEBUG_BODY_LIMIT: usize = 64 * 1024;
-    let has_len = headers.contains_key(axum::http::header::CONTENT_LENGTH);
-    let len_small = headers
-        .get(axum::http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<usize>().ok())
-        .map(|n| n <= DEBUG_BODY_LIMIT)
-        .unwrap_or(false);
-    let request = if has_len && len_small {
-        let (parts, body) = request.into_parts();
-        match axum::body::to_bytes(body, DEBUG_BODY_LIMIT).await {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let text = text.trim();
-                if !text.is_empty() {
-                    let shown: String = text.chars().take(2048).collect();
-                    println!(
-                        "{} {method} {} BODY >>> {}{}",
-                        chrono_like_now(),
-                        uri.path_and_query().map(|x| x.as_str()).unwrap_or(uri.path()),
-                        shown,
-                        if text.chars().count() > 2048 { "…(обрезано)" } else { "" }
-                    );
-                }
-                axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
-            }
-            Err(_) => {
-                eprintln!("{} {method} {}: не удалось прочитать тело", chrono_like_now(), uri.path());
-                axum::extract::Request::from_parts(parts, axum::body::Body::empty())
-            }
-        }
-    } else {
-        request
-    };
+    // Request and response bodies are deliberately never logged. They can
+    // contain passwords, app passwords, tokens, private files and password-
+    // manager records. Keep only metadata in the request log.
 
     let t0 = std::time::Instant::now();
     let resp = next.run(request).await;
@@ -485,47 +453,6 @@ pub(crate) async fn log_requests(
         resp.status().as_u16()
     );
 
-    // Debug: body of small XML/JSON responses (errors, OCS) — to see
-    // exactly what we return to the client.
-    let is_err = resp.status().as_u16() >= 400;
-    let ctype = resp
-        .headers()
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let (resp, rbody) = if is_err
-        || (ctype.contains("xml") || ctype.contains("json"))
-            && resp
-                .headers()
-                .get(axum::http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<usize>().ok())
-                .map(|n| n <= DEBUG_BODY_LIMIT)
-                .unwrap_or(false)
-    {
-        let (parts, body) = resp.into_parts();
-        match axum::body::to_bytes(body, DEBUG_BODY_LIMIT).await {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let shown: String = text.trim().chars().take(2048).collect();
-                if !shown.is_empty() {
-                    println!(
-                        "{} {method} {} RESP <<< {}{}",
-                        chrono_like_now(),
-                        uri.path(),
-                        shown,
-                        if text.chars().count() > 2048 { "…(обрезано)" } else { "" }
-                    );
-                }
-                (axum::response::Response::from_parts(parts, axum::body::Body::from(bytes)), true)
-            }
-            Err(_) => (axum::response::Response::from_parts(parts, axum::body::Body::empty()), true),
-        }
-    } else {
-        (resp, false)
-    };
-    let _ = rbody;
     resp
 }
 

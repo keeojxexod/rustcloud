@@ -208,7 +208,13 @@ fn covers(outer: &str, inner: &str) -> bool {
 /// restrictive nested share cannot take rights away, a more permissive one
 /// grants them.
 pub(crate) fn effective_perms(state: &AppState, recipient: &str, item_source: &str) -> i64 {
-    shares_for_user(state, recipient)
+    effective_perms_from_shares(&shares_for_user(state, recipient), item_source)
+}
+
+/// Compute effective permissions from an already loaded share list. DAV
+/// listings use this to avoid one database query per file/folder.
+pub(crate) fn effective_perms_from_shares(shares: &[Share], item_source: &str) -> i64 {
+    shares
         .iter()
         .filter(|s| covers(&s.item_source, item_source))
         .fold(1, |acc, s| acc | s.permissions)
@@ -216,8 +222,8 @@ pub(crate) fn effective_perms(state: &AppState, recipient: &str, item_source: &s
 
 /// True if this share's item is already accessible to the recipient through
 /// another (parent) share — such a share must not create a second mount.
-pub(crate) fn nested_in_other_share(state: &AppState, recipient: &str, share: &Share) -> bool {
-    shares_for_user(state, recipient)
+pub(crate) fn nested_in_other_share_from(shares: &[Share], share: &Share) -> bool {
+    shares
         .iter()
         .any(|o| o.id != share.id && covers(&o.item_source, &share.item_source))
 }

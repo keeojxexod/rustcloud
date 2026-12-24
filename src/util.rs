@@ -3,7 +3,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::{HeaderMap, Uri};
 
@@ -55,12 +55,20 @@ pub(crate) fn public_base_url(
     }
 }
 
+/// ETag from an already fetched metadata snapshot. Keeping this separate
+/// avoids repeating filesystem metadata calls while building DAV responses.
+pub(crate) fn etag_from_modified(modified: Option<SystemTime>, len: u64) -> String {
+    let mut h = DefaultHasher::new();
+    modified
+        .map(|t| t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))
+        .hash(&mut h);
+    len.hash(&mut h);
+    format!("\"{:016x}\"", h.finish())
+}
+
 pub(crate) fn etag_of(path: &Path) -> String {
     let md = fs::metadata(path).expect("etag: metadata");
-    let mut h = DefaultHasher::new();
-    md.modified().ok().map(|t| t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)).hash(&mut h);
-    md.len().hash(&mut h);
-    format!("\"{:016x}\"", h.finish())
+    etag_from_modified(md.modified().ok(), md.len())
 }
 
 /// Numeric id stable across runs: hash of the path relative to the storage
@@ -81,14 +89,17 @@ pub(crate) fn file_id_of(state: &crate::state::AppState, path: &Path) -> u64 {
     crate::index::fileid_get(state, path).unwrap_or(fallback)
 }
 
-pub(crate) fn http_date(path: &Path) -> String {
-    let secs = fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
+pub(crate) fn http_date_from_modified(modified: Option<SystemTime>) -> String {
+    let secs = modified
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
     httpdate::fmt_http_date(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+}
+
+pub(crate) fn http_date(path: &Path) -> String {
+    let modified = fs::metadata(path).ok().and_then(|m| m.modified().ok());
+    http_date_from_modified(modified)
 }
 
 pub(crate) fn guess_mime(name: &str) -> &'static str {
@@ -432,6 +443,31 @@ pub(crate) fn xml_escape(s: &str) -> String {
 /// the separator they get fileId = -1 and mark the upload as failed.
 pub(crate) fn nc_remote_id(fid: u64) -> String {
     format!("{fid:08}ocrustcloud")
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::{etag_from_modified, etag_of, http_date, http_date_from_modified};
+
+    #[test]
+    fn metadata_helpers_match_path_helpers() {
+        let path = std::env::temp_dir().join(format!(
+            "rustcloud-metadata-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, b"content").unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        let modified = metadata.modified().ok();
+        assert_eq!(
+            etag_from_modified(modified, metadata.len()),
+            etag_of(&path)
+        );
+        assert_eq!(http_date_from_modified(modified), http_date(&path));
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 #[cfg(test)]

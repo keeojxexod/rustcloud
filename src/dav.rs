@@ -97,6 +97,42 @@ pub(crate) struct SharedCtx<'a> {
     pub item_source: &'a str,
 }
 
+/// Filesystem metadata is fetched once per DAV entry and reused for sorting,
+/// hrefs, dates, sizes and etags. In particular, do not call `Path::is_dir()`
+/// from a sort comparator or repeatedly call `fs::metadata()` for one file.
+struct DavEntry {
+    path: PathBuf,
+    metadata: Option<fs::Metadata>,
+    sort_name: String,
+}
+
+impl DavEntry {
+    fn new(path: PathBuf) -> Self {
+        let metadata = fs::metadata(&path).ok();
+        let sort_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        Self {
+            path,
+            metadata,
+            sort_name,
+        }
+    }
+
+    fn is_dir(&self) -> bool {
+        self.metadata.as_ref().map(|m| m.is_dir()).unwrap_or(false)
+    }
+
+    fn len(&self) -> u64 {
+        self.metadata.as_ref().map(|m| m.len()).unwrap_or(0)
+    }
+
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.metadata.as_ref().and_then(|m| m.modified().ok())
+    }
+}
+
 /// Incoming shares are mounted at the recipient's root level (like real
 /// Nextcloud): /files/<recipient>/<share_target>/... maps into the share
 /// owner's root. None — if the path is not "someone else's via a share".
@@ -151,6 +187,10 @@ pub(crate) fn dav_user_and_path(state: &AppState, uri: &Uri) -> Result<Option<(S
 /// The client (networkjobs.cpp:233) requires the href to start with the request path.
 
 pub(crate) fn dav_href(state: &AppState, user: &str, target: &Path) -> String {
+    dav_href_with_type(state, user, target, target.is_dir())
+}
+
+fn dav_href_with_type(state: &AppState, user: &str, target: &Path, is_dir: bool) -> String {
     let rel = target
         .strip_prefix(state.user_root(user))
         .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -160,7 +200,7 @@ pub(crate) fn dav_href(state: &AppState, user: &str, target: &Path) -> String {
     let encoded = encode_href(&rel);
     if rel.is_empty() {
         format!("{DAV_BASE}/{user}/")
-    } else if target.is_dir() {
+    } else if is_dir {
         format!("{DAV_BASE}/{user}/{encoded}/")
     } else {
         format!("{DAV_BASE}/{user}/{encoded}")
@@ -178,47 +218,59 @@ pub(crate) fn propfind_response(
     depth: &str,
     shared: Option<&SharedCtx>,
 ) -> Response {
-    if !target.exists() {
+    let target_entry = DavEntry::new(target.to_path_buf());
+    if target_entry.metadata.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    // Does the user have incoming shares (a virtual /Shared entry in the root listing)?
-    let has_incoming = !crate::shares::shares_for_user(state, user).is_empty();
+    let target_is_dir = target_entry.is_dir();
+    // Incoming shares are only needed for a root listing with Depth >= 1.
+    // Avoid a database query for ordinary file and Depth: 0 requests.
+    let is_user_root = target == state.user_root(user);
+    let incoming_shares = if is_user_root && depth != "0" {
+        crate::shares::shares_for_user(state, user)
+    } else {
+        Vec::new()
+    };
+    let has_incoming = !incoming_shares.is_empty();
 
-    let mut entries = vec![target.to_path_buf()];
-    if target.is_dir() && (depth == "1" || depth == "infinity") {
-        let mut children: Vec<PathBuf> = match fs::read_dir(target) {
+    let mut entries = vec![target_entry];
+    if target_is_dir && (depth == "1" || depth == "infinity") {
+        let mut children: Vec<DavEntry> = match fs::read_dir(target) {
             Ok(rd) => rd
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
                 // System hidden folders (.rc-*) are not visible in the listing.
                 .filter(|p| !crate::trash::is_hidden(p))
+                .map(DavEntry::new)
                 .collect(),
             Err(_) => vec![],
         };
-        // Folders first, then by case-insensitive name.
-        children.sort_by_key(|p| {
-            let is_dir = !p.is_dir();
-            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            (is_dir, name)
+        // Folders first, then by case-insensitive name. The comparator only
+        // uses the cached metadata/name; it never performs filesystem I/O.
+        children.sort_by(|a, b| {
+            (!a.is_dir())
+                .cmp(&!b.is_dir())
+                .then_with(|| a.sort_name.cmp(&b.sort_name))
         });
         entries.extend(children);
     }
 
-    let mut xml = entries_multistatus_xml(state, user, &entries, shared);
+    let mut xml = entries_multistatus_xml_with_metadata(state, user, &entries, shared);
     // The user's root: append incoming shares mounted at the root level (like
     // real Nextcloud), with the full propset of the owner's item so discovery
     // picks them up and etag changes propagate.
-    if has_incoming && target == state.user_root(user) && depth != "0" {
-        for s in crate::shares::shares_for_user(state, user) {
-            let Some(base) = crate::shares::share_fs_path(state, &s, None) else {
+    if has_incoming && is_user_root {
+        for s in &incoming_shares {
+            let Some(base) = crate::shares::share_fs_path(state, s, None) else {
                 continue;
             };
-            if !base.exists() {
+            let base_entry = DavEntry::new(base.clone());
+            if base_entry.metadata.is_none() {
                 continue;
             }
             // A share nested inside another share is already accessible
             // through the parent mount — no second mount (like real NC).
-            if crate::shares::nested_in_other_share(state, user, &s) {
+            if crate::shares::nested_in_other_share_from(&incoming_shares, s) {
                 continue;
             }
             // A legacy target colliding with the recipient's own item is
@@ -232,7 +284,12 @@ pub(crate) fn propfind_response(
                 base: &base,
                 item_source: &s.item_source,
             };
-            xml.push_str(&entries_multistatus_xml(state, user, std::slice::from_ref(&base), Some(&ctx)));
+            xml.push_str(&entries_multistatus_xml_with_metadata(
+                state,
+                user,
+                std::slice::from_ref(&base_entry),
+                Some(&ctx),
+            ));
         }
     }
     let body = multistatus_wrap(&xml);
@@ -1068,13 +1125,57 @@ pub(crate) fn parse_destination_path(dest: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_oc_favorite;
+    use super::{parse_oc_favorite, DavEntry};
     #[test]
     fn favorite_parse() {
         assert_eq!(parse_oc_favorite("<oc:favorite>1</oc:favorite>"), Some(true));
         assert_eq!(parse_oc_favorite("<oc:favorite>0</oc:favorite>"), Some(false));
         assert_eq!(parse_oc_favorite(r#"<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:set><d:prop><oc:favorite>1</oc:favorite></d:prop></d:set></d:propertyupdate>"#), Some(true));
         assert_eq!(parse_oc_favorite("<d:prop><d:getlastmodified/></d:prop>"), None);
+    }
+
+    #[test]
+    fn dav_entry_sort_uses_cached_type_and_case_insensitive_names() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud-dav-sort-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["z.txt", "A.txt", "b.txt"] {
+            std::fs::write(root.join(name), b"abc").unwrap();
+        }
+        for name in ["Beta", "alpha"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+
+        let mut entries: Vec<DavEntry> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| DavEntry::new(entry.unwrap().path()))
+            .collect();
+        entries.sort_by(|a, b| {
+            (!a.is_dir())
+                .cmp(&!b.is_dir())
+                .then_with(|| a.sort_name.cmp(&b.sort_name))
+        });
+        let names: Vec<String> = entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["alpha", "Beta", "A.txt", "b.txt", "z.txt"]);
+        assert!(entries.iter().take(2).all(|entry| entry.is_dir()));
+        assert!(entries.iter().skip(2).all(|entry| !entry.is_dir()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1309,6 +1410,16 @@ mod tests {
 /// Multistatus for a list of paths (PROPFIND and REPORT filter-files).
 /// hrefs take share access into account: in the recipient's space, not the owner's.
 fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&SharedCtx>) -> String {
+    entry_href_with_type(state, user, entry, shared, entry.is_dir())
+}
+
+fn entry_href_with_type(
+    state: &AppState,
+    user: &str,
+    entry: &Path,
+    shared: Option<&SharedCtx>,
+    is_dir: bool,
+) -> String {
     match shared {
         Some(sc) => {
             let rel = entry
@@ -1316,7 +1427,7 @@ fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&Shared
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
             let encoded = encode_href(&format!("{}/{}", sc.share_name, rel));
-            let suffix = if entry.is_dir() { "/" } else { "" };
+            let suffix = if is_dir { "/" } else { "" };
             let rel_trim = rel.trim_matches('/');
             if rel_trim.is_empty() {
                 format!("{DAV_BASE}/{}/{}{suffix}", sc.recipient, sc.share_name)
@@ -1324,7 +1435,7 @@ fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&Shared
                 format!("{DAV_BASE}/{}/{}{}", sc.recipient, encoded, suffix)
             }
         }
-        None => dav_href(state, user, entry),
+        None => dav_href_with_type(state, user, entry, is_dir),
     }
 }
 
@@ -1343,7 +1454,13 @@ pub(crate) fn entries_multistatus(state: &AppState, user: &str, entries: &[PathB
 /// permissions for this exact path (union of all covering shares, so a
 /// nested more permissive share grants extra rights and a read-only share
 /// reports no W/C/K/D), otherwise full own-space permissions.
-fn perms_xml(state: &AppState, shared: Option<&SharedCtx>, entry: &Path, is_dir: bool) -> String {
+fn perms_xml(
+    state: &AppState,
+    shared: Option<&SharedCtx>,
+    entry: &Path,
+    is_dir: bool,
+    shares: Option<&[crate::shares::Share]>,
+) -> String {
     match shared {
         None if is_dir => "GWDNCKR".to_string(),
         None => "GWDNVWR".to_string(),
@@ -1357,7 +1474,10 @@ fn perms_xml(state: &AppState, shared: Option<&SharedCtx>, entry: &Path, is_dir:
             } else {
                 format!("{}/{}", sc.item_source.trim_end_matches('/'), rel)
             };
-            let p = crate::shares::effective_perms(state, sc.recipient, &full);
+            let p = match shares {
+                Some(shares) => crate::shares::effective_perms_from_shares(shares, &full),
+                None => crate::shares::effective_perms(state, sc.recipient, &full),
+            };
             let mut s = String::from("G");
             if p & 2 != 0 {
                 s.push('W');
@@ -1399,6 +1519,16 @@ fn entries_multistatus_xml(
     entries: &[PathBuf],
     shared: Option<&SharedCtx>,
 ) -> String {
+    let entries: Vec<DavEntry> = entries.iter().cloned().map(DavEntry::new).collect();
+    entries_multistatus_xml_with_metadata(state, user, &entries, shared)
+}
+
+fn entries_multistatus_xml_with_metadata(
+    state: &AppState,
+    user: &str,
+    entries: &[DavEntry],
+    shared: Option<&SharedCtx>,
+) -> String {
     let t_start = std::time::Instant::now();
     let mut slow_quota = 0u128;
     let mut slow_stats = 0u128;
@@ -1407,21 +1537,27 @@ fn entries_multistatus_xml(
     let mut responses = String::new();
     // Quota is computed once for the whole response, not per folder.
     let mut quota_once: Option<(u64, u64)> = None;
+    let user_root = state.user_root(user);
+    let shared_shares = shared.map(|sc| crate::shares::shares_for_user(state, sc.recipient));
     for entry in entries.iter() {
+        let path = &entry.path;
         let in_scope = match shared {
-            Some(sc) => entry.starts_with(sc.base),
-            None => entry.starts_with(state.user_root(user)),
+            Some(sc) => path.starts_with(sc.base),
+            None => path.starts_with(&user_root),
         };
         if !in_scope {
             eprintln!("security: refused out-of-scope DAV entry user={user}");
             continue;
         }
-        let href = entry_href(state, user, entry, shared);
         let is_dir = entry.is_dir();
+        let modified = entry.modified();
+        let file_size = entry.len();
+        let href = entry_href_with_type(state, user, path, shared, is_dir);
+        let permissions = perms_xml(state, shared, path, is_dir, shared_shares.as_deref());
         // Folder stats (size/files/mtime from the dirs cache) — one query
         // instead of three (quota + folder_etag + folder_size), as it was before.
         let t0 = std::time::Instant::now();
-        let dir_stats_val = if is_dir { Some(dir_stats_cached(state, entry)) } else { None };
+        let dir_stats_val = if is_dir { Some(dir_stats_cached(state, path)) } else { None };
         slow_stats += t0.elapsed().as_millis();
         let props = if is_dir {
             let tq = std::time::Instant::now();
@@ -1435,46 +1571,45 @@ fn entries_multistatus_xml(
                  <d:quota-available-bytes>{free}</d:quota-available-bytes>\
                  <d:getetag>{}</d:getetag>\
                  <oc:permissions>{}</oc:permissions>",
-                http_date(entry),
+                http_date_from_modified(modified),
                 etag_from_stats(dir_size_cached, dir_nfiles, dir_maxmtime),
-                perms_xml(state, shared, entry, true)
+                permissions
             )
         } else {
-            let size = fs::metadata(entry).map(|m| m.len()).unwrap_or(0);
-            let name = entry.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             format!(
                 "<d:getlastmodified>{}</d:getlastmodified>\
                  <d:resourcetype/>\
-                 <d:getcontentlength>{size}</d:getcontentlength>\
+                 <d:getcontentlength>{file_size}</d:getcontentlength>\
                  <d:getetag>{}</d:getetag>\
                  <d:getcontenttype>{}</d:getcontenttype>\
                  <oc:permissions>{}</oc:permissions>",
-                http_date(entry),
-                etag_of(entry),
+                http_date_from_modified(modified),
+                etag_from_modified(modified, file_size),
                 guess_mime(&name),
-                perms_xml(state, shared, entry, false),
+                permissions
             )
         };
         let props = format!(
             "{props}<oc:favorite>{}</oc:favorite>",
-            { let tf = std::time::Instant::now(); let f = favorite_get(state, entry); slow_fav += tf.elapsed().as_millis(); if f { 1 } else { 0 } }
+            { let tf = std::time::Instant::now(); let f = favorite_get(state, path); slow_fav += tf.elapsed().as_millis(); if f { 1 } else { 0 } }
         );
         let t1 = std::time::Instant::now();
-        let fid = file_id_of(state, entry);
+        let fid = file_id_of(state, path);
         slow_fid += t1.elapsed().as_millis();
         // For folders — total content size (recursive), like the real
         // server: the Android client shows oc:size for folders.
-        let size = if is_dir { dir_stats_val.unwrap().0 } else { fs::metadata(entry).map(|m| m.len()).unwrap_or(0) };
+        let size = if is_dir { dir_stats_val.unwrap().0 } else { file_size };
         // Previews are advertised only for images — /index.php/core/preview can serve those.
         let has_preview = !is_dir
             && matches!(
-                entry
+                path
                     .extension()
                     .map(|e| e.to_ascii_lowercase().to_string_lossy().into_owned())
                     .as_deref(),
                 Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp")
             );
-        let win32_attr = if shared.is_some() && !perms_xml(state, shared, entry, is_dir).contains('D') {
+        let win32_attr = if shared.is_some() && !permissions.contains('D') {
             if is_dir { "00000011" } else { "00000001" }
         } else if is_dir {
             "00000010"
@@ -1491,7 +1626,7 @@ fn entries_multistatus_xml(
             if has_preview { "true" } else { "false" }
         );
         // data-fingerprint: only on sync roots (the first entry — target itself).
-        if entries.len() > 1 && entry == &entries[0] {
+        if entries.len() > 1 && std::ptr::eq(entry, &entries[0]) {
             props.push_str("<oc:data-fingerprint></oc:data-fingerprint>");
         }
         responses.push_str(&format!(
