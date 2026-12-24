@@ -92,10 +92,52 @@ jobs:
           cp -r web/dist dist/web/dist
           tar -czf "rustcloud-${{ github.ref_name }}-${{ matrix.name }}.tar.gz" -C dist .
 
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            rustcloud-*.zip
+            rustcloud-*.tar.gz
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate release notes
+        shell: bash
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          echo "## Что изменилось" > RELEASE_NOTES.md
+          echo "" >> RELEASE_NOTES.md
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log --no-merges --pretty=format:"- %s (%h)" "${PREV_TAG}..${GITHUB_REF_NAME}")
+          else
+            COMMITS=$(git log --no-merges --pretty=format:"- %s (%h)" "${GITHUB_REF_NAME}")
+          fi
+          if [ -n "$COMMITS" ]; then
+            echo "$COMMITS" >> RELEASE_NOTES.md
+          else
+            echo "- Без новых коммитов по сравнению с $PREV_TAG" >> RELEASE_NOTES.md
+          fi
+          if [ -n "$PREV_TAG" ]; then
+            echo "" >> RELEASE_NOTES.md
+            echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${{ github.ref_name }}" >> RELEASE_NOTES.md
+          fi
+
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            rustcloud-*.zip
-            rustcloud-*.tar.gz
-          generate_release_notes: true
+          files: artifacts/*
+          body_path: RELEASE_NOTES.md
