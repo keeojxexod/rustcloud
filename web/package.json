@@ -9,6 +9,7 @@
     "test:trash": "node --test trash-api.test.mjs",
     "test:activity": "node --test activity.test.mjs",
     "test:versions:e2e": "node version-panel-e2e.mjs",
+    "test:ui-ux": "node ui-ux-e2e.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {

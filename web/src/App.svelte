@@ -1639,7 +1639,7 @@
 
   function selectItem(item) {
     selectedItem = item;
-    targetShares = [];
+    if (!shareModalOpen) targetShares = [];
     itemActivity = [];
     if (section === 'trash') return;
     if (previewIndex < 0) ensurePreview(item);
@@ -1705,9 +1705,7 @@
       return;
     }
 
-    const isChecked = checkedPaths.has(item.path);
-    const useSelectionMenu = isChecked && checkedPaths.size > 0;
-    if (!isChecked && checkedPaths.size > 0) checkedPaths = new Set();
+    const useSelectionMenu = checkedPaths.size > 0;
     selectItem(item);
     if (useSelectionMenu) {
       contextMenu = { item: null, x: 0, y: 0 };
@@ -1826,6 +1824,7 @@
 
   function handleCreateFolder() {
     newMenuOpen = false;
+    if (previewIndex >= 0) previewIndex = -1;
     viewMode = 'list';
     creatingFolder = true;
   }
@@ -3202,89 +3201,7 @@
             <!-- Row 2: filters, compact selection/move panels, flexible space, and view switch -->
             {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
               <div class="relative h-[44px] files-central-content flex items-center justify-between gap-2 min-w-0">
-                {#if checkedPaths.size > 0}
-                  {@const activeSingle = checkedPaths.size === 1 ? checkedItems[0] : null}
-                  <div class="rc-sel-bar order-2 flex items-center gap-3 py-1 px-1.5 min-w-0 max-w-full shrink-0" data-testid="selection-panel">
-                  <div class="flex items-center gap-1.5 min-w-0">
-                    <button
-                      onclick={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
-                      title="Clear selection"
-                      class="rc-sel-btn-close h-[28px] w-[26px] flex items-center justify-center rounded-[6px] cursor-pointer shrink-0"
-                    >
-                      <X size={15} strokeWidth={1.75} />
-                    </button>
-                    {#if checkedPaths.size > 0}
-                      <span class="rc-sel-badge px-2 py-0.5 rounded-md text-[12.5px] shrink-0">
-                        {checkedPaths.size} selected
-                      </span>
-                    {:else}
-                      <span class="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
-                        {selectedItem.name}
-                      </span>
-                    {/if}
-                  </div>
-                  <div class="flex items-center gap-1 shrink-0">
-                    {#if section === 'trash'}
-                      <button
-                        onclick={() => restoreTrashItems(checkedItems)}
-                        disabled={busy || checkedItems.length === 0}
-                        class="rc-sel-btn-primary h-[30px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[13px] font-medium cursor-pointer disabled:opacity-50"
-                      >
-                        <RotateCcw size={14} strokeWidth={1.5} />
-                        <span class="hidden sm:inline">Restore</span>
-                      </button>
-                      <div class="relative sel-menu-wrap">
-                        <button
-                          onclick={openSelectionMenu}
-                          title="More actions"
-                          class="rc-sel-btn h-[30px] w-[30px] justify-center inline-flex items-center rounded-[6px] cursor-pointer"
-                        >
-                          <MoreVertical size={15} strokeWidth={1.75} />
-                        </button>
-                      </div>
-                    {:else}
-                    <button
-                      onclick={() => {
-                        if (checkedPaths.size > 0) downloadSelectedItems();
-                        else if (selectedItem && !selectedItem.isDir) {
-                          const a = document.createElement('a');
-                          a.href = fileUrl(selectedItem);
-                          a.download = selectedItem.name;
-                          document.body.appendChild(a);
-                          a.click();
-                          a.remove();
-                        } else if (selectedItem) {
-                          downloadZip(auth, [selectedItem.path]);
-                        }
-                      }}
-                      class="h-[28px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[12.5px] font-medium bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] transition-colors cursor-pointer"
-                    >
-                      <Download size={14} strokeWidth={1.5} />
-                      <span class="hidden sm:inline">Download</span>
-                    </button>
-                    {#if activeSingle}
-                      <button
-                        onclick={() => openShareModal(activeSingle)}
-                        class="rc-sel-btn h-[30px] sm:w-[92px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[13px] font-medium cursor-pointer"
-                      >
-                        <Share2 size={14} strokeWidth={1.5} />
-                        <span class="hidden sm:inline">Share</span>
-                      </button>
-                    {/if}
-                    <div class="relative sel-menu-wrap">
-                      <button
-                        onclick={openSelectionMenu}
-                        title="More actions"
-                        class="rc-sel-btn h-[30px] w-[30px] justify-center inline-flex items-center rounded-[6px] cursor-pointer"
-                      >
-                        <MoreVertical size={15} strokeWidth={1.75} />
-                      </button>
-                    </div>
-                    {/if}
-                  </div>
-                  </div>
-                {/if}
-                  <div class="flex items-center gap-2 min-w-0 shrink-0 order-1">
+                <div class="flex items-center gap-2 min-w-0 shrink-0 order-1">
                     <!-- Filter menu dropdown -->
                     <div class="relative flex items-center filter-menu-wrap">
                       <button
@@ -3598,6 +3515,7 @@
                 onSelectItem={selectItem}
                 onDoubleClickFile={openFile}
                 onContextMenu={openFileContextMenu}
+                onShare={openShareModal}
                 {isImage}
                 trash={section === 'trash'}
                 showPath={section === 'search'}
@@ -3621,10 +3539,14 @@
                 onSelectItem={selectItem}
                 onDoubleClickFile={openFile}
                 onContextMenu={openFileContextMenu}
+                onShare={openShareModal}
                 {isImage}
                 trash={section === 'trash'}
                 scrollContainer={scrollContainerEl}
               />
+            {/if}
+            {#if checkedPaths.size > 0 && previewIndex < 0}
+              <div class="h-20 shrink-0" aria-hidden="true"></div>
             {/if}
             {#if section === 'search' && searchListItems.length > 0 && (searchListLoadingMore || searchListError || searchListHasMore)}
               <div class="flex items-center justify-center gap-3 py-4 text-[12.5px] text-[var(--text-secondary)]">
@@ -3663,6 +3585,84 @@
         </div>
         </div>
         <AutoScrollbar scrollContainer={scrollContainerEl} trackContainer={mainEl} active={isScrolling} zIndex={30} />
+
+        {#if checkedPaths.size > 0 && previewIndex < 0}
+          {@const activeSingle = checkedPaths.size === 1 ? checkedItems[0] : null}
+          <div class="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-40 px-3">
+            <div class="rc-sel-bar pointer-events-auto flex items-center gap-4 py-1.5 px-4 whitespace-nowrap" style="background: var(--accent); color: var(--accent-on-solid); border-radius: 9999px; border: none; box-shadow: 0 10px 28px -4px color-mix(in srgb, var(--accent) 45%, transparent), 0 4px 10px rgba(0, 0, 0, 0.14);" data-testid="selection-panel">
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  onclick={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
+                  title="Clear selection"
+                  class="h-[28px] w-[28px] flex items-center justify-center rounded-[6px] text-white/90 hover:bg-white/20 hover:text-white active:scale-[0.97] transition-all cursor-pointer shrink-0"
+                >
+                  <X size={15} strokeWidth={2} />
+                </button>
+                <span class="text-white text-[12.5px] shrink-0 whitespace-nowrap">
+                  <strong class="font-semibold">{checkedPaths.size}</strong> selected
+                </span>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                {#if section === 'trash'}
+                  <button
+                    onclick={() => restoreTrashItems(checkedItems)}
+                    disabled={busy || checkedItems.length === 0}
+                    class="h-[30px] justify-center inline-flex items-center gap-1.5 px-3 rounded-[6px] text-[12.5px] font-medium bg-white text-[var(--accent)] hover:bg-white/90 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw size={14} strokeWidth={1.75} />
+                    <span class="hidden sm:inline">Restore</span>
+                  </button>
+                  <div class="relative sel-menu-wrap">
+                    <button
+                      onclick={openSelectionMenu}
+                      title="More actions"
+                      class="h-[30px] w-[30px] justify-center inline-flex items-center rounded-[6px] text-white/90 hover:bg-white/20 hover:text-white active:scale-[0.97] transition-all cursor-pointer"
+                    >
+                      <MoreVertical size={15} strokeWidth={2} />
+                    </button>
+                  </div>
+                {:else}
+                  <button
+                    onclick={() => downloadSelectedItems()}
+                    class="h-[28px] justify-center inline-flex items-center gap-1.5 px-3 rounded-[6px] text-[12.5px] font-medium bg-white text-[var(--accent)] hover:bg-white/90 active:scale-[0.97] transition-all cursor-pointer shadow-sm"
+                  >
+                    <Download size={14} strokeWidth={1.75} />
+                    <span class="hidden sm:inline">Download</span>
+                  </button>
+                  <button
+                    onclick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      cutItems([...checkedPaths], { fromCounter: false, origin: { x: r.left + r.width / 2, y: r.top + r.height / 2 } });
+                    }}
+                    title="Add to buffer"
+                    class="h-[28px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[12.5px] font-medium text-white hover:bg-white/20 active:scale-[0.97] transition-all cursor-pointer"
+                  >
+                    <ClipboardList size={14} strokeWidth={1.75} />
+                    <span class="hidden sm:inline">Add to buffer</span>
+                  </button>
+                  {#if activeSingle}
+                    <button
+                      onclick={() => openShareModal(activeSingle)}
+                      class="h-[30px] justify-center inline-flex items-center gap-1.5 px-3 rounded-[6px] text-[12.5px] font-medium text-white hover:bg-white/20 active:scale-[0.97] transition-all cursor-pointer"
+                    >
+                      <Share2 size={14} strokeWidth={1.75} />
+                      <span class="hidden sm:inline">Share</span>
+                    </button>
+                  {/if}
+                  <div class="relative sel-menu-wrap">
+                    <button
+                      onclick={openSelectionMenu}
+                      title="More actions"
+                      class="h-[30px] w-[30px] justify-center inline-flex items-center rounded-[6px] text-white/90 hover:bg-white/20 hover:text-white active:scale-[0.97] transition-all cursor-pointer"
+                    >
+                      <MoreVertical size={15} strokeWidth={2} />
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            </div>
+          </div>
+        {/if}
 
       </main>
 

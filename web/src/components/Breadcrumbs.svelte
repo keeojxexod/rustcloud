@@ -251,6 +251,7 @@
             hasLink={Boolean(currentItem.hasShareLink)}
             users={currentItem.sharedWith || []}
             compact
+            showLabel
           />
         {:else}
           <Share2 size={13} strokeWidth={1.5} />

@@ -828,6 +828,199 @@ fn fmt_size(n: u64) -> String {
 
 /// GET /s/{token} and /s/{token}/{*rest} — public share page.
 /// Navigation: /s/{token}?path=<rel>. Download: /s/{token}/download?path=<rel>.
+fn can_edit_share(share: &Share) -> bool {
+    let p = share.permissions;
+    p & (2 | 4 | 8 | 16) != 0 || p == 31
+}
+
+fn public_api_info(state: &AppState, share: &Share) -> Response {
+    let Some(full) = share_fs_path(state, share, None) else {
+        return (StatusCode::NOT_FOUND, "Invalid path").into_response();
+    };
+    let meta = fs::metadata(&full).ok();
+    let is_dir = share.item_type == "folder" || meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+    let name = full
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| share.token.clone().unwrap_or_default());
+    let size = if is_dir { 0 } else { meta.as_ref().map(|m| m.len()).unwrap_or(0) };
+    let last_mod = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    let body = serde_json::json!({
+        "token": share.token,
+        "name": name,
+        "itemType": if is_dir { "folder" } else { "file" },
+        "size": size,
+        "lastModified": last_mod.map(|s| s * 1000),
+        "canEdit": can_edit_share(share),
+        "contentType": if is_dir { String::new() } else { crate::util::guess_mime(&name).to_string() },
+    });
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+fn public_api_list(state: &AppState, share: &Share, rel: &str) -> Response {
+    let clean_rel = rel.trim_matches('/').to_string();
+    let Some(full) = share_fs_path(state, share, Some(&clean_rel)) else {
+        return (StatusCode::NOT_FOUND, "Invalid path").into_response();
+    };
+    if !full.is_dir() {
+        return (StatusCode::NOT_FOUND, "Not a folder").into_response();
+    }
+    let mut items = Vec::new();
+    if let Ok(rd) = fs::read_dir(&full) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(m) = e.metadata() else { continue };
+            let is_dir = m.is_dir();
+            let size = if is_dir { 0 } else { m.len() };
+            let last_mod = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() * 1000);
+            let path = if clean_rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{clean_rel}/{name}")
+            };
+            let ct = if is_dir {
+                String::new()
+            } else {
+                crate::util::guess_mime(&name).to_string()
+            };
+            items.push(serde_json::json!({
+                "name": name,
+                "path": path,
+                "isDir": is_dir,
+                "size": size,
+                "lastModified": last_mod,
+                "contentType": ct,
+            }));
+        }
+    }
+    let body = serde_json::json!({ "path": clean_rel, "items": items });
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+fn public_api_mkdir(state: &AppState, share: &Share, body: &[u8]) -> Response {
+    if !can_edit_share(share) {
+        return (StatusCode::FORBIDDEN, "Read-only link").into_response();
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return (StatusCode::BAD_REQUEST, "Invalid JSON").into_response();
+    };
+    let parent = v.get("path").and_then(|x| x.as_str()).unwrap_or("").trim_matches('/');
+    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == ".." || name == "." {
+        return (StatusCode::BAD_REQUEST, "Invalid folder name").into_response();
+    }
+    let rel = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
+    let Some(full) = share_fs_path(state, share, Some(&rel)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
+    };
+    match fs::create_dir(&full) {
+        Ok(_) => (StatusCode::OK, "{}").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+fn public_api_rename(state: &AppState, share: &Share, body: &[u8]) -> Response {
+    if !can_edit_share(share) {
+        return (StatusCode::FORBIDDEN, "Read-only link").into_response();
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return (StatusCode::BAD_REQUEST, "Invalid JSON").into_response();
+    };
+    let rel = v.get("path").and_then(|x| x.as_str()).unwrap_or("").trim_matches('/');
+    let new_name = v.get("newName").and_then(|x| x.as_str()).unwrap_or("").trim();
+    if rel.is_empty() || new_name.is_empty() || new_name.contains('/') || new_name.contains('\\') {
+        return (StatusCode::BAD_REQUEST, "Invalid name").into_response();
+    }
+    let Some(src) = share_fs_path(state, share, Some(rel)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid source path").into_response();
+    };
+    let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    let dst_rel = if parent.is_empty() { new_name.to_string() } else { format!("{parent}/{new_name}") };
+    let Some(dst) = share_fs_path(state, share, Some(&dst_rel)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid target path").into_response();
+    };
+    match fs::rename(&src, &dst) {
+        Ok(_) => (StatusCode::OK, "{}").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+fn public_api_delete(state: &AppState, share: &Share, body: &[u8]) -> Response {
+    if !can_edit_share(share) {
+        return (StatusCode::FORBIDDEN, "Read-only link").into_response();
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return (StatusCode::BAD_REQUEST, "Invalid JSON").into_response();
+    };
+    let Some(paths) = v.get("paths").and_then(|x| x.as_array()) else {
+        return (StatusCode::BAD_REQUEST, "Missing paths").into_response();
+    };
+    for p in paths {
+        let Some(rel) = p.as_str().map(|s| s.trim_matches('/')).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(full) = share_fs_path(state, share, Some(rel)) else {
+            continue;
+        };
+        let res = if full.is_dir() { fs::remove_dir_all(&full) } else { fs::remove_file(&full) };
+        if let Err(e) = res {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    }
+    (StatusCode::OK, "{}").into_response()
+}
+
+fn public_api_move(state: &AppState, share: &Share, body: &[u8]) -> Response {
+    if !can_edit_share(share) {
+        return (StatusCode::FORBIDDEN, "Read-only link").into_response();
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return (StatusCode::BAD_REQUEST, "Invalid JSON").into_response();
+    };
+    let dest_dir = v.get("destDir").and_then(|x| x.as_str()).unwrap_or("").trim_matches('/');
+    let Some(sources) = v.get("sources").and_then(|x| x.as_array()) else {
+        return (StatusCode::BAD_REQUEST, "Missing sources").into_response();
+    };
+    for s in sources {
+        let Some(rel) = s.as_str().map(|x| x.trim_matches('/')).filter(|x| !x.is_empty()) else {
+            continue;
+        };
+        let Some(src) = share_fs_path(state, share, Some(rel)) else {
+            continue;
+        };
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let dst_rel = if dest_dir.is_empty() { name.to_string() } else { format!("{dest_dir}/{name}") };
+        let Some(dst) = share_fs_path(state, share, Some(&dst_rel)) else {
+            continue;
+        };
+        if let Err(e) = fs::rename(&src, &dst) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    }
+    (StatusCode::OK, "{}").into_response()
+}
+
 pub(crate) async fn public_page(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -894,6 +1087,12 @@ pub(crate) async fn public_page(
 
     match action.as_str() {
         "download" => return public_download(&state, &share, &rel).await,
+        "api/info" => return public_api_info(&state, &share),
+        "api/list" => return public_api_list(&state, &share, &rel),
+        "api/mkdir" => return public_api_mkdir(&state, &share, &body),
+        "api/rename" => return public_api_rename(&state, &share, &body),
+        "api/delete" => return public_api_delete(&state, &share, &body),
+        "api/move" => return public_api_move(&state, &share, &body),
         _ => {}
     }
 
@@ -902,6 +1101,14 @@ pub(crate) async fn public_page(
     };
     if !full.exists() {
         return not_found_page("The shared file or folder no longer exists.");
+    }
+    if let Ok(html) = std::fs::read_to_string("web/dist/index.html") {
+        return (
+            StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            html,
+        )
+            .into_response();
     }
     // File linked directly (the token points to a file) — serve it right away.
     if share.item_type == "file" || full.is_file() {

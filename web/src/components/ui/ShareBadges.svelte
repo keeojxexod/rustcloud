@@ -6,11 +6,23 @@
     users = [],
     maxUsers = 3,
     compact = false,
+    showLabel = false,
   } = $props();
 
   let sizeCls = $derived(compact ? 'w-4.5 h-4.5 text-[9.5px]' : 'w-5 h-5 text-[10px]');
   let plusCls = $derived(compact ? 'h-4.5 px-1 text-[9px]' : 'h-5 px-1.5 text-[9.5px]');
   let iconSize = $derived(compact ? 10 : 11);
+
+  let effectiveUsers = $derived.by(() => {
+    const list = users || [];
+    if (list.length <= maxUsers) return { visible: list, overflow: 0 };
+    const overflow = list.length - maxUsers;
+    // Never show "+1": show one fewer avatar so it becomes "+2"
+    if (overflow === 1 && maxUsers > 1) {
+      return { visible: list.slice(0, maxUsers - 1), overflow: 2 };
+    }
+    return { visible: list.slice(0, maxUsers), overflow };
+  });
 </script>
 
 {#if hasLink}
@@ -21,9 +33,9 @@
     <Link2 size={iconSize} strokeWidth={2} />
   </span>
 {/if}
-{#if users?.length}
+{#if effectiveUsers.visible.length > 0}
   <span class="inline-flex items-center -space-x-1 shrink-0">
-    {#each users.slice(0, maxUsers) as u}
+    {#each effectiveUsers.visible as u}
       <span
         title="Shared with {u}"
         class="relative overflow-hidden {sizeCls} rounded-full bg-[var(--bg-active)] border border-[var(--bg-surface)] text-[var(--text-primary)] font-semibold inline-flex items-center justify-center"
@@ -39,13 +51,16 @@
         />
       </span>
     {/each}
-    {#if users.length > maxUsers}
+    {#if effectiveUsers.overflow > 0}
       <span
-        title="And {users.length - maxUsers} more"
+        title="And {effectiveUsers.overflow} more"
         class="{plusCls} rounded-full bg-[var(--bg-subtle)] border border-[var(--bg-surface)] text-[var(--text-secondary)] font-semibold inline-flex items-center justify-center"
       >
-        +{users.length - maxUsers}
+        +{effectiveUsers.overflow}
       </span>
     {/if}
   </span>
+{/if}
+{#if showLabel && ((hasLink && !users?.length) || (!hasLink && users?.length === 1))}
+  <span class="text-[12px] font-medium text-[var(--text-primary)] ml-0.5">Shared</span>
 {/if}

@@ -25,6 +25,7 @@
   let shareeTimer;
   let dialogEl = $state(null);
   let openMenuId = $state(null); // share.id | 'link' | null
+  let openMenuPos = $state({ top: 0, right: 0 });
 
   $effect(() => {
     if (open && item) {
@@ -52,7 +53,7 @@
   const permOptions = [
     { id: 'view', label: 'View only', icon: Eye },
     { id: 'edit', label: 'Can edit', icon: Pencil },
-    { id: 'none', label: 'No access', icon: Ban, danger: true },
+    { id: 'none', label: 'Remove access', icon: Ban, danger: true },
   ];
 
   let linkShares = $derived(shares.filter((s) => !!s.token));
@@ -69,7 +70,7 @@
   function permLabel(val) {
     if (val === 'edit') return 'Can edit';
     if (val === 'view') return 'View only';
-    return 'No access';
+    return 'Remove access';
   }
 
   function addSuggestedUser(sug) {
@@ -252,7 +253,13 @@
                       disabled={loading}
                       onclick={(e) => {
                         e.stopPropagation();
-                        openMenuId = openMenuId === s.id ? null : s.id;
+                        if (openMenuId === s.id) {
+                          openMenuId = null;
+                        } else {
+                          const r = e.currentTarget.getBoundingClientRect();
+                          openMenuPos = { top: r.bottom + 4, right: window.innerWidth - r.right };
+                          openMenuId = s.id;
+                        }
                       }}
                       class="rc-ctrl-hover h-7 px-2.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all"
                     >
@@ -262,7 +269,8 @@
                     {#if openMenuId === s.id}
                       <div
                         onclick={(e) => e.stopPropagation()}
-                        class="absolute right-0 top-[32px] w-36 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]"
+                        style="position: fixed; top: {openMenuPos.top}px; right: {openMenuPos.right}px;"
+                        class="w-40 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-[100] flex flex-col gap-0.5 text-[12.5px]"
                       >
                         {#each permOptions as opt}
                           {@const Icon = opt.icon}

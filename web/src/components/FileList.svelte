@@ -29,6 +29,7 @@
     onSelectItem,
     onDoubleClickFile,
     onContextMenu,
+    onShare,
     isImage,
     trash = false,
     showPath = false,
@@ -310,12 +311,22 @@
       {:else}
         {#if hasAnyShared}
         <div class="hidden md:flex w-32 items-center justify-end gap-1 pr-3 shrink-0">
-          <ShareBadges hasLink={Boolean(item.hasShareLink)} users={item.sharedWith || []} />
-          {#if item.sharedBy}
-            <span title="Shared by {item.sharedBy}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0 truncate max-w-[110px]">
-              {item.sharedBy}
-            </span>
-          {/if}
+          <button
+            type="button"
+            onclick={(e) => {
+              e.stopPropagation();
+              onShare?.(item);
+            }}
+            title="Manage sharing"
+            class="inline-flex items-center gap-1 rounded-full cursor-pointer hover:opacity-85 active:scale-[0.97] transition-all"
+          >
+            <ShareBadges hasLink={Boolean(item.hasShareLink)} users={item.sharedWith || []} />
+            {#if item.sharedBy}
+              <span title="Shared by {item.sharedBy}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0 truncate max-w-[110px]">
+                {item.sharedBy}
+              </span>
+            {/if}
+          </button>
         </div>
         {/if}
         <div class="hidden sm:block w-28 text-right text-[12px] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">

@@ -399,6 +399,7 @@
               hasLink={targetShares.some((s) => s.share_type === 3 || s.token)}
               users={targetShares.filter((s) => !s.token && s.share_with).map((s) => s.share_with_displayname || s.share_with)}
               compact
+              showLabel
             />
           {:else}
             <Share2 size={13} strokeWidth={1.5} />
@@ -425,7 +426,7 @@
             <MoreVertical size={13} strokeWidth={1.75} />
           </button>
           {#if actionMenuOpen}
-            <div class="absolute left-0 top-[30px] z-30 min-w-[130px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg">
+            <div class="absolute right-0 top-[30px] z-30 min-w-[130px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg">
               <button
                 type="button"
                 onclick={() => {
