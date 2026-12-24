@@ -197,7 +197,7 @@
     // Controls and file rows keep their normal click/drag behavior. Empty
     // areas everywhere else can start a selection, including the side panels.
     if (t.closest('input, button, a, select, textarea, [role="button"], [role="link"], [contenteditable="true"], [data-path], .buffer-menu-wrap, .new-btn-wrap, .sort-menu-wrap, .filter-menu-wrap, .avatar-wrap')) return;
-    if (searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || selMenuOpen || previewIndex >= 0) return;
+    if (searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || selMenuOpen || previewIndex >= 0 || (section === 'tags' && !selectedTag)) return;
     bufferMenuOpen = false;
     newMenuOpen = false;
     sortMenuOpen = false;
@@ -471,7 +471,7 @@
   let currentIncomingShare = $derived.by(() => {
     if (publicShareToken || section !== 'files' || !currentPath) return null;
     const topSeg = currentPath.replace(/^\/+|\/+$/g, '').split('/')[0];
-    return sharedWithMeList.find((s) => (s.path || s.file_target || '').replace(/^\/+|\/+$/g, '') === topSeg) || null;
+    return sharedWithMeList.find((s) => (s.file_target || s.path || '').replace(/^\/+|\/+$/g, '') === topSeg) || null;
   });
   let isReadOnlyIncomingShare = $derived(
     Boolean(currentIncomingShare && (Number(currentIncomingShare.permissions) & (2 | 4 | 8)) === 0)
@@ -496,8 +496,20 @@
     localStorage.setItem('rc_sort_by', sortBy);
     localStorage.setItem('rc_sort_dir', sortDir);
   });
-  let tagsMap = $state(JSON.parse(localStorage.getItem('rc_tags') || '{}'));
+  localStorage.removeItem('rc_tags');
+  let tagsMap = $state({});
   let selectedTag = $state('');
+  let focusedTag = $state('');
+  let tagSortBy = $state('name'); // 'name' | 'count'
+  let tagSortDir = $state('asc'); // 'asc' | 'desc'
+  function toggleTagSort(col) {
+    if (tagSortBy === col) {
+      tagSortDir = tagSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      tagSortBy = col;
+      tagSortDir = col === 'count' ? 'desc' : 'asc';
+    }
+  }
   let tagFolders = $derived.by(() => {
     const counts = new Map();
     for (const tags of Object.values(tagsMap)) {
@@ -505,9 +517,15 @@
         counts.set(t, (counts.get(t) || 0) + 1);
       }
     }
+    const dir = tagSortDir === 'asc' ? 1 : -1;
     return [...counts.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([tag, count]) => ({ tag, count }));
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => {
+        if (tagSortBy === 'count') {
+          return (a.count - b.count) * dir || a.tag.localeCompare(b.tag);
+        }
+        return a.tag.localeCompare(b.tag) * dir;
+      });
   });
   let checkedPaths = $state(new Set());
   let lastCheckedPath = $state('');
@@ -1103,7 +1121,51 @@
         return;
       }
       const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || selMenuOpen || previewIndex >= 0 || (!auth && !publicShareToken) || displayedItems.length === 0) return;
+      const inTagsList = section === 'tags' && !selectedTag;
+      if (tag === 'input' || tag === 'textarea' || searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || selMenuOpen || previewIndex >= 0 || (!auth && !publicShareToken)) return;
+      if (inTagsList) {
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA') {
+          e.preventDefault();
+          return;
+        }
+        if (tagFolders.length === 0) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const idx = tagFolders.findIndex((tf) => tf.tag === focusedTag);
+          let nextIdx;
+          if (idx < 0) nextIdx = e.key === 'ArrowUp' ? tagFolders.length - 1 : 0;
+          else if (e.key === 'ArrowDown') nextIdx = Math.min(tagFolders.length - 1, idx + 1);
+          else nextIdx = Math.max(0, idx - 1);
+          const next = tagFolders[nextIdx];
+          if (next) {
+            focusedTag = next.tag;
+            tick().then(() => {
+              document.querySelector(`[data-tag="${CSS.escape(next.tag)}"]`)?.scrollIntoView({ block: 'nearest' });
+            });
+          }
+          return;
+        }
+        if (e.key === 'Enter') {
+          const target = focusedTag || tagFolders[0]?.tag;
+          if (target) {
+            e.preventDefault();
+            focusedTag = target;
+            selectedTag = target;
+          }
+          return;
+        }
+        return;
+      }
+      if (displayedItems.length === 0) {
+        if (section === 'tags' && selectedTag && e.key === 'Backspace') {
+          e.preventDefault();
+          focusedTag = selectedTag;
+          selectedTag = '';
+          selectedItem = null;
+          checkedPaths = new Set();
+        }
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA') {
         e.preventDefault();
@@ -1205,6 +1267,12 @@
         e.preventDefault();
         if (selectedItem.isDir) openFolder(selectedItem);
         else openFile(selectedItem);
+      } else if (section === 'tags' && selectedTag && e.key === 'Backspace') {
+        e.preventDefault();
+        focusedTag = selectedTag;
+        selectedTag = '';
+        selectedItem = null;
+        checkedPaths = new Set();
       } else if (section === 'files' && e.key === 'Backspace' && currentPath) {
         e.preventDefault();
         const parent = currentPath.includes('/') ? currentPath.slice(0, currentPath.lastIndexOf('/')) : '';
@@ -1481,7 +1549,7 @@
       if (refreshShares || (sharedWithMeList.length === 0 && incomingList.length > 0)) sharedWithMeList = incomingList;
       const incomingMap = new Map();
       for (const s of incomingList) {
-        const sp = (s.path || s.file_target || '').replace(/^\/+|\/+$/g, '');
+        const sp = (s.file_target || s.path || '').replace(/^\/+|\/+$/g, '');
         if (!sp) continue;
         incomingMap.set(sp, s.uid_file_owner || s.uid_owner || '');
       }
@@ -1729,7 +1797,10 @@
         else allShares = raw;
         const map = new Map();
         for (const s of raw) {
-          const key = (s.path || s.file_target || String(s.id)).replace(/^\/+/, '');
+          const key = (sec === 'shared_me'
+            ? (s.file_target || s.path || String(s.id))
+            : (s.path || s.file_target || String(s.id))
+          ).replace(/^\/+/, '');
           const meta = metaByPath.get(key);
           if (!map.has(key)) {
             map.set(key, {
@@ -2480,7 +2551,6 @@
     const existing = tagsMap[item.path] || [];
     if (!existing.includes(tag)) {
       tagsMap = { ...tagsMap, [item.path]: [...existing, tag] };
-      localStorage.setItem('rc_tags', JSON.stringify(tagsMap));
       addServerTag(auth, item.path, tag).catch(() => {});
     }
   }
@@ -2488,7 +2558,6 @@
   function removeTag(item, tag) {
     const existing = tagsMap[item.path] || [];
     tagsMap = { ...tagsMap, [item.path]: existing.filter((t) => t !== tag) };
-    localStorage.setItem('rc_tags', JSON.stringify(tagsMap));
     removeServerTag(auth, item.path, tag).catch(() => {});
   }
 
@@ -2531,7 +2600,7 @@
   async function openShareModal(item) {
     if (!item) return;
     const topSeg = (item.path || '').replace(/^\/+|\/+$/g, '').split('/')[0];
-    const incoming = sharedWithMeList.find((s) => (s.path || s.file_target || '').replace(/^\/+|\/+$/g, '') === topSeg);
+    const incoming = sharedWithMeList.find((s) => (s.file_target || s.path || '').replace(/^\/+|\/+$/g, '') === topSeg);
     const resolvedItem = (!item.sharedBy && incoming)
       ? { ...item, sharedBy: incoming.uid_file_owner || incoming.uid_owner || '' }
       : item;
@@ -3219,14 +3288,21 @@
                       class="w-full h-[30px] pl-8 pr-3 rounded-md bg-transparent border border-[var(--border-color)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none hover:bg-[var(--bg-surface)] hover:border-[var(--border-color)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent)] select-text"
                     />
                   </div>
+                {:else if section === 'tags' && selectedTag}
+                  <button
+                    type="button"
+                    onclick={() => { focusedTag = selectedTag; selectedTag = ''; selectedItem = null; checkedPaths = new Set(); }}
+                    data-testid="breadcrumb-tags-root"
+                    class="rc-ctrl-hover rc-breadcrumb text-[14.5px] px-0 py-1.5 rounded-[6px] cursor-pointer whitespace-nowrap shrink-0 text-[var(--text-tertiary)] font-medium"
+                  >
+                    {sectionTitle}
+                  </button>
+                  <ChevronRight size={14} class="text-[var(--text-tertiary)]/50 shrink-0" />
+                  <span class="text-[14.5px] px-1.5 py-1 font-semibold truncate">#{selectedTag}</span>
                 {:else}
                   <span class="text-[14.5px] px-0 py-1.5 whitespace-nowrap {(breadcrumbs().length === 0 && !selectedTag) ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] font-medium'}">
                     {sectionTitle}
                   </span>
-                  {#if section === 'tags' && selectedTag}
-                    <ChevronRight size={14} class="text-[var(--text-tertiary)]/50 shrink-0" />
-                    <span class="text-[14.5px] px-1.5 py-1 font-semibold truncate">#{selectedTag}</span>
-                  {/if}
                 {/if}
               </div>
 
@@ -3694,16 +3770,49 @@
                   </div>
                 </div>
               {:else}
-                <div class="w-full">
+                <div class="w-full" role="grid" aria-label="Tags list">
                   <div class="sticky top-0 z-10 h-[32px] px-4 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex items-center text-[11.5px] font-medium text-[var(--text-tertiary)]">
-                    <div class="flex-1 min-w-0">Tag</div>
-                    <div class="w-24 text-right">Items</div>
+                    <div class="flex-1 min-w-0">
+                      <button
+                        type="button"
+                        onclick={() => toggleTagSort('name')}
+                        data-testid="tag-sort-name"
+                        class="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <span>Tag</span>
+                        {#if tagSortBy === 'name'}
+                          {#if tagSortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
+                        {/if}
+                      </button>
+                    </div>
+                    <div class="w-24 text-right">
+                      <button
+                        type="button"
+                        onclick={() => toggleTagSort('count')}
+                        data-testid="tag-sort-count"
+                        class="inline-flex items-center justify-end gap-1 hover:text-[var(--text-primary)] cursor-pointer ml-auto"
+                      >
+                        <span>Items</span>
+                        {#if tagSortBy === 'count'}
+                          {#if tagSortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
+                        {/if}
+                      </button>
+                    </div>
                   </div>
                   {#each tagFolders as tf (tf.tag)}
-                    <button
-                      ondblclick={() => (selectedTag = tf.tag)}
-                      class="w-[calc(100%-16px)] mx-2 h-[38px] px-2 border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    {@const isTagFocused = focusedTag === tf.tag}
+                    <div
+                      role="row"
+                      tabindex="0"
+                      data-tag={tf.tag}
+                      onclick={() => { focusedTag = tf.tag; }}
+                      ondblclick={() => { focusedTag = tf.tag; selectedTag = tf.tag; }}
+                      onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); focusedTag = tf.tag; selectedTag = tf.tag; } }}
+                      class="rc-row relative ml-0 mr-0 h-[38px] files-central-content border-b border-[var(--border-subtle)]/55 flex items-center text-left text-[13px] cursor-pointer select-none {isTagFocused ? 'bg-[var(--accent-soft)]' : 'rc-row-hover'}"
                     >
+                      {#if isTagFocused}
+                        <span class="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--accent)]"></span>
+                      {/if}
                       <div class="flex-1 min-w-0 flex items-center gap-2.5 pr-4">
                         <Tag size={15} strokeWidth={1.5} class="text-[var(--accent)] shrink-0" />
                         <span class="truncate font-medium text-[var(--text-primary)]">#{tf.tag}</span>
@@ -3711,7 +3820,7 @@
                       <div class="w-24 text-right text-[12px] text-[var(--text-secondary)] tabular-nums">
                         {tf.count}
                       </div>
-                    </button>
+                    </div>
                   {/each}
                 </div>
               {/if}

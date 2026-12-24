@@ -85,6 +85,21 @@
   let showChecks = $derived(shiftHeld || checkedPaths.size > 0);
   let allChecked = $derived(items.length > 0 && checkedPaths.size === items.length);
   let hasAnyShared = $derived(!trash && items.some((i) => i.hasShareLink || (i.sharedWith && i.sharedWith.length > 0) || i.sharedBy));
+  let summary = $derived.by(() => {
+    if (items.length < 3) return null;
+    let dirs = 0;
+    let files = 0;
+    let totalSize = 0;
+    for (const item of items) {
+      if (item.isDir) dirs += 1;
+      else files += 1;
+      totalSize += Number(item.size) || 0;
+    }
+    const parts = [];
+    if (dirs > 0) parts.push(`${dirs} ${dirs === 1 ? 'folder' : 'folders'}`);
+    if (files > 0) parts.push(`${files} ${files === 1 ? 'file' : 'files'}`);
+    return { label: parts.join(' · '), size: formatSizeParts(totalSize) };
+  });
 
   function enterHeader(name) {
     hoveredHeader = name;
@@ -336,4 +351,29 @@
     </div>
     {/snippet}
   </VirtualCollection>
+  {#if summary}
+    <div class="files-central-content h-[38px] flex items-center text-[12px] text-[var(--text-tertiary)] select-none" data-testid="list-summary">
+      <div class="shrink-0 {showChecks ? 'w-6 mr-2 pl-2' : 'w-0 mr-0 pl-0'}"></div>
+      <div class="flex-1 min-w-0 flex items-center gap-2 pr-3 {showPath ? 'md:w-[30%] md:flex-none md:pr-6' : ''}">
+        <span class="w-5 shrink-0"></span>
+        <span class="truncate">{summary.label}</span>
+      </div>
+      {#if showPath}
+        <div class="hidden md:flex flex-1 min-w-0 px-4"></div>
+      {/if}
+      {#if trash}
+        <div class="hidden lg:flex w-44 xl:w-56 pr-3 shrink-0"></div>
+        <div class="hidden sm:block w-32 shrink-0"></div>
+      {:else}
+        {#if hasAnyShared}
+          <div class="hidden md:flex w-32 pr-3 shrink-0"></div>
+        {/if}
+        <div class="hidden sm:block w-28 shrink-0"></div>
+      {/if}
+      <div class="w-24 sm:w-28 flex items-baseline justify-end gap-1 text-[12px] font-mono tabular-nums whitespace-nowrap shrink-0">
+        <span>{summary.size.num}</span>
+        <span class="text-[11px]">{summary.size.unit}</span>
+      </div>
+    </div>
+  {/if}
 </div>

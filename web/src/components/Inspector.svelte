@@ -80,7 +80,11 @@
     versionMenu = null;
   });
 
-  let itemTags = $derived(selectedItem ? (tagsMap[selectedItem.path] || []) : []);
+  let itemTags = $derived(
+    selectedItem
+      ? [...(tagsMap[selectedItem.path] || [])].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+      : []
+  );
   let tagSuggestions = $derived.by(() => {
     const counts = new Map();
     for (const arr of Object.values(tagsMap)) {
@@ -333,15 +337,23 @@
         </div>
         <div class="grid grid-cols-[76px_1fr] items-start">
           <span class="text-[var(--text-secondary)] pt-0.5">Tags</span>
-          <div class="relative flex flex-wrap items-center gap-1 min-w-0 min-h-6">
+          <div class="relative flex flex-wrap items-center justify-end gap-1 min-w-0 min-h-6" data-testid="inspector-tags">
             {#each itemTags as t}
-              <span class="inline-flex items-center gap-1 bg-[var(--bg-subtle)] rounded-full px-2 py-0.5 text-[11px] text-[var(--text-primary)]">
-                {t}
-                <button onclick={() => onRemoveTag(selectedItem, t)} class="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer leading-none">×</button>
+              <span class="inline-flex items-center gap-1 bg-[var(--bg-subtle)] border border-[var(--border-subtle)] rounded-full pl-2 pr-1 py-0.5 text-[11px] text-[var(--text-primary)]">
+                <span class="truncate max-w-[140px]">{t}</span>
+                <button
+                  type="button"
+                  onclick={() => onRemoveTag(selectedItem, t)}
+                  aria-label="Remove tag {t}"
+                  title="Remove tag"
+                  class="w-4 h-4 rounded-full inline-flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] active:scale-90 transition-colors cursor-pointer shrink-0"
+                >
+                  <X size={11} strokeWidth={2} />
+                </button>
               </span>
             {/each}
             {#if addingTag}
-              <div class="absolute left-0 top-0 z-30 w-full">
+              <div class="relative w-full mt-0.5">
                 <input
                   bind:this={tagInputEl}
                   data-testid="tag-input"
@@ -380,16 +392,17 @@
                   </div>
                 {/if}
               </div>
+            {:else}
+              <button
+                type="button"
+                onclick={openAddTag}
+                data-testid="tag-add-btn"
+                class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 transition-all cursor-pointer"
+              >
+                <Plus size={11} />
+                <span>Add</span>
+              </button>
             {/if}
-            <button
-              onclick={openAddTag}
-              tabindex={addingTag ? -1 : 0}
-              aria-hidden={addingTag}
-              class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer {addingTag ? 'invisible' : ''}"
-            >
-              <Plus size={11} />
-              <span>Add</span>
-            </button>
           </div>
         </div>
       </div>

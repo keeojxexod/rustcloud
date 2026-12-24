@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { Folder, Star } from 'lucide-svelte';
+  import { formatSizeParts } from '../lib/api.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import VirtualCollection from './VirtualCollection.svelte';
 
@@ -80,6 +81,16 @@
   let showChecks = $derived(shiftHeld || alwaysShowChecks || checkedPaths.size > 0);
   let hoveredPath = $state('');
   let focusedPath = $state('');
+  let summary = $derived.by(() => {
+    if (folderItems.length + fileItems.length < 3) return null;
+    let totalSize = 0;
+    for (const item of folderItems) totalSize += Number(item.size) || 0;
+    for (const item of fileItems) totalSize += Number(item.size) || 0;
+    const parts = [];
+    if (folderItems.length > 0) parts.push(`${folderItems.length} ${folderItems.length === 1 ? 'folder' : 'folders'}`);
+    if (fileItems.length > 0) parts.push(`${fileItems.length} ${fileItems.length === 1 ? 'file' : 'files'}`);
+    return { label: parts.join(' · '), size: formatSizeParts(totalSize) };
+  });
 
   function checkVisible(item, isChecked, isFocused) {
     return isChecked || alwaysShowChecks || (showChecks && (
@@ -288,5 +299,11 @@
         </div>
       {/snippet}
     </VirtualCollection>
+  {/if}
+  {#if summary}
+    <div class="files-central-content pt-2 pb-1 flex items-center justify-between text-[12px] text-[var(--text-tertiary)] select-none" data-testid="grid-summary">
+      <span>{summary.label}</span>
+      <span class="font-mono tabular-nums">{summary.size.num} {summary.size.unit}</span>
+    </div>
   {/if}
 </div>
