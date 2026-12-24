@@ -119,7 +119,7 @@ jobs:
         shell: bash
         run: |
           PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
-          echo "## Что изменилось" > RELEASE_NOTES.md
+          echo "## What's Changed" > RELEASE_NOTES.md
           echo "" >> RELEASE_NOTES.md
           if [ -n "$PREV_TAG" ]; then
             COMMITS=$(git log --no-merges --pretty=format:"- %s (%h)" "${PREV_TAG}..${GITHUB_REF_NAME}")
@@ -129,7 +129,7 @@ jobs:
           if [ -n "$COMMITS" ]; then
             echo "$COMMITS" >> RELEASE_NOTES.md
           else
-            echo "- Без новых коммитов по сравнению с $PREV_TAG" >> RELEASE_NOTES.md
+            echo "- No new commits since $PREV_TAG" >> RELEASE_NOTES.md
           fi
           if [ -n "$PREV_TAG" ]; then
             echo "" >> RELEASE_NOTES.md
