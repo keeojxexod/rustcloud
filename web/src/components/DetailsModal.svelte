@@ -69,7 +69,7 @@
             {#if item.isDir}Folder{:else}<span class="font-mono">{formatBytes(item.size)}</span>{/if} · {formatDate(item.lastModified)}
           </div>
         </div>
-        <button onclick={onClose} title="Close" class="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-active)] cursor-pointer">
+        <button onclick={onClose} title="Close" class="rc-dialog-close">
           <X size={16} />
         </button>
       </div>

@@ -1,5 +1,5 @@
 <script>
-  import { Link2, Users, Eye, Pencil, Copy, Check, Trash2, ChevronDown, ChevronRight, X } from 'lucide-svelte';
+  import { Link2, Copy, Check, X, User, ChevronDown, Eye, Pencil, Ban, AlertCircle } from 'lucide-svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
 
   let {
@@ -8,6 +8,7 @@
     itemsCount = 1,
     shares = [],
     loading = false,
+    error = '',
     copiedId = null,
     isImage = null,
     onCreateLink,
@@ -18,62 +19,96 @@
     onClose,
   } = $props();
 
-  let mode = $state('link'); // 'link' | 'people'
-  let linkPerm = $state('edit'); // 'view' | 'edit'
-  let userPerm = $state('edit'); // 'view' | 'edit'
   let username = $state('');
   let shareeSuggestions = $state([]);
+  let showSuggestions = $state(false);
   let shareeTimer;
   let dialogEl = $state(null);
+  let openMenuId = $state(null); // share.id | 'link' | null
 
   $effect(() => {
-    if (open && item) setTimeout(() => dialogEl?.focus(), 0);
+    if (open && item) {
+      openMenuId = null;
+      setTimeout(() => dialogEl?.focus(), 0);
+    }
   });
 
   async function onUsernameInput() {
     clearTimeout(shareeTimer);
     if (!onSearchSharees) return;
     shareeTimer = setTimeout(async () => {
-      shareeSuggestions = await onSearchSharees(username.trim());
+      const q = username.trim();
+      const res = await onSearchSharees(q);
+      const existing = new Set(peopleShares.map((s) => s.share_with));
+      shareeSuggestions = (res || [])
+        .filter((sug) => !existing.has(sug.id))
+        .sort((a, b) => (a.label || a.id || '').localeCompare(b.label || b.id || '', undefined, { sensitivity: 'base' }))
+        .slice(0, 20);
+      showSuggestions = true;
     }, 150);
   }
-  let showLinkSettings = $state(false);
-  let password = $state('');
-  let expireDate = $state('');
-  let note = $state('');
-  let hideDownload = $state(false);
 
   const permCode = { view: 1, edit: 31 };
+  const permOptions = [
+    { id: 'view', label: 'View only', icon: Eye },
+    { id: 'edit', label: 'Can edit', icon: Pencil },
+    { id: 'none', label: 'No access', icon: Ban, danger: true },
+  ];
 
   let linkShares = $derived(shares.filter((s) => !!s.token));
+  let activeLink = $derived(linkShares[0] || null);
+  let curLinkPerm = $derived(activeLink ? permValue(activeLink.permissions) : 'none');
   let peopleShares = $derived(shares.filter((s) => !s.token));
 
-  function submitLink() {
-    onCreateLink?.({
-      permissions: permCode[linkPerm] ?? 31,
-      password: password.trim() || undefined,
-      expireDate: expireDate || undefined,
-      note: note.trim() || undefined,
-      hideDownload,
-    });
+  function permValue(p) {
+    const num = Number(p);
+    if (num & 2 || num & 4 || num & 8 || num & 16 || num === 31) return 'edit';
+    return 'view';
   }
 
-  function submitUser(e) {
-    e?.preventDefault();
-    const u = username.trim();
-    if (!u) return;
+  function permLabel(val) {
+    if (val === 'edit') return 'Can edit';
+    if (val === 'view') return 'View only';
+    return 'No access';
+  }
+
+  function addSuggestedUser(sug) {
     onShareUser?.({
-      shareWith: u,
-      permissions: permCode[userPerm] ?? 31,
+      shareWith: sug.id,
+      permissions: permCode.view,
     });
     username = '';
+    shareeSuggestions = [];
+    showSuggestions = false;
   }
 
-  function permLabel(p) {
-    const num = Number(p);
-    if (num === 4) return 'Upload only';
-    if (num & 2 || num & 4 || num & 8 || num & 16 || num === 31) return 'Can edit';
-    return 'View only';
+  function handleUserPermChange(s, val) {
+    openMenuId = null;
+    if (val === 'none') {
+      onDeleteShare?.(s.id);
+      return;
+    }
+    const nextCode = permCode[val] ?? 1;
+    if (permValue(s.permissions) === val) return;
+    onDeleteShare?.(s.id);
+    onShareUser?.({
+      shareWith: s.share_with,
+      permissions: nextCode,
+    });
+  }
+
+  function handleLinkPermChange(val) {
+    openMenuId = null;
+    if (val === 'none') {
+      if (activeLink) onDeleteShare?.(activeLink.id);
+      return;
+    }
+    const nextCode = permCode[val] ?? 1;
+    if (activeLink) {
+      if (permValue(activeLink.permissions) === val) return;
+      onDeleteShare?.(activeLink.id);
+    }
+    onCreateLink?.({ permissions: nextCode });
   }
 </script>
 
@@ -81,24 +116,29 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    onclick={onClose}
+    onclick={() => { openMenuId = null; onClose?.(); }}
     class="rc-modal-overlay fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-4"
   >
     <div
       bind:this={dialogEl}
-      onclick={(e) => e.stopPropagation()}
+      onclick={(e) => { e.stopPropagation(); openMenuId = null; }}
       onkeydown={(e) => {
-        if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); }
-        else e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          if (openMenuId) openMenuId = null;
+          else onClose?.();
+        } else {
+          e.stopPropagation();
+        }
       }}
       role="dialog"
       tabindex="-1"
       aria-modal="true"
       aria-label="Share"
-      class="rc-modal-panel w-full max-w-[440px] max-h-[90vh] bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-2xl overflow-hidden flex flex-col select-none"
+      class="rc-modal-panel w-full max-w-[440px] max-h-[90vh] bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-2xl overflow-visible flex flex-col select-none"
     >
-      <!-- Header -->
-      <div class="rc-modal-header">
+      <!-- Header with progress bar underneath -->
+      <div class="rc-modal-header relative">
         <FileTypeIcon {item} size={18} {isImage} />
         <div class="flex-1 min-w-0">
           <div class="text-[14px] font-semibold text-[var(--text-primary)] truncate">
@@ -108,248 +148,208 @@
         <button
           onclick={onClose}
           title="Close"
-          class="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] cursor-pointer"
+          class="rc-dialog-close"
         >
           <X size={16} />
         </button>
+        {#if loading}
+          <div class="absolute bottom-0 left-0 right-0 h-[2px] overflow-hidden pointer-events-none">
+            <div class="rc-shimmer h-full w-1/2"></div>
+          </div>
+        {/if}
       </div>
 
-      <!-- Clear mode switch: Public link vs People -->
-      <div class="px-5 pt-4">
-        <div class="grid grid-cols-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] p-0.5 text-[12.5px] font-medium">
-          <button
-            onclick={() => (mode = 'link')}
-            class="inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md cursor-pointer {mode === 'link'
-              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}"
-          >
-            <Link2 size={13} />
-            <span>Public link</span>
-          </button>
-          <button
-            onclick={() => (mode = 'people')}
-            class="inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md cursor-pointer {mode === 'people'
-              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}"
-          >
-            <Users size={13} />
-            <span>People</span>
-          </button>
+      <div class="p-4 sm:p-5 flex flex-col gap-4 flex-1 min-h-0">
+        <!-- Short calm explanation -->
+        <p class="text-[12px] leading-relaxed text-[var(--text-secondary)] -mt-1">
+          Choose who can access this item and what they can do. Changes are saved automatically.
+        </p>
+
+        {#if error}
+          <div class="flex items-start gap-2 px-3 py-2 rounded-lg border border-red-500/30 bg-red-500/10 text-[12px] text-[var(--danger)]">
+            <AlertCircle size={14} class="shrink-0 mt-0.5" />
+            <span class="min-w-0 break-words">{error}</span>
+          </div>
+        {/if}
+
+        <!-- Username input with suggestions -->
+        <div class="relative">
+          <input
+            type="text"
+            placeholder="Add people by username..."
+            bind:value={username}
+            oninput={onUsernameInput}
+            onfocus={onUsernameInput}
+            onclick={onUsernameInput}
+            onblur={() => setTimeout(() => { shareeSuggestions = []; showSuggestions = false; }, 150)}
+            class="rc-search-input w-full h-9 px-3 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] select-text transition-colors"
+          />
+          {#if showSuggestions && (shareeSuggestions.length > 0 || username.trim().length > 0)}
+            <div class="absolute left-0 right-0 top-[40px] z-30 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-xl p-1 flex flex-col gap-0.5 max-h-48 overflow-y-auto">
+              {#if shareeSuggestions.length > 0}
+                {#each shareeSuggestions as sug (sug.id)}
+                  <button
+                    type="button"
+                    onmousedown={(e) => {
+                      e.preventDefault();
+                      addSuggestedUser(sug);
+                    }}
+                    class="rc-menu-item px-2.5 py-1.5 rounded-md text-left text-[12.5px] text-[var(--text-primary)] cursor-pointer flex items-center justify-between gap-2"
+                  >
+                    <span class="flex items-center gap-2 min-w-0">
+                      <span class="relative overflow-hidden w-5 h-5 rounded-full bg-[var(--bg-active)] text-[var(--text-secondary)] inline-flex items-center justify-center shrink-0">
+                        <User size={11} />
+                        <img
+                          src={`/remote.php/dav/avatars/${encodeURIComponent(sug.id)}/64.png`}
+                          alt=""
+                          aria-hidden="true"
+                          loading="lazy"
+                          class="absolute inset-0 w-full h-full object-cover"
+                          onerror={(e) => { e.currentTarget.style.display = 'none'; }}
+                        />
+                      </span>
+                      <span class="truncate">{sug.label}</span>
+                    </span>
+                    <span class="text-[11px] text-[var(--text-tertiary)] shrink-0">@{sug.id}</span>
+                  </button>
+                {/each}
+              {:else}
+                <div class="px-2.5 py-2 text-[12px] text-[var(--text-tertiary)] text-center">
+                  No users found
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
-      </div>
 
-      <div class="p-4 sm:p-5 flex flex-col gap-3.5 flex-1 min-h-0 overflow-y-auto">
-        {#if mode === 'link'}
-          <!-- Radio cards for Public link access -->
-          <div class="flex flex-col gap-2">
-            <button
-              onclick={() => (linkPerm = 'edit')}
-              class="w-full p-3 rounded-xl border text-left flex items-center gap-3 cursor-pointer transition-colors {linkPerm === 'edit'
-                ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]'
-                : 'border-[var(--border-color)] bg-[var(--bg-subtle)]/50 hover:bg-[var(--bg-hover)]'}"
-            >
-              <Pencil size={16} class={linkPerm === 'edit' ? 'text-[var(--accent)] shrink-0' : 'text-[var(--text-secondary)] shrink-0'} />
-              <div class="flex-1 min-w-0">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">Can edit</div>
-                <div class="text-[11.5px] text-[var(--text-secondary)]">Anyone with the link can edit and upload</div>
-              </div>
-              <div class="w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 {linkPerm === 'edit' ? 'border-[var(--accent)]' : 'border-[var(--text-tertiary)]/50'}">
-                {#if linkPerm === 'edit'}<div class="w-2 h-2 rounded-full bg-[var(--accent)]"></div>{/if}
-              </div>
-            </button>
-
-            <button
-              onclick={() => (linkPerm = 'view')}
-              class="w-full p-3 rounded-xl border text-left flex items-center gap-3 cursor-pointer transition-colors {linkPerm === 'view'
-                ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]'
-                : 'border-[var(--border-color)] bg-[var(--bg-subtle)]/50 hover:bg-[var(--bg-hover)]'}"
-            >
-              <Eye size={16} class={linkPerm === 'view' ? 'text-[var(--accent)] shrink-0' : 'text-[var(--text-secondary)] shrink-0'} />
-              <div class="flex-1 min-w-0">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">View only</div>
-                <div class="text-[11.5px] text-[var(--text-secondary)]">Anyone with the link can view and download</div>
-              </div>
-              <div class="w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 {linkPerm === 'view' ? 'border-[var(--accent)]' : 'border-[var(--text-tertiary)]/50'}">
-                {#if linkPerm === 'view'}<div class="w-2 h-2 rounded-full bg-[var(--accent)]"></div>{/if}
-              </div>
-            </button>
-          </div>
-
-          <!-- Link-only advanced settings -->
-          <div class="border border-[var(--border-subtle)] rounded-xl px-3 py-2">
-            <button
-              onclick={() => (showLinkSettings = !showLinkSettings)}
-              class="w-full flex items-center justify-between text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <span>Link settings (password, expiry, download)</span>
-              {#if showLinkSettings}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
-            </button>
-            {#if showLinkSettings}
-              <div class="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] flex flex-col gap-2.5 text-[12px]">
-                <label class="flex items-center justify-between gap-3 cursor-pointer">
-                  <span class="text-[var(--text-secondary)]">Hide download button</span>
-                  <input type="checkbox" bind:checked={hideDownload} class="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer" />
-                </label>
-                <input
-                  type="password"
-                  placeholder="Password (optional)"
-                  bind:value={password}
-                  class="h-8 px-2.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[12px] text-[var(--text-primary)] select-text"
-                />
-                <input
-                  type="date"
-                  bind:value={expireDate}
-                  class="h-8 px-2.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[12px] text-[var(--text-primary)] select-text"
-                />
-                <input
-                  type="text"
-                  placeholder="Note for recipient (optional)"
-                  bind:value={note}
-                  class="h-8 px-2.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[12px] text-[var(--text-primary)] select-text"
-                />
-              </div>
-            {/if}
-          </div>
-
-          <button
-            onclick={submitLink}
-            disabled={loading}
-            class="w-full h-9 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[13px] font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-          >
-            <Link2 size={15} />
-            <span>Create public link</span>
-          </button>
-
-          {#if linkShares.length > 0}
-            <div class="flex flex-col gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
-              <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">Active links</span>
-              {#each linkShares as s (s.id)}
-                <div class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[12px]">
-                  <div class="min-w-0 flex-1 flex flex-col">
-                    <a href={s.url || `/s/${s.token}`} target="_blank" rel="noreferrer" class="text-[var(--accent)] hover:underline truncate font-medium">
-                      /s/{s.token}
-                    </a>
-                    <span class="text-[10.5px] text-[var(--text-tertiary)]">{permLabel(s.permissions)}</span>
+        <!-- People with access -->
+        <div class="flex flex-col gap-2">
+          <span class="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">People with access</span>
+          {#if peopleShares.length > 0}
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 divide-y divide-[var(--border-subtle)] max-h-[240px] overflow-y-auto">
+              {#each peopleShares as s (s.id)}
+                {@const curPerm = permValue(s.permissions)}
+                <div class="flex items-center justify-between gap-2.5 px-3 py-2 text-[13px]">
+                  <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span class="relative overflow-hidden w-7 h-7 rounded-full bg-[var(--bg-active)] text-[var(--text-secondary)] inline-flex items-center justify-center shrink-0">
+                      <User size={14} />
+                      {#if s.share_with}
+                        <img
+                          src={`/remote.php/dav/avatars/${encodeURIComponent(s.share_with)}/64.png`}
+                          alt=""
+                          aria-hidden="true"
+                          loading="lazy"
+                          class="absolute inset-0 w-full h-full object-cover"
+                          onerror={(e) => { e.currentTarget.style.display = 'none'; }}
+                        />
+                      {/if}
+                    </span>
+                    <span class="text-[var(--text-primary)] font-medium truncate">{s.share_with || 'User'}</span>
                   </div>
-                  <div class="flex items-center gap-1 shrink-0">
+                  <div class="relative shrink-0">
                     <button
-                      onclick={() => onCopyLink?.(s)}
-                      title="Copy link"
-                      class="p-1.5 rounded-md hover:bg-[var(--bg-active)] text-[var(--text-secondary)] cursor-pointer"
+                      type="button"
+                      disabled={loading}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        openMenuId = openMenuId === s.id ? null : s.id;
+                      }}
+                      class="rc-ctrl-hover h-7 px-2.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all"
                     >
-                      {#if copiedId === s.id}<Check size={13} class="text-emerald-600" />{:else}<Copy size={13} />{/if}
+                      <span>{permLabel(curPerm)}</span>
+                      <ChevronDown size={12} class="text-[var(--text-secondary)]" />
                     </button>
-                    <button
-                      onclick={() => onDeleteShare?.(s.id)}
-                      title="Delete link"
-                      class="p-1.5 rounded-md hover:bg-[var(--bg-active)] text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    {#if openMenuId === s.id}
+                      <div
+                        onclick={(e) => e.stopPropagation()}
+                        class="absolute right-0 top-[32px] w-36 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]"
+                      >
+                        {#each permOptions as opt}
+                          {@const Icon = opt.icon}
+                          <button
+                            type="button"
+                            onclick={() => handleUserPermChange(s, opt.id)}
+                            class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer {opt.danger ? 'text-[var(--danger)] hover:bg-[var(--danger-hover-bg)]' : 'text-[var(--text-primary)]'}"
+                          >
+                            <Icon size={13} strokeWidth={1.5} class={opt.danger ? 'text-[var(--danger)] shrink-0' : 'text-[var(--text-secondary)] shrink-0'} />
+                            <span class="flex-1">{opt.label}</span>
+                            {#if curPerm === opt.id}<Check size={12} class="text-[var(--accent)] shrink-0" />{/if}
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 </div>
               {/each}
             </div>
+          {:else}
+            <div class="text-[12px] text-[var(--text-tertiary)]">
+              No users added yet.
+            </div>
           {/if}
-        {:else}
-          <!-- People tab -->
-          <div class="flex flex-col gap-2">
-            <button
-              onclick={() => (userPerm = 'edit')}
-              class="w-full p-3 rounded-xl border text-left flex items-center gap-3 cursor-pointer transition-colors {userPerm === 'edit'
-                ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]'
-                : 'border-[var(--border-color)] bg-[var(--bg-subtle)]/50 hover:bg-[var(--bg-hover)]'}"
-            >
-              <Pencil size={16} class={userPerm === 'edit' ? 'text-[var(--accent)] shrink-0' : 'text-[var(--text-secondary)] shrink-0'} />
-              <div class="flex-1 min-w-0">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">Can edit</div>
-                <div class="text-[11.5px] text-[var(--text-secondary)]">User can edit, upload, and delete</div>
-              </div>
-              <div class="w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 {userPerm === 'edit' ? 'border-[var(--accent)]' : 'border-[var(--text-tertiary)]/50'}">
-                {#if userPerm === 'edit'}<div class="w-2 h-2 rounded-full bg-[var(--accent)]"></div>{/if}
-              </div>
-            </button>
+        </div>
 
-            <button
-              onclick={() => (userPerm = 'view')}
-              class="w-full p-3 rounded-xl border text-left flex items-center gap-3 cursor-pointer transition-colors {userPerm === 'view'
-                ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]'
-                : 'border-[var(--border-color)] bg-[var(--bg-subtle)]/50 hover:bg-[var(--bg-hover)]'}"
-            >
-              <Eye size={16} class={userPerm === 'view' ? 'text-[var(--accent)] shrink-0' : 'text-[var(--text-secondary)] shrink-0'} />
-              <div class="flex-1 min-w-0">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">View only</div>
-                <div class="text-[11.5px] text-[var(--text-secondary)]">User can only view and download</div>
-              </div>
-              <div class="w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 {userPerm === 'view' ? 'border-[var(--accent)]' : 'border-[var(--text-tertiary)]/50'}">
-                {#if userPerm === 'view'}<div class="w-2 h-2 rounded-full bg-[var(--accent)]"></div>{/if}
-              </div>
-            </button>
-          </div>
-
-          <form onsubmit={submitUser} class="flex flex-col gap-2.5">
-            <div class="relative">
-              <input
-                type="text"
-                placeholder="Search user..."
-                bind:value={username}
-                oninput={onUsernameInput}
-                onfocus={onUsernameInput}
-                class="w-full h-9 px-3 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[12.5px] text-[var(--text-primary)] select-text"
-              />
-              {#if shareeSuggestions.length > 0}
-                <div class="mt-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-md p-1 flex flex-col gap-0.5 max-h-36 overflow-y-auto">
-                  {#each shareeSuggestions as sug (sug.id)}
+        <!-- Link access -->
+        <div class="pt-3 border-t border-[var(--border-subtle)] flex flex-col gap-2">
+          <span class="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">Link access</span>
+          <div class="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)] text-[13px]">
+            <div class="flex items-center gap-2.5 min-w-0 flex-1">
+              <span class="w-7 h-7 rounded-full bg-[var(--bg-active)] text-[var(--text-secondary)] inline-flex items-center justify-center shrink-0">
+                <Link2 size={14} />
+              </span>
+              <span class="text-[var(--text-primary)] font-medium truncate">Anyone with the link</span>
+            </div>
+            <div class="relative shrink-0">
+              <button
+                type="button"
+                disabled={loading}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  openMenuId = openMenuId === 'link' ? null : 'link';
+                }}
+                class="rc-ctrl-hover h-7 px-2.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all"
+              >
+                <span>{permLabel(curLinkPerm)}</span>
+                <ChevronDown size={12} class="text-[var(--text-secondary)]" />
+              </button>
+              {#if openMenuId === 'link'}
+                <div
+                  onclick={(e) => e.stopPropagation()}
+                  class="absolute right-0 top-[32px] w-36 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]"
+                >
+                  {#each permOptions as opt}
+                    {@const Icon = opt.icon}
                     <button
                       type="button"
-                      onclick={() => {
-                        username = sug.id;
-                        shareeSuggestions = [];
-                      }}
-                      class="rc-menu-item px-2.5 py-1.5 rounded-md text-left text-[12.5px] text-[var(--text-primary)] cursor-pointer flex items-center justify-between"
+                      onclick={() => handleLinkPermChange(opt.id)}
+                      class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer {opt.danger ? 'text-[var(--danger)] hover:bg-[var(--danger-hover-bg)]' : 'text-[var(--text-primary)]'}"
                     >
-                      <span>{sug.label}</span>
-                      <span class="text-[11px] text-[var(--text-tertiary)]">@{sug.id}</span>
+                      <Icon size={13} strokeWidth={1.5} class={opt.danger ? 'text-[var(--danger)] shrink-0' : 'text-[var(--text-secondary)] shrink-0'} />
+                      <span class="flex-1">{opt.label}</span>
+                      {#if curLinkPerm === opt.id}<Check size={12} class="text-[var(--accent)] shrink-0" />{/if}
                     </button>
                   {/each}
                 </div>
               {/if}
             </div>
-            <button
-              type="submit"
-              disabled={loading || !username.trim()}
-              class="w-full h-9 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[13px] font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              <Users size={15} />
-              <span>Share with user</span>
-            </button>
-          </form>
+          </div>
 
-          {#if peopleShares.length > 0}
-            <div class="flex flex-col gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
-              <span class="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">People with access</span>
-              {#each peopleShares as s (s.id)}
-                <div class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[12px]">
-                  <div class="min-w-0 flex-1 flex flex-col">
-                    <span class="text-[var(--text-primary)] font-medium truncate">{s.share_with || 'User'}</span>
-                    <span class="text-[10.5px] text-[var(--text-tertiary)]">{permLabel(s.permissions)}</span>
-                  </div>
-                  <button
-                    onclick={() => onDeleteShare?.(s.id)}
-                    title="Remove access"
-                    class="p-1.5 rounded-md hover:bg-[var(--bg-active)] text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer shrink-0"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              {/each}
-            </div>
-          {:else}
-            <div class="py-6 text-center text-[12px] text-[var(--text-tertiary)]">
-              No server users added yet.
-            </div>
+          {#if activeLink}
+            <button
+              type="button"
+              onclick={() => onCopyLink?.(activeLink)}
+              class="rc-ctrl-hover w-full h-9 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] active:scale-[0.97] text-[var(--text-primary)] text-[12.5px] font-medium inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
+            >
+              {#if copiedId === activeLink.id}
+                <Check size={14} class="text-emerald-600" />
+                <span>Link copied</span>
+              {:else}
+                <Copy size={14} />
+                <span>Copy link</span>
+              {/if}
+            </button>
           {/if}
-        {/if}
+        </div>
       </div>
     </div>
   </div>

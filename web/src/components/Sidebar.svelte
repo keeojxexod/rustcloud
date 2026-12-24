@@ -7,6 +7,7 @@
     expanded = false,
     mobileOpen = false,
     user = '',
+    avatarVersion = 0,
     theme = 'light',
     quotaUsed = 0,
     quotaAvailable = 0,
@@ -37,6 +38,8 @@
     ? `${quotaPct}% (used ${formatQuotaBytes(quotaUsed)} of ${formatQuotaBytes(quotaTotal)})`
     : '');
   let initials = $derived(user ? user.slice(0, 2).toUpperCase() : '?');
+  let avatarFailed = $state(false);
+  $effect(() => { user; avatarFailed = false; });
 
   function selectNav(id) {
     userMenuOpen = false;
@@ -177,8 +180,18 @@
       data-tooltip-placement="right"
         class="rc-profile-button min-w-0 flex-1 h-10 flex items-center {expanded ? 'md:justify-start md:px-2' : 'md:justify-center md:px-0'} gap-2.5 px-2 rounded-[6px] text-left cursor-pointer hover:bg-[var(--bg-active)]"
       >
-        <span class="w-8 h-8 rounded-full bg-[var(--accent)] text-[var(--accent-on-solid)] flex items-center justify-center text-[12px] font-semibold shrink-0 ring-1 ring-black/10">
-          {initials}
+        <span class="relative overflow-hidden w-8 h-8 rounded-full {avatarFailed || !user ? 'bg-[var(--accent)] text-[var(--accent-on-solid)]' : 'bg-[var(--bg-subtle)]'} flex items-center justify-center text-[12px] font-semibold shrink-0 ring-1 ring-black/10">
+          {#if user && !avatarFailed}
+            <img
+              src={`/remote.php/dav/avatars/${encodeURIComponent(user)}/64.png${avatarVersion ? `?v=${avatarVersion}` : ''}`}
+              alt=""
+              aria-hidden="true"
+              class="absolute inset-0 w-full h-full object-cover"
+              onerror={() => { avatarFailed = true; }}
+            />
+          {:else}
+            <span>{initials}</span>
+          {/if}
         </span>
         <span class="truncate text-[13px] font-normal text-[var(--text-primary)] {expanded ? '' : 'md:hidden'}">{user}</span>
       </button>

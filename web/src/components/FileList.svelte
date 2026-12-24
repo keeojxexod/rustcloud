@@ -1,5 +1,6 @@
 <script>
   import { Folder, Star, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-svelte';
+  import ShareBadges from './ui/ShareBadges.svelte';
   import { formatSizeParts, formatDate } from '../lib/api.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import VirtualCollection from './VirtualCollection.svelte';
@@ -309,16 +310,7 @@
       {:else}
         {#if hasAnyShared}
         <div class="hidden md:flex w-32 items-center justify-end gap-1 pr-3 shrink-0">
-          {#if item.hasShareLink}
-            <span class="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0">Link</span>
-          {/if}
-          {#if item.sharedWith?.length}
-            {#each item.sharedWith.slice(0, 3) as u}
-              <span title="Shared with {u}" class="w-4.5 h-4.5 rounded-full bg-[var(--bg-active)] text-[var(--text-primary)] text-[9.5px] font-semibold inline-flex items-center justify-center">
-                {u.slice(0, 2).toUpperCase()}
-              </span>
-            {/each}
-          {/if}
+          <ShareBadges hasLink={Boolean(item.hasShareLink)} users={item.sharedWith || []} />
           {#if item.sharedBy}
             <span title="Shared by {item.sharedBy}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0 truncate max-w-[110px]">
               {item.sharedBy}

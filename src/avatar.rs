@@ -163,30 +163,26 @@ fn fill_rounded_rect(
     }
 }
 
-/// A restrained identicon: one muted background color and a light, horizontally
-/// symmetric geometric pattern. Transparency outside the rounded square keeps
-/// it readable on both light and dark interfaces; there are no letters.
+/// GitHub-style identicon: light neutral background with a crisp, vibrant
+/// horizontally symmetric 5x5 pixel grid.
 fn generate_default(user: &str) -> RgbaImage {
-    const BACKGROUNDS: [[u8; 3]; 6] = [
-        [71, 85, 105],
-        [70, 93, 120],
-        [76, 93, 110],
-        [85, 95, 115],
-        [65, 100, 110],
-        [92, 82, 110],
+    const FOREGROUNDS: [[u8; 3]; 10] = [
+        [56, 139, 253],  // blue
+        [46, 160, 67],   // green
+        [218, 54, 51],   // red
+        [210, 153, 34],  // amber
+        [137, 87, 229],  // purple
+        [219, 97, 162],  // pink
+        [31, 157, 148],  // teal
+        [227, 114, 57],  // orange
+        [88, 101, 242],  // indigo
+        [63, 185, 132],  // emerald
     ];
     let hash = Sha256::digest(user.as_bytes());
-    let background = BACKGROUNDS[hash[0] as usize % BACKGROUNDS.len()];
-    let mut image = RgbaImage::from_pixel(AVATAR_SIZE, AVATAR_SIZE, Rgba([0, 0, 0, 0]));
-    fill_rounded_rect(
-        &mut image,
-        0,
-        0,
-        AVATAR_SIZE,
-        AVATAR_SIZE,
-        112,
-        Rgba([background[0], background[1], background[2], 255]),
-    );
+    let fg = FOREGROUNDS[hash[0] as usize % FOREGROUNDS.len()];
+    let fg_color = Rgba([fg[0], fg[1], fg[2], 255]);
+    let bg_color = Rgba([0, 0, 0, 0]);
+    let mut image = RgbaImage::from_pixel(AVATAR_SIZE, AVATAR_SIZE, bg_color);
 
     let mut pattern = [[false; 5]; 5];
     let mut bit = 1usize;
@@ -206,25 +202,20 @@ fn generate_default(user: &str) -> RgbaImage {
         }
     }
 
-    const CELL: u32 = 56;
-    const GAP: u32 = 16;
-    let start = (AVATAR_SIZE - (5 * CELL + 4 * GAP)) / 2;
+    const CELL: u32 = 76;
+    let start = (AVATAR_SIZE - 5 * CELL) / 2;
     for row in 0..5 {
         for col in 0..5 {
             if !pattern[row][col] {
                 continue;
             }
-            let left = start + col as u32 * (CELL + GAP);
-            let top = start + row as u32 * (CELL + GAP);
-            fill_rounded_rect(
-                &mut image,
-                left,
-                top,
-                left + CELL,
-                top + CELL,
-                12,
-                Rgba([226, 232, 240, 255]),
-            );
+            let left = start + col as u32 * CELL;
+            let top = start + row as u32 * CELL;
+            for y in top..(top + CELL) {
+                for x in left..(left + CELL) {
+                    image.put_pixel(x, y, fg_color);
+                }
+            }
         }
     }
     image

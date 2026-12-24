@@ -195,7 +195,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       onclick={(e) => e.stopPropagation()}
-      class="absolute top-0 left-0 right-0 h-12 {inline ? 'px-[26px]' : 'px-2.5'} flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
+      class="absolute top-0 left-0 right-0 z-20 h-12 {inline ? 'px-[26px]' : 'px-2.5'} flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
     >
       <div class="flex items-center gap-3 min-w-0 flex-1 h-8">
         <button
@@ -207,6 +207,7 @@
         >
           <ArrowLeft size={16} />
         </button>
+        <span class="text-white/90 text-[13px] font-medium truncate h-8 inline-flex items-center" title={item.name}>{item.name}</span>
         {#if counterTotal > 1}
           <span class="text-white/50 text-[13px] tabular-nums shrink-0 h-8 inline-flex items-center">{currentIndex + 1} / {counterTotal}</span>
         {/if}

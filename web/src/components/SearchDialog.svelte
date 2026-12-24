@@ -153,7 +153,7 @@
         <button
           type="button"
           onclick={onClose}
-          class="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-tertiary)] cursor-pointer shrink-0"
+          class="rc-dialog-close"
           aria-label="Close search"
           title="Close search"
         >

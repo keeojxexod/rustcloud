@@ -461,6 +461,7 @@
   let bufferMenuOpen = $state(false);
   let userMenuOpen = $state(false);
   let settingsOpen = $state(false);
+  let avatarVersion = $state(0);
   let shareModalOpen = $state(false);
   let shareModalItem = $state(null);
   let detailsModalOpen = $state(false);
@@ -904,6 +905,11 @@
   }
 
   function blockMainWindowKeys(e) {
+    if (wsOffline) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]')) return;
     const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || previewIndex >= 0;
     if (!modalOpen || e.key === 'Escape') return;
@@ -2252,14 +2258,23 @@
   }
 
   function syncCurrentFolderShares(item, shares) {
-    if (!currentFolderItem || currentFolderItem.path !== item?.path) return;
-    currentFolderItem = {
-      ...currentFolderItem,
-      hasShareLink: shares.some((share) => share.share_type === 3 || share.token),
-      sharedWith: shares
-        .filter((share) => !share.token && share.share_with)
-        .map((share) => share.share_with_displayname || share.share_with),
-    };
+    if (!item?.path) return;
+    const norm = (p) => String(p || '').replace(/^\/+|\/+$/g, '');
+    const targetPath = norm(item.path);
+    const hasShareLink = shares.some((share) => share.share_type === 3 || share.token);
+    const sharedWith = shares
+      .filter((share) => !share.token && share.share_with)
+      .map((share) => share.share_with_displayname || share.share_with);
+    allShares = [
+      ...allShares.filter((share) => norm(share.path) !== targetPath),
+      ...shares,
+    ];
+    const patch = (entry) => (entry && norm(entry.path) === targetPath) ? { ...entry, hasShareLink, sharedWith } : entry;
+    items = items.map(patch);
+    searchListItems = searchListItems.map(patch);
+    recentFiles = recentFiles.map(patch);
+    if (selectedItem && norm(selectedItem.path) === targetPath) selectedItem = patch(selectedItem);
+    if (currentFolderItem && norm(currentFolderItem.path) === targetPath) currentFolderItem = patch(currentFolderItem);
   }
 
   async function openShareModal(item) {
@@ -2275,17 +2290,23 @@
     }
   }
 
+  let shareError = $state('');
+
   async function handleCreateShare(options = {}) {
     const target = shareModalItem || selectedItem;
     if (!target) return;
     shareLoading = true;
+    shareError = '';
     try {
       await createPublicShare(auth, target.path, options);
       targetShares = await listShares(auth, target.path);
       syncCurrentFolderShares(target, targetShares);
-      addToast(options.shareWith ? `Shared with ${options.shareWith}` : 'Public share link created', 'success');
+      if (!shareModalOpen) {
+        addToast(options.shareWith ? `Shared with ${options.shareWith}` : 'Public share link created', 'success');
+      }
     } catch (err) {
-      addToast(err.message, 'error');
+      if (shareModalOpen) shareError = err.message || 'Failed to update sharing settings';
+      else addToast(err.message, 'error');
     } finally {
       shareLoading = false;
     }
@@ -2293,6 +2314,7 @@
 
   async function handleDeleteShare(id) {
     shareLoading = true;
+    shareError = '';
     try {
       await deleteShare(auth, id);
       const target = shareModalItem || selectedItem;
@@ -2301,7 +2323,10 @@
         syncCurrentFolderShares(target, targetShares);
       }
       if (section === 'shares') allShares = await listShares(auth);
-      addToast('Share link deleted', 'info');
+      if (!shareModalOpen) addToast('Share link deleted', 'info');
+    } catch (err) {
+      if (shareModalOpen) shareError = err.message || 'Failed to remove access';
+      else addToast(err.message, 'error');
     } finally {
       shareLoading = false;
     }
@@ -3043,11 +3068,50 @@
 
 {/snippet}
 
+<svelte:window
+  onkeydowncapture={(e) => {
+    if (wsOffline) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }}
+  onwheel={(e) => {
+    if (wsOffline) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }}
+  ondragover={(e) => {
+    if (wsOffline) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }}
+  ondrop={(e) => {
+    if (wsOffline) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }}
+/>
+
 {#if !auth}
   <Login onLogin={handleLogin} loading={loginLoading} error={loginError} />
 {:else}
   {#if wsOffline}
-    <div class="fixed top-3 left-1/2 -translate-x-1/2 z-[120] max-w-[calc(100vw-24px)] px-3.5 sm:px-4 py-2 rounded-full bg-amber-500 text-white shadow-xl text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-2 whitespace-nowrap select-none pointer-events-auto">
+    <!-- Full-screen interaction blocker above all modals, menus, and popups -->
+    <div
+      class="fixed inset-0 z-[9990] bg-black/10 backdrop-grayscale cursor-wait select-none"
+      aria-hidden="true"
+      onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      onclick={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      onwheel={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      ontouchmove={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      ondragover={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      ondrop={(e) => { e.preventDefault(); e.stopPropagation(); }}
+    ></div>
+    <div class="fixed top-3 left-1/2 -translate-x-1/2 z-[9999] max-w-[calc(100vw-24px)] px-3.5 sm:px-4 py-2 rounded-full bg-amber-500 text-white shadow-xl text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-2 whitespace-nowrap select-none pointer-events-auto">
       <WifiOff size={14} class="shrink-0" />
       <span class="rc-text-shimmer sm:hidden">Reconnecting...</span>
       <span class="rc-text-shimmer hidden sm:inline">Connection lost — reconnecting...</span>
@@ -3069,6 +3133,7 @@
       <Sidebar
         {section}
         {user}
+        {avatarVersion}
         {theme}
         expanded={sidebarExpanded}
         mobileOpen={mobileMenuOpen}
@@ -3782,6 +3847,8 @@
   <SettingsModal
     open={settingsOpen}
     {user}
+    {auth}
+    onAvatarChange={(v) => (avatarVersion = v)}
     {theme}
     {accent}
     {viewMode}
@@ -3801,6 +3868,7 @@
     itemsCount={checkedPaths.size > 1 ? checkedPaths.size : 1}
     shares={targetShares}
     loading={shareLoading}
+    error={shareError}
     {copiedId}
     {isImage}
     onCreateLink={(opts) => handleCreateShare(opts)}
@@ -3808,7 +3876,7 @@
     onSearchSharees={(q) => searchSharees(auth, q)}
     onCopyLink={copyLink}
     onDeleteShare={handleDeleteShare}
-    onClose={() => (shareModalOpen = false)}
+    onClose={() => { shareModalOpen = false; shareError = ''; }}
   />
 
   <DetailsModal

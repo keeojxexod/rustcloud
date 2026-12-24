@@ -1,6 +1,7 @@
 <script>
   import { onDestroy } from 'svelte';
   import { Star, Download, Copy, Check, Trash2, X, Plus, Share2, ClipboardList, MoreVertical, RotateCcw, Activity, History, UserRound, LoaderCircle } from 'lucide-svelte';
+  import ShareBadges from './ui/ShareBadges.svelte';
   import { formatBytes, formatDate, formatDateTime, formatSizeParts } from '../lib/api.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import MenuPopup from './MenuPopup.svelte';
@@ -384,14 +385,32 @@
         </div>
       </div>
 
-      <!-- Command bar below Tags: Move + More (Delete) -->
+      <!-- Command bar below Tags: Share + Add to buffer + More (Delete) -->
       <div class="flex items-center gap-1.5 pt-1" data-testid="inspector-command-bar">
+        <button
+          type="button"
+          onclick={onCreateShare}
+          disabled={shareLoading}
+          title="Share"
+          class="h-7 inline-flex items-center justify-center rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] active:scale-[0.97] text-[12px] font-medium cursor-pointer transition-all disabled:opacity-50 {targetShares.length > 0 ? 'gap-1 px-1.5 text-[var(--accent)]' : 'px-2.5 gap-1.5 text-[var(--text-primary)]'}"
+        >
+          {#if targetShares.length > 0}
+            <ShareBadges
+              hasLink={targetShares.some((s) => s.share_type === 3 || s.token)}
+              users={targetShares.filter((s) => !s.token && s.share_with).map((s) => s.share_with_displayname || s.share_with)}
+              compact
+            />
+          {:else}
+            <Share2 size={13} strokeWidth={1.5} />
+            <span>Share</span>
+          {/if}
+        </button>
         <button
           type="button"
           data-testid="inspector-add-to-buffer"
           onclick={() => onMove?.(selectedItem)}
           title="Add to buffer"
-          class="h-7 px-2.5 inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-[12px] font-medium cursor-pointer"
+          class="h-7 px-2.5 inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] active:scale-[0.97] text-[var(--text-primary)] text-[12px] font-medium cursor-pointer transition-all"
         >
           <ClipboardList size={13} strokeWidth={1.5} />
           <span>Add to buffer</span>
@@ -401,7 +420,7 @@
             type="button"
             onclick={(e) => { e.stopPropagation(); actionMenuOpen = !actionMenuOpen; }}
             title="More actions"
-            class="h-7 w-7 inline-flex items-center justify-center rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            class="h-7 w-7 inline-flex items-center justify-center rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] active:scale-[0.97] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-all"
           >
             <MoreVertical size={13} strokeWidth={1.75} />
           </button>
@@ -421,39 +440,6 @@
             </div>
           {/if}
         </div>
-      </div>
-
-      <!-- Public links with + Create button -->
-      <div class="border-t border-[var(--border-subtle)] mt-2 pt-5 flex flex-col gap-2">
-        <div class="flex items-center justify-between">
-          <span class="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">
-            <Share2 size={12} strokeWidth={1.5} />
-            <span>Share</span>
-          </span>
-          <button
-            onclick={onCreateShare}
-            disabled={shareLoading}
-            class="h-7 px-2.5 inline-flex items-center gap-1 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
-          >
-            <Plus size={11} />
-            <span>Create</span>
-          </button>
-        </div>
-        {#each targetShares as s}
-          <div class="flex items-center justify-between gap-2 py-1 px-2 rounded-md bg-[var(--bg-subtle)] text-[11.5px]">
-            <a href={s.url || `/s/${s.token}`} target="_blank" rel="noreferrer" class="text-[var(--accent)] hover:underline truncate">
-              /s/{s.token}
-            </a>
-            <div class="flex items-center gap-0.5 shrink-0">
-              <button onclick={() => onCopyLink(s)} title="Copy link" class="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
-                {#if copiedId === s.id}<Check size={12} class="text-emerald-600" />{:else}<Copy size={12} />{/if}
-              </button>
-              <button onclick={() => onDeleteShare(s.id)} title="Delete" class="p-1 rounded hover:bg-red-500/10 text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer">
-                <Trash2 size={12} />
-              </button>
-            </div>
-          </div>
-        {/each}
       </div>
 
       <!-- Activity (hidden completely when empty, ISO dates) -->

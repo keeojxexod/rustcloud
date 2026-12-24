@@ -57,7 +57,7 @@
           aria-label="Close"
           disabled={loading}
           onclick={onClose}
-          class="p-1 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-active)] disabled:opacity-50 cursor-pointer"
+          class="rc-dialog-close"
         >
           <X size={16} />
         </button>

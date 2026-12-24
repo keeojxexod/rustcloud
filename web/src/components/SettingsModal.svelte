@@ -4,6 +4,7 @@
   let {
     open = false,
     user = '',
+    auth = '',
     theme = 'light',
     accent = 'cobalt',
     viewMode = 'list',
@@ -14,8 +15,61 @@
     onSetViewMode,
     onSetSortBy,
     onSetAlwaysShowChecks,
+    onAvatarChange,
     onClose,
   } = $props();
+
+  let avatarVersion = $state(Date.now());
+  let avatarBusy = $state(false);
+  let avatarError = $state('');
+  let avatarInputEl = $state(null);
+
+  async function handleAvatarUpload(event) {
+    const file = event.target?.files?.[0];
+    if (!file) return;
+    avatarBusy = true;
+    avatarError = '';
+    try {
+      const form = new FormData();
+      form.append('files[]', file);
+      const res = await fetch('/index.php/avatar/', {
+        method: 'POST',
+        headers: auth ? (typeof auth === 'string' && auth.startsWith('Basic ') ? { Authorization: auth } : { Authorization: `Basic ${auth}` }) : {},
+        body: form,
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        throw new Error(text || `Upload failed (${res.status})`);
+      }
+      avatarVersion = Date.now();
+      onAvatarChange?.(avatarVersion);
+    } catch (err) {
+      avatarError = err.message || 'Failed to upload avatar';
+    } finally {
+      avatarBusy = false;
+      if (avatarInputEl) avatarInputEl.value = '';
+    }
+  }
+
+  async function handleAvatarReset() {
+    avatarBusy = true;
+    avatarError = '';
+    try {
+      const res = await fetch('/index.php/avatar/', {
+        method: 'DELETE',
+        headers: auth ? (typeof auth === 'string' && auth.startsWith('Basic ') ? { Authorization: auth } : { Authorization: `Basic ${auth}` }) : {},
+      });
+      if (!res.ok) {
+        throw new Error(`Reset failed (${res.status})`);
+      }
+      avatarVersion = Date.now();
+      onAvatarChange?.(avatarVersion);
+    } catch (err) {
+      avatarError = err.message || 'Failed to reset avatar';
+    } finally {
+      avatarBusy = false;
+    }
+  }
 
   const accentPresets = [
     { id: 'cobalt', label: 'Cobalt Blue', hex: '#2563EB' },
@@ -102,7 +156,7 @@
           <button
             onclick={onClose}
             title="Close"
-            class="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] cursor-pointer"
+            class="rc-dialog-close"
           >
             <X size={16} />
           </button>
@@ -111,6 +165,53 @@
         <div class="flex-1 overflow-y-auto px-4 sm:px-7 pb-5 sm:pb-7 flex flex-col gap-4">
           {#if activeTab === 'general'}
             <div class="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
+              <div class="px-3.5 sm:px-4 py-3 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
+                <div class="flex items-center gap-3">
+                  <div class="relative w-12 h-12 rounded-full overflow-hidden bg-[var(--bg-subtle)] border border-[var(--border-color)] shrink-0">
+                    {#if user}
+                      <img
+                        src={`/remote.php/dav/avatars/${encodeURIComponent(user)}/128.png?v=${avatarVersion}`}
+                        alt={user}
+                        class="w-full h-full object-cover"
+                      />
+                    {/if}
+                  </div>
+                  <div class="flex flex-col gap-0.5">
+                    <span class="text-[13px] font-medium text-[var(--text-primary)]">Avatar</span>
+                    <span class="text-[12px] text-[var(--text-secondary)]">Square PNG or JPEG, up to 20 MB</span>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    bind:this={avatarInputEl}
+                    type="file"
+                    accept="image/png,image/jpeg"
+                    class="hidden"
+                    onchange={handleAvatarUpload}
+                  />
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onclick={() => avatarInputEl?.click()}
+                    class="h-8 px-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer transition-all disabled:opacity-50"
+                  >
+                    {avatarBusy ? 'Saving...' : 'Upload'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onclick={handleAvatarReset}
+                    class="h-8 px-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-secondary)] cursor-pointer transition-all disabled:opacity-50"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+              {#if avatarError}
+                <div class="px-3.5 sm:px-4 py-2 text-[12px] text-[var(--danger)] bg-red-500/5">
+                  {avatarError}
+                </div>
+              {/if}
               <div class="px-3.5 sm:px-4 py-3 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
                 <div class="flex flex-col gap-0.5">
                   <span class="text-[13px] font-medium text-[var(--text-primary)]">Account</span>

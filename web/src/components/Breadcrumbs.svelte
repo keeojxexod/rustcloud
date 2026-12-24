@@ -1,6 +1,7 @@
 <script>
   import { tick } from 'svelte';
   import { ChevronRight, Home, Share2, Star } from 'lucide-svelte';
+  import ShareBadges from './ui/ShareBadges.svelte';
 
   let {
     rootLabel = 'All files',
@@ -233,7 +234,7 @@
         aria-label={currentItem.favorite ? 'Remove from favorites' : 'Add to favorites'}
         data-testid="breadcrumb-favorite"
         onclick={() => onToggleFavorite?.(currentItem)}
-        class="h-[28px] w-[28px] inline-flex items-center justify-center rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 transition-opacity {currentItem.favorite || hovered || renamingPath ? 'opacity-100' : 'opacity-0 pointer-events-none'}"
+        class="h-[28px] w-[28px] inline-flex items-center justify-center rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] active:scale-[0.97] cursor-pointer shrink-0 transition-all {currentItem.favorite || hovered || renamingPath ? 'opacity-100' : 'opacity-0 pointer-events-none'}"
       >
         <Star size={14} fill={currentItem.favorite ? 'currentColor' : 'none'} class={currentItem.favorite ? 'text-[var(--text-secondary)]/55' : 'text-[var(--text-tertiary)]/35'} />
       </button>
@@ -243,9 +244,18 @@
         aria-label="Share current folder"
         data-testid="share-current-folder"
         onclick={() => onShare?.(currentItem)}
-        class="h-[28px] w-[28px] inline-flex items-center justify-center rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 {currentItemShared ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}"
+        class="h-[28px] inline-flex items-center justify-center rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] active:scale-[0.97] cursor-pointer shrink-0 transition-all text-[12px] font-medium {currentItemShared ? 'gap-1 px-1.5 text-[var(--accent)]' : 'gap-1.5 px-2.5 text-[var(--text-primary)]'}"
       >
-        <Share2 size={14} strokeWidth={1.5} />
+        {#if currentItemShared}
+          <ShareBadges
+            hasLink={Boolean(currentItem.hasShareLink)}
+            users={currentItem.sharedWith || []}
+            compact
+          />
+        {:else}
+          <Share2 size={13} strokeWidth={1.5} />
+          <span>Share</span>
+        {/if}
       </button>
     </div>
   {/if}
