@@ -24,6 +24,9 @@
     onRestore,
     onPermanentDelete,
     trash = false,
+    publicShare = false,
+    canEdit = true,
+    editDisabled = false,
     onClose,
   } = $props();
 
@@ -79,16 +82,20 @@
           icon: isChecked ? CheckSquare : Square,
           onSelect: () => onToggleSelect?.(currentItem),
         },
-        { separator: true },
-        {
-          label: allCheckedFavorite ? 'Remove favorite' : 'Add to favorites',
-          icon: Star,
-          onSelect: () => onBulkFavorite?.(),
-        },
-        { separator: true },
-        { label: 'Add to buffer', icon: ClipboardList, onSelect: (origin) => onBulkMove?.(origin) },
-        { separator: true },
-        { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onBulkDelete?.() },
+        ...(!publicShare ? [
+          { separator: true },
+          {
+            label: allCheckedFavorite ? 'Remove favorite' : 'Add to favorites',
+            icon: Star,
+            onSelect: () => onBulkFavorite?.(),
+          },
+        ] : []),
+        ...(canEdit ? [
+          { separator: true },
+          { label: 'Add to buffer', icon: ClipboardList, disabled: editDisabled, onSelect: (origin) => onBulkMove?.(origin) },
+          { separator: true },
+          { label: 'Delete', icon: Trash2, danger: true, disabled: editDisabled, onSelect: () => onBulkDelete?.() },
+        ] : []),
       ];
     }
     return [
@@ -98,11 +105,11 @@
         onSelect: () => onToggleSelect?.(currentItem),
       },
       { separator: true },
-      {
+      ...(!publicShare ? [{
         label: currentItem.favorite ? 'Remove favorite' : 'Add to favorites',
         icon: Star,
         onSelect: () => onToggleFav?.(currentItem),
-      },
+      }] : []),
       { label: 'Open', icon: FolderOpen, onSelect: () => onOpen?.(currentItem) },
       ...(!currentItem.isDir ? [{
         label: 'Download',
@@ -110,13 +117,19 @@
         href: fileUrl(currentItem),
         download: currentItem.name,
       }] : []),
-      { separator: true },
-      { label: 'Rename', icon: Pencil, onSelect: () => onRename?.(currentItem) },
-      { label: 'Add to buffer', icon: ClipboardList, onSelect: (origin) => onMove?.(currentItem, origin) },
-      { label: 'Share', icon: Share2, onSelect: () => onShare?.(currentItem) },
-      { label: 'Details', icon: Info, onSelect: () => onDetails?.(currentItem) },
-      { separator: true },
-      { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onDelete?.(currentItem) },
+      ...((canEdit || !publicShare) ? [{ separator: true }] : []),
+      ...(canEdit ? [
+        { label: 'Rename', icon: Pencil, disabled: editDisabled, onSelect: () => onRename?.(currentItem) },
+        { label: 'Add to buffer', icon: ClipboardList, disabled: editDisabled, onSelect: (origin) => onMove?.(currentItem, origin) },
+      ] : []),
+      ...(!publicShare ? [
+        { label: 'Share', icon: Share2, onSelect: () => onShare?.(currentItem) },
+        { label: 'Details', icon: Info, onSelect: () => onDetails?.(currentItem) },
+      ] : []),
+      ...(canEdit ? [
+        { separator: true },
+        { label: 'Delete', icon: Trash2, danger: true, disabled: editDisabled, onSelect: () => onDelete?.(currentItem) },
+      ] : []),
     ];
   });
 </script>

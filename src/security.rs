@@ -201,6 +201,36 @@ pub(crate) fn authorize_read_path(state: &AppState, user: &str, path: &Path) -> 
     false
 }
 
+/// Kernel-level invariant: a shared folder's root (`share_base`) must NEVER be
+/// mutated/deleted/moved by a recipient or public link. Only strict children
+/// inside `share_base` may be targeted by destructive operations.
+pub(crate) fn is_strict_share_child(share_base: &Path, target: &Path) -> bool {
+    target != share_base && target.starts_with(share_base)
+}
+
+/// Kernel-level invariant for `MOVE`:
+/// - A non-owner (`actor != owner`) may only move items strictly within the
+///   same share (`src` and `dest` both strict children of `share_base`).
+/// - An owner (`actor == owner`) may only move strict children within their own
+///   root (never the user root itself, and never directly into another user's share).
+pub(crate) fn allow_dav_move(
+    state: &AppState,
+    actor: &str,
+    owner: &str,
+    share_base: Option<&Path>,
+    src: &Path,
+    dest: &Path,
+) -> bool {
+    if actor != owner {
+        let Some(base) = share_base else {
+            return false;
+        };
+        return is_strict_share_child(base, src) && is_strict_share_child(base, dest);
+    }
+    let uroot = state.user_root(owner);
+    is_strict_share_child(&uroot, src) && is_strict_share_child(&uroot, dest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{normalize_client_path, safe_join};

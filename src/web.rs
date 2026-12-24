@@ -171,6 +171,18 @@ pub(crate) async fn preview(
         if cand.exists() {
             file_id = crate::util::file_id_of(&state, &cand);
             cand
+        } else if let Some((_, _, shared_path)) = crate::dav::resolve_shared(
+            &state,
+            &user,
+            &format!("{}/{user}/{rel}", crate::dav::DAV_BASE),
+        ) {
+            if shared_path.exists() {
+                file_id = crate::util::file_id_of(&state, &shared_path);
+                shared_path
+            } else {
+                eprintln!("preview: file={} не найден", rel);
+                return StatusCode::NOT_FOUND.into_response();
+            }
         } else {
             eprintln!("preview: file={} не найден", rel);
             return StatusCode::NOT_FOUND.into_response();

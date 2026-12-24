@@ -106,7 +106,7 @@
   let displayParts = $derived(splitName(selectedItem));
 
   function startRename() {
-    if (!selectedItem) return;
+    if (!selectedItem || !onRename) return;
     editNameVal = splitName(selectedItem).stem;
     editingName = true;
     setTimeout(() => {
@@ -252,13 +252,22 @@
             class="w-full h-[22px] leading-[22px] px-1 -ml-1 py-0 text-[13px] font-semibold bg-[var(--bg-subtle)] text-[var(--text-primary)] rounded-none select-text border-0 shadow-[inset_0_0_0_1px_var(--accent)]"
           />
         {:else}
-          <button
-            onclick={startRename}
-            title="{selectedItem.name} — Click to rename"
-            class="w-full h-[22px] leading-[22px] px-1 -ml-1 py-0 text-[13px] font-semibold text-left truncate hover:text-[var(--accent)] cursor-pointer block"
-          >
-            {displayParts.stem}
-          </button>
+          {#if onRename}
+            <button
+              onclick={startRename}
+              title="{selectedItem.name} — Click to rename"
+              class="w-full h-[22px] leading-[22px] px-1 -ml-1 py-0 text-[13px] font-semibold text-left truncate hover:text-[var(--accent)] cursor-pointer block"
+            >
+              {displayParts.stem}
+            </button>
+          {:else}
+            <span
+              title={selectedItem.name}
+              class="w-full h-[22px] leading-[22px] px-1 -ml-1 py-0 text-[13px] font-semibold text-left truncate block"
+            >
+              {displayParts.stem}
+            </span>
+          {/if}
         {/if}
       </div>
       <button onclick={() => onToggleFav(selectedItem)} title="Toggle favorite" class="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer shrink-0">
@@ -495,7 +504,7 @@
         </div>
       {/if}
 
-      {#if !selectedItem.isDir && selectedItem.fileId && (versionsLoading || restoreLoading || versionsError || fileVersions.length > 1)}
+      {#if !selectedItem.isDir && selectedItem.fileId && (restoreLoading || versionsError || fileVersions.length > 1)}
         <div class="border-t border-[var(--border-subtle)] mt-2 pt-5 flex flex-col gap-2" data-testid="file-versions">
           <div class="flex items-center justify-between">
             <span class="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] tracking-wider">

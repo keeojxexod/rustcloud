@@ -57,7 +57,14 @@ pub(crate) fn is_hidden(path: &Path) -> bool {
 
 /// Move a file/folder to the user's trash bin. Returns the path in the trash bin.
 pub(crate) fn move_to_trash(state: &AppState, user: &str, target: &Path) -> std::io::Result<PathBuf> {
+    let uroot = state.user_root(user);
     let troot = trash_root(state, user);
+    if target == uroot || target == troot || !target.starts_with(&uroot) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to trash user root or out-of-scope path",
+        ));
+    }
     let _ = fs::create_dir_all(&troot);
     let name = target
         .file_name()

@@ -386,8 +386,8 @@ pub(crate) async fn dav_handler(
     };
     let user = auth_user.clone();
     // Alias /remote.php/webdav/<path> == /remote.php/dav/files/<user>/<path>.
-    let path = path_of(&uri);
-    let uri = if let Some(rest) = path.strip_prefix("/remote.php/webdav") {
+    let raw_path = uri.path();
+    let uri = if let Some(rest) = raw_path.strip_prefix("/remote.php/webdav") {
         // /remote.php/webdav/... — the user's root. But clients like Yaga build
         // the full dav path (/webdav/files/<user>/dir) — don't duplicate it.
         let new_path = if rest.starts_with("/files/") {
@@ -496,7 +496,7 @@ pub(crate) async fn dav_handler(
                 == 0
         })
         .unwrap_or(false);
-    if share_write_denied && matches!(m, "PUT" | "DELETE" | "MKCOL" | "PROPPATCH" | "MOVE") {
+    if share_write_denied && matches!(m, "PUT" | "DELETE" | "MKCOL" | "MOVE") {
         return StatusCode::FORBIDDEN.into_response();
     }
 
@@ -544,20 +544,48 @@ pub(crate) async fn dav_handler(
         let is_favorites = b.contains("filter-files") && b.contains("favorite")
             || m == "SEARCH" && b.contains("favorite");
         if is_favorites {
-            let prefix = path_str(&target);
-            let favs: Vec<PathBuf> = {
+            let own_root = state.user_root(&auth_user);
+            let incoming_shares: Vec<(crate::shares::Share, String, PathBuf)> =
+                crate::shares::shares_for_user(&state, &auth_user)
+                    .into_iter()
+                    .filter_map(|s| {
+                        let base = crate::shares::share_fs_path(&state, &s, None)?;
+                        let name = s.file_target.trim_start_matches('/').to_string();
+                        Some((s, name, base))
+                    })
+                    .collect();
+            let all_favs: Vec<PathBuf> = {
                 let conn = state.db.lock().unwrap();
-                let mut stmt = match conn.prepare("SELECT path FROM favorites WHERE path LIKE ?1 || '%'") {
+                let mut stmt = match conn.prepare("SELECT path FROM favorites") {
                     Ok(s) => s,
                     Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
                 };
-                stmt.query_map([prefix], |r| r.get::<_, String>(0))
+                stmt.query_map([], |r| r.get::<_, String>(0))
                     .ok()
                     .map(|rows| rows.filter_map(|r| r.ok()).map(PathBuf::from).collect())
                     .unwrap_or_default()
             };
-            let entries: Vec<PathBuf> = favs.into_iter().filter(|p| p.exists()).collect();
-            return entries_multistatus(&state, &user, &entries);
+            let mut xml_parts = String::new();
+            for p in all_favs {
+                if !p.exists() {
+                    continue;
+                }
+                if p.starts_with(&own_root) {
+                    xml_parts.push_str(&entries_multistatus_xml(&state, &auth_user, &[p], None));
+                } else if let Some((s, name, base)) = incoming_shares.iter().find(|(_, _, b)| p.starts_with(b)) {
+                    let sc = SharedCtx {
+                        recipient: &auth_user,
+                        share_name: name,
+                        base: base.as_path(),
+                        item_source: &s.item_source,
+                    };
+                    xml_parts.push_str(&entries_multistatus_xml(&state, &s.uid_initiator, &[p], Some(&sc)));
+                }
+            }
+            let body = multistatus_wrap(&xml_parts);
+            let mut resp = (StatusCode::MULTI_STATUS, body).into_response();
+            resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
+            return resp;
         }
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -854,6 +882,20 @@ pub(crate) async fn dav_handler(
             return StatusCode::LOCKED.into_response();
         }
         if m == "MOVE" {
+            if !crate::security::allow_dav_move(
+                &state,
+                &auth_user,
+                &user,
+                shared_base.as_deref(),
+                &target,
+                &dest,
+            ) {
+                eprintln!(
+                    "security: blocked cross-boundary or share-root MOVE actor={} owner={} src={:?} dest={:?}",
+                    auth_user, user, target, dest
+                );
+                return StatusCode::FORBIDDEN.into_response();
+            }
             // With Overwrite: T (default) the existing target is replaced.
             if dest.exists() {
                 crate::versions::save(&state, &dest_user, &dest);
@@ -911,6 +953,18 @@ pub(crate) async fn dav_handler(
             if !target.exists() {
             return StatusCode::NOT_FOUND.into_response();
         }
+        // Deleting the root of an incoming share unshares it for the recipient
+        // (leaving the owner's folder untouched), just like real Nextcloud.
+        if let Some((share, _)) = &shared {
+            if shared_base.as_deref() == Some(target.as_path()) {
+                let conn = state.db.lock().unwrap();
+                let _ = conn.execute(
+                    "DELETE FROM shares WHERE id = ?1 AND share_with = ?2",
+                    rusqlite::params![share.id, auth_user],
+                );
+                return StatusCode::NO_CONTENT.into_response();
+            }
+        }
         // User files are moved to trash (files_trashbin-compatible):
         // moved into the hidden <root>/.trashbin with an original-location record.
         // System hidden folders (.rc-*) are deleted permanently.
@@ -948,7 +1002,7 @@ pub(crate) async fn dav_handler(
             favorite_set(&state, &target, v);
         }
         let fav = if favorite_get(&state, &target) { 1 } else { 0 };
-        let href = dav_href(&state, &user, &target);
+        let href = entry_href(&state, &user, &target, shared_ref.as_ref());
         let resp_body = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
              <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\
@@ -1022,6 +1076,234 @@ mod tests {
         assert_eq!(parse_oc_favorite(r#"<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:set><d:prop><oc:favorite>1</oc:favorite></d:prop></d:set></d:propertyupdate>"#), Some(true));
         assert_eq!(parse_oc_favorite("<d:prop><d:getlastmodified/></d:prop>"), None);
     }
+
+    #[tokio::test]
+    async fn webdav_alias_handles_spaces_and_cyrillic() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud-dav-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut users = std::collections::HashMap::new();
+        users.insert("alex".to_string(), crate::users::hash_password("pw"));
+        let mut roots = std::collections::HashMap::new();
+        let root = dir.join("alex");
+        std::fs::create_dir_all(&root).unwrap();
+        roots.insert("alex".to_string(), root.clone());
+        let shared_dir = root.join("Новая папка (2)");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        std::fs::write(shared_dir.join("file 1.txt"), b"ok").unwrap();
+
+        let state = crate::AppState {
+            data_dir: dir.clone(),
+            public_base_url: None,
+            port: 8080,
+            max_versions: crate::config::DEFAULT_MAX_VERSIONS,
+            uploads_root: dir.join("uploads"),
+            users,
+            user_roots: roots,
+            login_flow: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            push_tx: tokio::sync::broadcast::channel::<std::sync::Arc<crate::state::PushPayload>>(16).0,
+            db: std::sync::Arc::new(std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
+            db_read: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+        crate::index::db_init(&state);
+        crate::shares::db_init(&state);
+        crate::index::update_file(&state, &shared_dir);
+        crate::index::update_file(&state, &shared_dir.join("file 1.txt"));
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", "Basic YWxleDpwdw==".parse().unwrap()); // "alex:pw"
+        headers.insert("depth", "1".parse().unwrap());
+        let resp = super::dav_handler(
+            axum::extract::State(state),
+            axum::http::Method::from_bytes(b"PROPFIND").unwrap(),
+            "/remote.php/webdav/%D0%9D%D0%BE%D0%B2%D0%B0%D1%8F%20%D0%BF%D0%B0%D0%BF%D0%BA%D0%B0%20(2)"
+                .parse()
+                .unwrap(),
+            headers,
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::MULTI_STATUS);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let xml = std::str::from_utf8(&body).unwrap();
+        assert!(xml.contains("file%201.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn delete_on_incoming_share_root_unshares_without_deleting_owner_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud-dav-unshare-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut users = std::collections::HashMap::new();
+        users.insert("demo".to_string(), crate::users::hash_password("pw"));
+        users.insert("alex".to_string(), crate::users::hash_password("pw"));
+        let mut roots = std::collections::HashMap::new();
+        let demo_root = dir.join("demo");
+        let alex_root = dir.join("alex");
+        std::fs::create_dir_all(&demo_root).unwrap();
+        std::fs::create_dir_all(&alex_root).unwrap();
+        roots.insert("demo".to_string(), demo_root.clone());
+        roots.insert("alex".to_string(), alex_root);
+        let shared_dir = demo_root.join("Download");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        std::fs::write(shared_dir.join("keep.txt"), b"important").unwrap();
+
+        let state = crate::AppState {
+            data_dir: dir.clone(),
+            public_base_url: None,
+            port: 8080,
+            max_versions: crate::config::DEFAULT_MAX_VERSIONS,
+            uploads_root: dir.join("uploads"),
+            users,
+            user_roots: roots,
+            login_flow: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            push_tx: tokio::sync::broadcast::channel::<std::sync::Arc<crate::state::PushPayload>>(16).0,
+            db: std::sync::Arc::new(std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
+            db_read: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+        crate::index::db_init(&state);
+        crate::shares::db_init(&state);
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO shares(id, share_type, uid_initiator, share_with, item_type, item_source, file_target, permissions, stime)
+                 VALUES (42, 0, 'demo', 'alex', 'folder', 'Download', '/Download', 31, 0)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", "Basic YWxleDpwdw==".parse().unwrap()); // "alex:pw"
+        let resp = super::dav_handler(
+            axum::extract::State(state.clone()),
+            axum::http::Method::DELETE,
+            "/remote.php/dav/files/alex/Download".parse().unwrap(),
+            headers,
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::NO_CONTENT);
+        assert!(shared_dir.join("keep.txt").exists(), "owner folder must remain intact");
+        assert!(crate::shares::share_by_id(&state, 42).is_none(), "share must be removed for recipient");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn move_on_incoming_share_root_and_cross_boundary_are_forbidden() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud-dav-move-guard-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut users = std::collections::HashMap::new();
+        users.insert("demo".to_string(), crate::users::hash_password("pw"));
+        users.insert("alex".to_string(), crate::users::hash_password("pw"));
+        let mut roots = std::collections::HashMap::new();
+        let demo_root = dir.join("demo");
+        let alex_root = dir.join("alex");
+        std::fs::create_dir_all(&demo_root).unwrap();
+        std::fs::create_dir_all(&alex_root).unwrap();
+        roots.insert("demo".to_string(), demo_root.clone());
+        roots.insert("alex".to_string(), alex_root.clone());
+        let shared_dir = demo_root.join("Download");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        std::fs::write(shared_dir.join("keep.txt"), b"important").unwrap();
+
+        let state = crate::AppState {
+            data_dir: dir.clone(),
+            public_base_url: None,
+            port: 8080,
+            max_versions: crate::config::DEFAULT_MAX_VERSIONS,
+            uploads_root: dir.join("uploads"),
+            users,
+            user_roots: roots,
+            login_flow: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            push_tx: tokio::sync::broadcast::channel::<std::sync::Arc<crate::state::PushPayload>>(16).0,
+            db: std::sync::Arc::new(std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
+            db_read: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+        crate::index::db_init(&state);
+        crate::shares::db_init(&state);
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO shares(id, share_type, uid_initiator, share_with, item_type, item_source, file_target, permissions, stime)
+                 VALUES (43, 0, 'demo', 'alex', 'folder', 'Download', '/Download', 31, 0)",
+                [],
+            )
+            .unwrap();
+        }
+
+        // 1. Renaming/moving the incoming share root itself must be forbidden.
+        let mut h1 = axum::http::HeaderMap::new();
+        h1.insert("authorization", "Basic YWxleDpwdw==".parse().unwrap());
+        h1.insert("destination", "/remote.php/dav/files/alex/Download%20777".parse().unwrap());
+        let r1 = super::dav_handler(
+            axum::extract::State(state.clone()),
+            axum::http::Method::from_bytes(b"MOVE").unwrap(),
+            "/remote.php/dav/files/alex/Download".parse().unwrap(),
+            h1,
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert!(matches!(r1.status(), axum::http::StatusCode::FORBIDDEN | axum::http::StatusCode::NOT_FOUND));
+        assert!(shared_dir.join("keep.txt").exists());
+        assert!(!alex_root.join("Download 777").exists());
+
+        // 2. Moving a file out of the share into recipient's own root must be forbidden.
+        let mut h2 = axum::http::HeaderMap::new();
+        h2.insert("authorization", "Basic YWxleDpwdw==".parse().unwrap());
+        h2.insert("destination", "/remote.php/dav/files/alex/stolen.txt".parse().unwrap());
+        let r2 = super::dav_handler(
+            axum::extract::State(state.clone()),
+            axum::http::Method::from_bytes(b"MOVE").unwrap(),
+            "/remote.php/dav/files/alex/Download/keep.txt".parse().unwrap(),
+            h2,
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert!(matches!(r2.status(), axum::http::StatusCode::FORBIDDEN | axum::http::StatusCode::NOT_FOUND));
+        assert!(shared_dir.join("keep.txt").exists());
+        assert!(!alex_root.join("stolen.txt").exists());
+
+        // 3. Moving the share root targeting owner's namespace directly must be forbidden (403).
+        let mut h3 = axum::http::HeaderMap::new();
+        h3.insert("authorization", "Basic YWxleDpwdw==".parse().unwrap());
+        h3.insert("destination", "/remote.php/dav/files/demo/Download%20777".parse().unwrap());
+        let r3 = super::dav_handler(
+            axum::extract::State(state),
+            axum::http::Method::from_bytes(b"MOVE").unwrap(),
+            "/remote.php/dav/files/alex/Download".parse().unwrap(),
+            h3,
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(r3.status(), axum::http::StatusCode::FORBIDDEN);
+        assert!(shared_dir.join("keep.txt").exists());
+        assert!(!demo_root.join("Download 777").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Multistatus for a list of paths (PROPFIND and REPORT filter-files).
@@ -1049,7 +1331,7 @@ fn entry_href(state: &AppState, user: &str, entry: &Path, shared: Option<&Shared
 /// Wraps <d:response> fragments into a full multistatus document.
 fn multistatus_wrap(responses: &str) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"          xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\">         {responses}</d:multistatus>"
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"          xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\" xmlns:Z=\"urn:schemas-microsoft-com:\">         {responses}</d:multistatus>"
     )
 }
 
@@ -1192,11 +1474,19 @@ fn entries_multistatus_xml(
                     .as_deref(),
                 Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp")
             );
+        let win32_attr = if shared.is_some() && !perms_xml(state, shared, entry, is_dir).contains('D') {
+            if is_dir { "00000011" } else { "00000001" }
+        } else if is_dir {
+            "00000010"
+        } else {
+            "00000080"
+        };
         let mut props = format!(
             "{props}<oc:id>{}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
              <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>{}</nc:has-preview>\
              <nc:sharees/><oc:owner-id>{user}</oc:owner-id>\
-             <oc:owner-display-name>{user}</oc:owner-display-name>",
+             <oc:owner-display-name>{user}</oc:owner-display-name>\
+             <Z:Win32FileAttributes>{win32_attr}</Z:Win32FileAttributes>",
             crate::util::nc_remote_id(fid),
             if has_preview { "true" } else { "false" }
         );
@@ -1230,13 +1520,22 @@ pub(crate) async fn share_write_guard(
     next: axum::middleware::Next,
 ) -> Response {
     use axum::extract::Request;
-    const WRITE: [&str; 6] = ["PUT", "DELETE", "MKCOL", "PROPPATCH", "MOVE", "COPY"];
+    const WRITE: [&str; 5] = ["PUT", "DELETE", "MKCOL", "MOVE", "COPY"];
     let (parts, body) = req.into_parts();
-    let reject = |path: &str, is_dest: bool| {
+    let reject = |raw_path: &str, is_dest: bool| {
         WRITE.contains(&parts.method.as_str())
             && check_basic_auth(&parts.headers, &state)
                 .map(|u| {
-                    resolve_shared(&state, &u, path)
+                    let norm_path = if let Some(rest) = raw_path.strip_prefix("/remote.php/webdav") {
+                        if rest.starts_with("/files/") {
+                            format!("/remote.php/dav{rest}")
+                        } else {
+                            format!("{DAV_BASE}/{u}{rest}")
+                        }
+                    } else {
+                        raw_path.to_string()
+                    };
+                    resolve_shared(&state, &u, &norm_path)
                         .map(|(s, _, phys)| {
                             // Effective permissions for the exact path (a
                             // nested share may grant the write).
@@ -1244,6 +1543,11 @@ pub(crate) async fn share_write_guard(
                                 .strip_prefix(state.user_root(&s.uid_initiator))
                                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                                 .unwrap_or_default();
+                            if parts.method.as_str() == "DELETE"
+                                && crate::shares::share_fs_path(&state, &s, None).as_deref() == Some(phys.as_path())
+                            {
+                                return false;
+                            }
                             let mask = if is_dest {
                                 4 // creating/moving into the share
                             } else {
@@ -1262,6 +1566,13 @@ pub(crate) async fn share_write_guard(
         }
     }
     if denied {
+        if parts.method.as_str() == "DELETE" {
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [("Allow", "OPTIONS, GET, HEAD, PROPFIND")],
+            )
+                .into_response();
+        }
         return StatusCode::FORBIDDEN.into_response();
     }
     let req = Request::from_parts(parts, body);

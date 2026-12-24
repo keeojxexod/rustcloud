@@ -25,7 +25,7 @@
 
   let itemsKey = $derived(items.map((item) => `${item.path}\u0000${item.name}`).join('|'));
   let rootCurrent = $derived(items.length === 0);
-  let currentItemShared = $derived(currentItem && (currentItem.hasShareLink || currentItem.sharedWith?.length > 0));
+  let currentItemShared = $derived(currentItem && (currentItem.hasShareLink || currentItem.sharedWith?.length > 0 || Boolean(currentItem.sharedBy)));
   let rootCollapsed = $derived(collapseLevel >= 2);
   let visibleItems = $derived.by(() => {
     if (items.length === 0) return [];
@@ -212,7 +212,7 @@
               aria-current="page"
               data-testid="breadcrumb-current"
               onclick={() => startRename(crumb)}
-              class="block h-[20px] max-w-full truncate text-left text-[14.5px] font-semibold leading-[20px] text-[var(--text-primary)] whitespace-nowrap cursor-pointer"
+              class="block h-[20px] max-w-full truncate text-left text-[14.5px] font-semibold leading-[20px] text-[var(--text-primary)] whitespace-nowrap {onRename ? 'cursor-pointer' : 'cursor-default'}"
             >{crumb.name}</button>
           {/if}
         </div>
@@ -240,8 +240,8 @@
       </button>
       <button
         type="button"
-        title="Share current folder"
-        aria-label="Share current folder"
+        title={currentItem.sharedBy ? `Shared with you by ${currentItem.sharedBy}` : 'Share current folder'}
+        aria-label={currentItem.sharedBy ? `Shared with you by ${currentItem.sharedBy}` : 'Share current folder'}
         data-testid="share-current-folder"
         onclick={() => onShare?.(currentItem)}
         class="h-[28px] inline-flex items-center justify-center rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] active:scale-[0.97] cursor-pointer shrink-0 transition-all text-[12px] font-medium {currentItemShared ? 'gap-1 px-1.5 text-[var(--accent)]' : 'gap-1.5 px-2.5 text-[var(--text-primary)]'}"
@@ -250,6 +250,7 @@
           <ShareBadges
             hasLink={Boolean(currentItem.hasShareLink)}
             users={currentItem.sharedWith || []}
+            sharedBy={currentItem.sharedBy || ''}
             compact
             showLabel
           />

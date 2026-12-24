@@ -94,6 +94,7 @@
   import MenuPopup from './components/MenuPopup.svelte';
   import SettingsModal from './components/SettingsModal.svelte';
   import ShareModal from './components/ShareModal.svelte';
+  import SelectionPill from './components/SelectionPill.svelte';
   import DetailsModal from './components/DetailsModal.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import TrashInspector from './components/TrashInspector.svelte';
@@ -418,6 +419,7 @@
   let quotaUsed = $state(0);
   let quotaAvailable = $state(0);
   let allShares = $state([]);
+  let sharedWithMeList = $state([]);
   let activityList = $state([]);
   let itemActivity = $state([]);
   let loading = $state(false);
@@ -462,6 +464,18 @@
   let userMenuOpen = $state(false);
   let settingsOpen = $state(false);
   let avatarVersion = $state(0);
+  const publicShareMatch = window.location.pathname.match(/^\/s\/([^/]+)\/?/);
+  const publicShareToken = publicShareMatch ? decodeURIComponent(publicShareMatch[1]) : '';
+  let publicShareInfo = $state(null);
+  let canEditCurrent = $derived(!publicShareToken || Boolean(publicShareInfo?.canEdit));
+  let currentIncomingShare = $derived.by(() => {
+    if (publicShareToken || section !== 'files' || !currentPath) return null;
+    const topSeg = currentPath.replace(/^\/+|\/+$/g, '').split('/')[0];
+    return sharedWithMeList.find((s) => (s.path || s.file_target || '').replace(/^\/+|\/+$/g, '') === topSeg) || null;
+  });
+  let isReadOnlyIncomingShare = $derived(
+    Boolean(currentIncomingShare && (Number(currentIncomingShare.permissions) & (2 | 4 | 8)) === 0)
+  );
   let shareModalOpen = $state(false);
   let shareModalItem = $state(null);
   let detailsModalOpen = $state(false);
@@ -532,6 +546,7 @@
   let versionRestoreLoading = $state(false);
   let versionsError = $state('');
   let versionsSequence = 0;
+  let lastVersionsKey = '';
   let shareLoading = $state(false);
   let copiedId = $state(null);
   let previewCache = $state({});
@@ -642,9 +657,11 @@
           reloadTimer = setTimeout(() => {
             // A notification for another page must not cause a reload.
             if (section !== expectedSection || currentPath !== expectedPath) return;
+            allShares = [];
+            sharedWithMeList = [];
             if (['shares', 'shared_others', 'shared_me'].includes(expectedSection)) {
               switchSection(expectedSection);
-            } else if (expectedSection === 'files' && relates(path, expectedPath)
+            } else if (expectedSection === 'files' && (expectedPath === '' || relates(path, expectedPath))
               && !creatingFolder && !renamingPath) {
               loadDirectory(expectedPath, null, true);
             }
@@ -912,7 +929,7 @@
     }
     if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]')) return;
     const modalOpen = searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || previewIndex >= 0;
-    if (!modalOpen || e.key === 'Escape') return;
+    if (!modalOpen || e.key === 'Escape' || (previewIndex >= 0 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) return;
     e.preventDefault();
     e.stopPropagation();
   }
@@ -923,30 +940,99 @@
       auth && user && inspectorOpen && item && !item.isDir && item.fileId &&
       section !== 'trash' && section !== 'shares' && section !== 'activity' && checkedPaths.size <= 1,
     );
+    const key = shouldLoad ? `${item.path}:${item.fileId}` : '';
     untrack(() => {
       if (!shouldLoad) {
+        lastVersionsKey = '';
         versionsSequence += 1;
         fileVersions = [];
         versionsLoading = false;
         versionsError = '';
         return;
       }
+      if (key === lastVersionsKey) return;
+      lastVersionsKey = key;
       loadFileVersions(item);
     });
   });
 
+  async function applyPublicHashRoute() {
+    if (!publicShareToken) return;
+    if (!publicShareInfo) {
+      const infoRes = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/info`);
+      if (!infoRes.ok) return;
+      publicShareInfo = await infoRes.json();
+    }
+    if (publicShareInfo.itemType === 'file') {
+      items = [{
+        name: publicShareInfo.name,
+        path: '',
+        isDir: false,
+        size: publicShareInfo.size || 0,
+        lastModified: publicShareInfo.lastModified ? new Date(publicShareInfo.lastModified) : null,
+        contentType: publicShareInfo.contentType || '',
+      }];
+      previewIndex = 0;
+      routeReady = true;
+      return;
+    }
+    const raw = (window.location.hash || '').replace(/^#\/?/, '');
+    const qIdx = raw.indexOf('?');
+    const route = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+    const params = new URLSearchParams(qIdx >= 0 ? raw.slice(qIdx + 1) : '');
+    const rSort = params.get('sort');
+    const rDir = params.get('dir');
+    const rType = params.get('type');
+    const rView = params.get('view');
+    if (['name', 'date', 'size'].includes(rSort)) sortBy = rSort;
+    if (['asc', 'desc'].includes(rDir)) sortDir = rDir;
+    if (FILE_TYPE_FILTERS.some((f) => f.id === rType)) typeFilter = rType;
+    if (['list', 'grid'].includes(rView)) viewMode = rView;
+
+    const targetPath = route.startsWith('files/')
+      ? decodeURIComponent(route.slice(6)).replace(/^\/+|\/+$/g, '')
+      : '';
+    if (targetPath) {
+      const tryDir = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/list?path=${encodeURIComponent(targetPath)}`);
+      if (tryDir.ok) {
+        if (previewIndex >= 0) closeImagePreview(false);
+        await loadDirectory(targetPath, null, false, { updateUrl: false });
+      } else {
+        const parentDir = targetPath.includes('/') ? targetPath.slice(0, targetPath.lastIndexOf('/')) : '';
+        await loadDirectory(parentDir, null, false, { updateUrl: false });
+        await tick();
+        const found = items.find((it) => it.path === targetPath || it.name === targetPath);
+        if (found && !found.isDir) {
+          openFile(found, { updateUrl: false });
+        } else if (previewIndex >= 0) {
+          closeImagePreview(false);
+        }
+      }
+    } else {
+      if (previewIndex >= 0) closeImagePreview(false);
+      await loadDirectory('', null, false, { updateUrl: false });
+    }
+    routeReady = true;
+  }
+
   onMount(() => {
-    if (auth && user) applyHashRoute();
+    if (publicShareToken) {
+      applyPublicHashRoute().catch(() => {});
+    } else if (auth && user) {
+      applyHashRoute();
+    }
 
     let historyNavigation = false;
     const onPopState = () => {
       historyNavigation = true;
-      if (auth && user) applyHashRoute(true);
+      if (publicShareToken) applyPublicHashRoute();
+      else if (auth && user) applyHashRoute(true);
       setTimeout(() => { historyNavigation = false; }, 0);
     };
     const onHashChange = () => {
       if (historyNavigation) return;
-      if (auth && user) applyHashRoute(false);
+      if (publicShareToken) applyPublicHashRoute();
+      else if (auth && user) applyHashRoute(false);
     };
     window.addEventListener('popstate', onPopState);
     window.addEventListener('hashchange', onHashChange);
@@ -991,7 +1077,9 @@
           return;
         }
         if (previewIndex >= 0) {
-          closeImagePreview();
+          if (!(publicShareToken && publicShareInfo?.itemType === 'file')) {
+            closeImagePreview();
+          }
           return;
         }
         if (trashConfirm) {
@@ -1015,20 +1103,20 @@
         return;
       }
       const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || selMenuOpen || previewIndex >= 0 || !auth || displayedItems.length === 0) return;
+      if (tag === 'input' || tag === 'textarea' || searchOpen || settingsOpen || shareModalOpen || detailsModalOpen || trashConfirm || versionDeleteTarget || contextMenu.item || selMenuOpen || previewIndex >= 0 || (!auth && !publicShareToken) || displayedItems.length === 0) return;
 
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA') {
         e.preventDefault();
         checkedPaths = new Set(displayedItems.map((i) => i.path));
         return;
       }
-      if (section !== 'trash' && (e.ctrlKey || e.metaKey) && e.code === 'KeyX') {
+      if (canEditCurrent && !isReadOnlyIncomingShare && section !== 'trash' && (e.ctrlKey || e.metaKey) && e.code === 'KeyX') {
         e.preventDefault();
         const targets = checkedPaths.size > 0 ? [...checkedPaths] : selectedItem ? [selectedItem.path] : [];
         if (targets.length > 0) cutItems(targets);
         return;
       }
-      if (section !== 'trash' && (e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
+      if (canEditCurrent && !isReadOnlyIncomingShare && section !== 'trash' && (e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
         if (clipboardPaths.length > 0) {
           e.preventDefault();
           pasteItems();
@@ -1045,7 +1133,7 @@
         }
         return;
       }
-      if (section !== 'trash' && e.key === 'F2' && selectedItem) {
+      if (canEditCurrent && !isReadOnlyIncomingShare && section !== 'trash' && e.key === 'F2' && selectedItem) {
         e.preventDefault();
         renamingPath = selectedItem.path;
         return;
@@ -1267,6 +1355,16 @@
     if (section === 'trash' || !item || item.isDir || !isImage(item) || !canGeneratePreview(item)
       || previewCache[item.path] || inFlightPreview.has(item.path)
       || previewQueue.some((queued) => queued.path === item.path)) return;
+    if (publicShareToken) {
+      const p = item.path || '';
+      previewCache = {
+        ...previewCache,
+        [item.path]: p
+          ? `/s/${encodeURIComponent(publicShareToken)}/preview?path=${encodeURIComponent(p)}`
+          : `/s/${encodeURIComponent(publicShareToken)}/preview`,
+      };
+      return;
+    }
     previewQueue.push(item);
     pumpPreviewQueue();
   }
@@ -1295,7 +1393,7 @@
     const sequence = ++versionsSequence;
     fileVersions = [];
     versionsError = '';
-    if (!item?.fileId || item.isDir) {
+    if (publicShareToken || !item?.fileId || item.isDir) {
       versionsLoading = false;
       return;
     }
@@ -1326,6 +1424,30 @@
     if (options.updateUrl !== false && !(preserveSelection && previewIndex >= 0)) {
       syncUrl('files', path, options.historyState || {});
     }
+    if (publicShareToken) {
+      try {
+        const cleanPath = (path || '').replace(/^\/+|\/+$/g, '');
+        const q = cleanPath ? `?path=${encodeURIComponent(cleanPath)}` : '';
+        const res = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/list${q}`);
+        if (res.ok && sequence === directoryLoadSequence) {
+          const data = await res.json();
+          items = (data.items || []).map((it) => ({
+            ...it,
+            lastModified: it.lastModified ? new Date(it.lastModified) : null,
+          }));
+          if (!preserveSelection) {
+            selectedItem = null;
+            checkedPaths = new Set();
+            if (scrollContainerEl) scrollContainerEl.scrollTop = 0;
+          }
+        }
+      } catch (err) {
+        if (sequence === directoryLoadSequence) errorMsg = err.message || 'Failed to load folder';
+      } finally {
+        if (sequence === directoryLoadSequence) loading = false;
+      }
+      return;
+    }
     newMenuOpen = false;
     bufferMenuOpen = false;
     if (!preserveSelection) {
@@ -1340,19 +1462,29 @@
       }
     }
     try {
-      const [result, sharesList] = await Promise.all([
+      const norm = path.replace(/^\/+|\/+$/g, '');
+      const refreshShares = norm === '' || preserveSelection;
+      const [result, sharesList, incomingList] = await Promise.all([
         listFiles(user, auth, path, { includeSelf: true }),
-        allShares.length > 0 ? Promise.resolve(allShares) : listShares(auth).catch(() => []),
+        (!refreshShares && allShares.length > 0) ? Promise.resolve(allShares) : listShares(auth).catch(() => []),
+        (!refreshShares && sharedWithMeList.length > 0) ? Promise.resolve(sharedWithMeList) : listSharedWithMe(auth).catch(() => []),
       ]);
       if (sequence !== directoryLoadSequence) return;
-      const normalizedPath = path.replace(/^\/+|\/+$/g, '');
+      const normalizedPath = norm;
       const self = normalizedPath
         ? result.items.find((entry) => entry.path === normalizedPath)
         : null;
       currentFolderItem = self?.isDir ? self : null;
       if (self && !self.isDir) return { file: self };
       const directoryItems = result.items.filter((entry) => entry.path !== normalizedPath);
-      if (allShares.length === 0 && sharesList.length > 0) allShares = sharesList;
+      if (refreshShares || (allShares.length === 0 && sharesList.length > 0)) allShares = sharesList;
+      if (refreshShares || (sharedWithMeList.length === 0 && incomingList.length > 0)) sharedWithMeList = incomingList;
+      const incomingMap = new Map();
+      for (const s of incomingList) {
+        const sp = (s.path || s.file_target || '').replace(/^\/+|\/+$/g, '');
+        if (!sp) continue;
+        incomingMap.set(sp, s.uid_file_owner || s.uid_owner || '');
+      }
       const shareMap = new Map();
       for (const s of sharesList) {
         const sp = (s.path || '').replace(/^\/+|\/+$/g, '');
@@ -1364,15 +1496,21 @@
       }
       if (currentFolderItem) {
         const info = shareMap.get(normalizedPath);
+        const topSeg = normalizedPath.split('/')[0];
+        const incOwner = incomingMap.get(topSeg) || '';
         currentFolderItem = {
           ...currentFolderItem,
           hasShareLink: info?.hasLink || false,
           sharedWith: info?.users || [],
+          sharedBy: incOwner,
         };
       }
       items = directoryItems.map((it) => {
         const info = shareMap.get(it.path);
-        return info ? { ...it, hasShareLink: info.hasLink, sharedWith: info.users } : it;
+        const incOwner = incomingMap.get(it.path) || '';
+        return info || incOwner
+          ? { ...it, hasShareLink: info?.hasLink || false, sharedWith: info?.users || [], sharedBy: incOwner }
+          : it;
       });
       if (preserveSelection) {
         const existingPaths = new Set(items.map((it) => it.path));
@@ -1537,6 +1675,21 @@
       if (sec === 'tags') {
         try {
           tagsMap = await fetchServerTags(auth);
+          const existing = new Set(items.map((it) => it.path));
+          const missing = Object.keys(tagsMap).filter((p) => (tagsMap[p] || []).length > 0 && !existing.has(p));
+          if (missing.length > 0) {
+            const extra = await Promise.all(
+              missing.map((p) =>
+                listFiles(user, auth, p, { includeSelf: true })
+                  .then((r) => (r.items || []).find((it) => it.path === p) || null)
+                  .catch(() => null)
+              )
+            );
+            const resolved = extra.filter(Boolean);
+            if (resolved.length > 0 && section === 'tags') {
+              items = [...items, ...resolved];
+            }
+          }
         } catch {}
       }
       if (sec !== 'files' && options.updateUrl !== false) syncUrl(sec, currentPath);
@@ -1572,7 +1725,8 @@
         ]);
         const metaByPath = new Map((rootRes.items || []).map((it) => [it.path, it]));
         if (section !== sec) return;
-        allShares = raw;
+        if (sec === 'shared_me') sharedWithMeList = raw;
+        else allShares = raw;
         const map = new Map();
         for (const s of raw) {
           const key = (s.path || s.file_target || String(s.id)).replace(/^\/+/, '');
@@ -1594,7 +1748,7 @@
           }
           const entry = map.get(key);
           if (s.token) entry.hasShareLink = true;
-          if (s.share_with && !entry.sharedWith.includes(s.share_with)) entry.sharedWith.push(s.share_with);
+          if (sec !== 'shared_me' && s.share_with && !entry.sharedWith.includes(s.share_with)) entry.sharedWith.push(s.share_with);
         }
         items = [...map.values()];
       } finally {
@@ -1619,7 +1773,7 @@
   let inspectorFetchTimer;
   function loadInspectorDetails(item) {
     clearTimeout(inspectorFetchTimer);
-    if (section === 'trash' || !item || !inspectorOpen) return;
+    if (publicShareToken || section === 'trash' || !item || !inspectorOpen) return;
     inspectorFetchTimer = setTimeout(async () => {
       shareLoading = true;
       try {
@@ -1804,6 +1958,19 @@
           return { fromPath, toPath };
         })
         .filter(({ fromPath, toPath }) => fromPath !== toPath);
+      if (publicShareToken) {
+        const res = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/move`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sources: moves.map((m) => m.fromPath), destDir: currentPath }),
+        });
+        if (!res.ok) throw new Error((await res.text().catch(() => '')) || 'Move failed');
+        clearClipboard();
+        bufferMenuOpen = false;
+        addToast(`Moved ${moves.length} item(s) here`, 'success');
+        await loadDirectory(currentPath);
+        return;
+      }
       const results = await moveItems(user, auth, moves);
       const moved = results.filter(Boolean).length;
       const failed = results.length - moved;
@@ -1836,9 +2003,24 @@
     busy = true;
     const target = currentPath ? `${currentPath}/${trimmed}` : trimmed;
     try {
-      await createFolder(user, auth, target);
+      if (publicShareToken) {
+        const res = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/mkdir`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: currentPath, name: trimmed }),
+        });
+        if (!res.ok) throw new Error(await res.text().catch(() => '') || 'Failed to create folder');
+      } else {
+        await createFolder(user, auth, target);
+      }
       addToast(`Created folder "${trimmed}"`, 'success');
       await loadDirectory(currentPath);
+      const created = items.find((i) => i.path === target || i.name === trimmed);
+      if (created) {
+        selectItem(created);
+        await tick();
+        document.querySelector(`[data-path="${CSS.escape(created.path)}"]`)?.scrollIntoView({ block: 'nearest' });
+      }
     } catch (err) {
       addToast(err.message, 'error');
     } finally {
@@ -1921,7 +2103,17 @@
       }
       busy = true;
       for (const d of dirs) {
-        try { await createFolder(user, auth, d); } catch {}
+        try {
+          if (publicShareToken) {
+            await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/mkdir`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path: '', name: d }),
+            });
+          } else {
+            await createFolder(user, auth, d);
+          }
+        } catch {}
       }
       busy = false;
       if (files.length > 0) {
@@ -1951,11 +2143,19 @@
         const job = pendingUploadFiles.shift();
         uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, status: 'uploading' } : q));
         try {
+          if (publicShareToken) {
+          const res = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/upload?path=${encodeURIComponent(job.target)}`, {
+            method: 'POST',
+            body: job.file,
+          });
+          if (!res.ok) throw new Error(await res.text().catch(() => '') || 'Upload failed');
+        } else {
           await uploadFile(user, auth, job.target, job.file, (pct) => {
             uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, percent: pct } : q));
           });
-          uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, percent: 100, status: 'done' } : q));
-          succeeded++;
+        }
+        uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, percent: 100, status: 'done' } : q));
+        succeeded++;
         } catch (err) {
           uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, status: 'error' } : q));
           addToast(`Failed to upload ${job.file.name}: ${err.message}`, 'error');
@@ -1986,13 +2186,30 @@
   }
 
   function scheduleDelete(itemsToDelete) {
-    if (!itemsToDelete || itemsToDelete.length === 0) return;
+    if (!canEditCurrent || !itemsToDelete || itemsToDelete.length === 0) return;
     const paths = new Set(itemsToDelete.map((i) => i.path));
     const snapshot = [...itemsToDelete];
     items = items.filter((i) => !paths.has(i.path));
     if (selectedItem && paths.has(selectedItem.path)) selectedItem = null;
     checkedPaths = new Set();
     lastCheckedPath = '';
+
+    if (publicShareToken) {
+      fetch(`/s/${encodeURIComponent(publicShareToken)}/api/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: snapshot.map((s) => s.path) }),
+      })
+        .then(async (res) => {
+          if (!res.ok) throw new Error((await res.text().catch(() => '')) || `Delete failed: ${res.status}`);
+          addToast(snapshot.length === 1 ? `Deleted "${snapshot[0].name}"` : `Deleted ${snapshot.length} items`, 'success');
+        })
+        .catch(async (err) => {
+          addToast(err.message, 'error');
+          await loadDirectory(currentPath);
+        });
+      return;
+    }
 
     const label = snapshot.length === 1 ? `Moved "${snapshot[0].name}" to Trash` : `Moved ${snapshot.length} items to Trash`;
     let undone = false;
@@ -2129,7 +2346,16 @@
     const parent = oldPath.includes('/') ? oldPath.slice(0, oldPath.lastIndexOf('/')) : '';
     const toPath = parent ? `${parent}/${trimmed}` : trimmed;
     try {
-      await moveItem(user, auth, oldPath, toPath);
+      if (publicShareToken) {
+        const res = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/rename`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: oldPath, newName: trimmed }),
+        });
+        if (!res.ok) throw new Error((await res.text().catch(() => '')) || 'Failed to rename');
+      } else {
+        await moveItem(user, auth, oldPath, toPath);
+      }
       addToast(`Renamed to "${trimmed}"`, 'success');
       await loadDirectory(toPath);
     } catch (err) {
@@ -2138,6 +2364,32 @@
   }
 
   async function handleRename(item, newName) {
+    if (publicShareToken) {
+      busy = true;
+      try {
+        const res = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/rename`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: item.path, newName }),
+        });
+        if (!res.ok) throw new Error(await res.text().catch(() => '') || 'Failed to rename');
+        addToast(`Renamed to "${newName}"`, 'success');
+        await loadDirectory(currentPath, null, true);
+        const parent = item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : '';
+        const toPath = parent ? `${parent}/${newName}` : newName;
+        const renamed = items.find((i) => i.path === toPath || i.name === newName);
+        if (renamed) {
+          selectItem(renamed);
+          await tick();
+          document.querySelector(`[data-path="${CSS.escape(renamed.path)}"]`)?.scrollIntoView({ block: 'nearest' });
+        }
+      } catch (err) {
+        addToast(err.message, 'error');
+      } finally {
+        busy = false;
+      }
+      return;
+    }
     const parent = item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : '';
     const toPath = parent ? `${parent}/${newName}` : newName;
     const oldName = item.name;
@@ -2278,12 +2530,21 @@
 
   async function openShareModal(item) {
     if (!item) return;
-    shareModalItem = item;
+    const topSeg = (item.path || '').replace(/^\/+|\/+$/g, '').split('/')[0];
+    const incoming = sharedWithMeList.find((s) => (s.path || s.file_target || '').replace(/^\/+|\/+$/g, '') === topSeg);
+    const resolvedItem = (!item.sharedBy && incoming)
+      ? { ...item, sharedBy: incoming.uid_file_owner || incoming.uid_owner || '' }
+      : item;
+    shareModalItem = resolvedItem;
     shareModalOpen = true;
     shareLoading = true;
     try {
-      targetShares = await listShares(auth, item.path);
-      syncCurrentFolderShares(item, targetShares);
+      if (resolvedItem.sharedBy && resolvedItem.sharedBy !== user) {
+        targetShares = incoming ? [incoming] : [];
+      } else {
+        targetShares = await listShares(auth, resolvedItem.path).catch(() => []);
+        syncCurrentFolderShares(resolvedItem, targetShares);
+      }
     } finally {
       shareLoading = false;
     }
@@ -2642,7 +2903,7 @@
   });
 
   $effect(() => {
-    if (!routeReady || !auth || !user || previewIndex >= 0) return;
+    if (!routeReady || (!auth && !publicShareToken) || previewIndex >= 0) return;
     if (section === 'files') {
       syncUrl('files', currentPath, {}, null, '', true);
     } else if (section === 'search' && !searchOpen) {
@@ -2661,6 +2922,12 @@
   }
 
   function fileUrl(item) {
+    if (publicShareToken) {
+      const p = item?.path ?? '';
+      return p
+        ? `/s/${encodeURIComponent(publicShareToken)}/download?path=${encodeURIComponent(p)}`
+        : `/s/${encodeURIComponent(publicShareToken)}/download`;
+    }
     const clean = item.path.split('/').map(encodeURIComponent).join('/');
     return `/remote.php/dav/files/${encodeURIComponent(user)}/${clean}`;
   }
@@ -2761,15 +3028,17 @@
           }
         },
       },
-      { separator: true },
-      {
-        label: allFavorite ? 'Remove favorite' : 'Add to favorites',
-        icon: Star,
-        onSelect: () => {
-          if (hasSelection) handleBulkFavorite();
-          else if (selectedItem) handleToggleFav(selectedItem);
+      ...(!publicShareToken ? [
+        { separator: true },
+        {
+          label: allFavorite ? 'Remove favorite' : 'Add to favorites',
+          icon: Star,
+          onSelect: () => {
+            if (hasSelection) handleBulkFavorite();
+            else if (selectedItem) handleToggleFav(selectedItem);
+          },
         },
-      },
+      ] : []),
     ];
 
     if (targets.some((item) => !item.isDir)) {
@@ -2783,27 +3052,31 @@
       });
     }
 
-    menuItems.push(
-      { separator: true },
-      {
-        label: 'Add to buffer',
-        icon: ClipboardList,
-        onSelect: (origin) => {
-          const paths = hasSelection ? [...checkedPaths] : selectedItem ? [selectedItem.path] : [];
-          cutItems(paths, hasSelection || selMenuFromPanel, selMenuFromPanel ? null : origin);
+    if (canEditCurrent) {
+      menuItems.push(
+        { separator: true },
+        {
+          label: 'Add to buffer',
+          icon: ClipboardList,
+          disabled: isReadOnlyIncomingShare,
+          onSelect: (origin) => {
+            const paths = hasSelection ? [...checkedPaths] : selectedItem ? [selectedItem.path] : [];
+            cutItems(paths, hasSelection || selMenuFromPanel, selMenuFromPanel ? null : origin);
+          },
         },
-      },
-      { separator: true },
-      {
-        label: 'Delete',
-        icon: Trash2,
-        danger: true,
-        onSelect: () => {
-          if (hasSelection) handleBulkDelete();
-          else if (selectedItem) handleDelete(selectedItem);
+        { separator: true },
+        {
+          label: 'Delete',
+          icon: Trash2,
+          danger: true,
+          disabled: isReadOnlyIncomingShare,
+          onSelect: () => {
+            if (hasSelection) handleBulkDelete();
+            else if (selectedItem) handleDelete(selectedItem);
+          },
         },
-      },
-    );
+      );
+    }
     return menuItems;
   });
 
@@ -2834,6 +3107,22 @@
       const a = document.createElement('a');
       a.href = fileUrl(f);
       a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    if (publicShareToken) {
+      const a = document.createElement('a');
+      if (checkedItems.length === 1) {
+        const f = checkedItems[0];
+        a.href = `/s/${encodeURIComponent(publicShareToken)}/download?path=${encodeURIComponent(f.path)}`;
+        a.download = f.isDir ? `${f.name}.zip` : f.name;
+      } else {
+        const pathsJson = JSON.stringify(checkedItems.map((i) => i.path));
+        a.href = `/s/${encodeURIComponent(publicShareToken)}/api/zip?paths=${encodeURIComponent(pathsJson)}`;
+        a.download = 'download.zip';
+      }
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -2909,11 +3198,11 @@
               <div class="flex items-center gap-0.5 min-w-0 overflow-hidden flex-1 pl-2.5">
                 {#if section === 'files'}
                   <Breadcrumbs
-                    rootLabel={sectionTitle}
+                    rootLabel={publicShareToken ? (publicShareInfo?.name || 'Shared') : sectionTitle}
                     items={breadcrumbs()}
                     currentItem={currentFolderItem}
                     onNavigate={navigateFromBreadcrumb}
-                    onRename={renameCurrentFolder}
+                    onRename={isReadOnlyIncomingShare || !canEditCurrent ? null : renameCurrentFolder}
                     onToggleFavorite={handleToggleFav}
                     onShare={openShareModal}
                   />
@@ -2943,7 +3232,7 @@
 
               {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
                 <div class="flex items-center gap-2 shrink-0">
-                  {#if section !== 'trash'}
+                  {#if section !== 'trash' && previewIndex < 0 && canEditCurrent}
                     <div class="relative buffer-menu-wrap shrink-0">
                       <button
                         onclick={(e) => { e.stopPropagation(); bufferMenuOpen = !bufferMenuOpen; newMenuOpen = false; }}
@@ -3017,10 +3306,10 @@
                             <div class="mt-1 pt-1 border-t border-[var(--border-subtle)]">
                               <button
                                 type="button"
-                                disabled={section !== 'files'}
-                                title={section === 'files' ? 'Move items to this folder' : 'Open a folder in All files to move items here'}
-                                onclick={() => { if (section === 'files') { bufferMenuOpen = false; pasteItems(); } }}
-                                class="rc-sel-btn-primary w-full h-[30px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12px] font-medium {section === 'files' ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed pointer-events-none'}"
+                                disabled={section !== 'files' || isReadOnlyIncomingShare}
+                                title={isReadOnlyIncomingShare ? 'Read-only shared folder' : section === 'files' ? 'Move items to this folder' : 'Open a folder in All files to move items here'}
+                                onclick={() => { if (section === 'files' && !isReadOnlyIncomingShare) { bufferMenuOpen = false; pasteItems(); } }}
+                                class="rc-sel-btn-primary w-full h-[30px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12px] font-medium {section === 'files' && !isReadOnlyIncomingShare ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed pointer-events-none'}"
                               >
                                 <ClipboardPaste size={13} />
                                 <span>Move here</span>
@@ -3031,13 +3320,14 @@
                       {/if}
                     </div>
                   {/if}
-                  {#if section === 'files'}
+                  {#if section === 'files' && previewIndex < 0 && canEditCurrent}
                     <div class="relative new-btn-wrap shrink-0">
                       <button
-                        onclick={() => { newMenuOpen = !newMenuOpen; bufferMenuOpen = false; }}
-                        title="Create or upload"
+                        disabled={isReadOnlyIncomingShare}
+                        onclick={() => { if (!isReadOnlyIncomingShare) { newMenuOpen = !newMenuOpen; bufferMenuOpen = false; } }}
+                        title={isReadOnlyIncomingShare ? 'Read-only shared folder' : 'Create or upload'}
                         data-testid="new-button"
-                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12.5px] font-medium cursor-pointer bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)]"
+                        class="h-[28px] inline-flex items-center gap-1.5 px-2.5 rounded-md text-[12.5px] font-medium bg-[var(--accent)] text-[var(--accent-on-solid)] {isReadOnlyIncomingShare ? 'opacity-45 cursor-not-allowed' : 'hover:bg-[var(--accent-hover)] cursor-pointer'}"
                       >
                         <Plus size={14} />
                         <span>New</span>
@@ -3068,6 +3358,21 @@
 {/snippet}
 
 <svelte:window
+  onpointerdowncapture={(e) => {
+    const t = e.target;
+    if (bufferMenuOpen && !t?.closest?.('[data-testid="buffer-menu"], [data-testid="buffer-button"]')) {
+      bufferMenuOpen = false;
+    }
+    if (newMenuOpen && !t?.closest?.('[data-testid="new-menu"], [data-testid="new-button"]')) {
+      newMenuOpen = false;
+    }
+    if (filterMenuOpen && !t?.closest?.('.filter-menu-wrap')) {
+      filterMenuOpen = false;
+    }
+    if (sortMenuOpen && !t?.closest?.('.sort-menu-wrap')) {
+      sortMenuOpen = false;
+    }
+  }}
   onkeydowncapture={(e) => {
     if (wsOffline) {
       e.preventDefault();
@@ -3094,7 +3399,7 @@
   }}
 />
 
-{#if !auth}
+{#if !auth && !publicShareToken}
   <Login onLogin={handleLogin} loading={loginLoading} error={loginError} />
 {:else}
   {#if wsOffline}
@@ -3122,7 +3427,8 @@
     onpointerdown={onMarqueeDown}
     onkeydowncapture={blockMainWindowKeys}
   >
-    <div class="flex-1 min-h-0 w-full max-w-[1312px] mx-auto border-x border-[var(--border-subtle)]/55 flex overflow-hidden">
+    <div class="flex-1 min-h-0 w-full {publicShareToken && previewIndex >= 0 ? '' : 'max-w-[1312px] mx-auto border-x border-[var(--border-subtle)]/55'} flex overflow-hidden">
+      {#if !publicShareToken}
       <div class="flex flex-col shrink-0 w-0 min-h-0 {sidebarExpanded ? 'md:w-[224px]' : 'md:w-[58px]'}">
         <SidebarHeader
           {sidebarExpanded}
@@ -3153,9 +3459,10 @@
         onLogout={logout}
       />
       </div>
+      {/if}
 
       <div class="flex-1 min-w-0 h-full flex flex-col bg-[var(--bg-surface)] overflow-hidden">
-        <div class="px-4 shrink-0">
+        <div class="px-4 shrink-0 {publicShareToken && previewIndex >= 0 ? 'hidden' : ''}">
           <Topbar
             commandPanel={commandPanel}
             bind:searchQuery
@@ -3328,6 +3635,7 @@
           {#if previewIndex >= 0}
             <Lightbox
               inline
+              closable={!(publicShareToken && publicShareInfo?.itemType === 'file')}
               items={previewItems}
               totalItems={section === 'search' ? searchListFileTotal : previewItems.length}
               hasMore={section === 'search' && searchListHasMore}
@@ -3424,7 +3732,7 @@
                   class="h-8 px-3 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[12.5px] text-[var(--text-primary)] cursor-pointer"
                 >Retry</button>
               </div>
-            {:else if !loading && !creatingFolder && displayedItems.length === 0}
+            {:else if !loading && !creatingFolder && (!publicShareToken || routeReady) && displayedItems.length === 0}
               <div class="h-full min-h-[300px] flex flex-col items-center justify-center gap-3 px-6 text-center select-none">
                 {#if section === 'search'}
                   <FolderOpen size={44} strokeWidth={1.25} class="text-[var(--text-tertiary)] opacity-50" />
@@ -3472,24 +3780,30 @@
                   <FolderOpen size={44} strokeWidth={1.25} class="text-[var(--text-tertiary)] opacity-50" />
                   <div class="flex flex-col gap-1">
                     <p class="text-[14px] font-medium text-[var(--text-primary)]">This folder is empty</p>
-                    <p class="text-[12.5px] text-[var(--text-secondary)]">Create a new folder or drag &amp; drop files here to upload.</p>
+                    {#if canEditCurrent}
+                      <p class="text-[12.5px] text-[var(--text-secondary)]">Create a new folder or drag &amp; drop files here to upload.</p>
+                    {/if}
                   </div>
-                  <div class="flex items-center gap-2 mt-1">
-                    <button
-                      onclick={handleCreateFolder}
-                      class="h-8 inline-flex items-center gap-1.5 px-3 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
-                    >
-                      <FolderPlus size={14} />
-                      <span>New folder</span>
-                    </button>
-                    <label class="h-8 inline-flex items-center gap-1.5 px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[12.5px] font-medium cursor-pointer">
-                      <Upload size={14} />
-                      <span>Upload files</span>
-                      <input type="file" multiple hidden onchange={(e) => handleUploadFiles(e.target.files)} />
-                    </label>
-                  </div>
+                  {#if canEditCurrent}
+                    <div class="flex items-center gap-2 mt-1">
+                      <button
+                        onclick={handleCreateFolder}
+                        class="h-8 inline-flex items-center gap-1.5 px-3 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <FolderPlus size={14} />
+                        <span>New folder</span>
+                      </button>
+                      <label class="h-8 inline-flex items-center gap-1.5 px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[12.5px] font-medium cursor-pointer">
+                        <Upload size={14} />
+                        <span>Upload files</span>
+                        <input type="file" multiple hidden onchange={(e) => handleUploadFiles(e.target.files)} />
+                      </label>
+                    </div>
+                  {/if}
                 {/if}
               </div>
+            {:else if publicShareToken && !routeReady}
+              <div class="w-full h-full {window.location.hash.startsWith('#/files/') ? 'bg-black' : ''}"></div>
             {:else if viewMode === 'list'}
               <FileList
                 items={displayedItems}
@@ -3519,6 +3833,7 @@
                 {isImage}
                 trash={section === 'trash'}
                 showPath={section === 'search'}
+                showIncomingIcon={section !== 'shared_me'}
                 scrollContainer={scrollContainerEl}
               />
             {:else}
@@ -3587,86 +3902,29 @@
         <AutoScrollbar scrollContainer={scrollContainerEl} trackContainer={mainEl} active={isScrolling} zIndex={30} />
 
         {#if checkedPaths.size > 0 && previewIndex < 0}
-          {@const activeSingle = checkedPaths.size === 1 ? checkedItems[0] : null}
-          <div class="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-40 px-3">
-            <div class="rc-sel-bar pointer-events-auto flex items-center gap-4 py-1.5 px-4 whitespace-nowrap" style="background: var(--accent); color: var(--accent-on-solid); border-radius: 9999px; border: none; box-shadow: 0 10px 28px -4px color-mix(in srgb, var(--accent) 45%, transparent), 0 4px 10px rgba(0, 0, 0, 0.14);" data-testid="selection-panel">
-              <div class="flex items-center gap-2 shrink-0">
-                <button
-                  onclick={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
-                  title="Clear selection"
-                  class="h-[28px] w-[28px] flex items-center justify-center rounded-[6px] text-white/90 hover:bg-white/20 hover:text-white active:scale-[0.97] transition-all cursor-pointer shrink-0"
-                >
-                  <X size={15} strokeWidth={2} />
-                </button>
-                <span class="text-white text-[12.5px] shrink-0 whitespace-nowrap">
-                  <strong class="font-semibold">{checkedPaths.size}</strong> selected
-                </span>
-              </div>
-              <div class="flex items-center gap-1 shrink-0">
-                {#if section === 'trash'}
-                  <button
-                    onclick={() => restoreTrashItems(checkedItems)}
-                    disabled={busy || checkedItems.length === 0}
-                    class="h-[30px] justify-center inline-flex items-center gap-1.5 px-3 rounded-[6px] text-[12.5px] font-medium bg-white text-[var(--accent)] hover:bg-white/90 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50"
-                  >
-                    <RotateCcw size={14} strokeWidth={1.75} />
-                    <span class="hidden sm:inline">Restore</span>
-                  </button>
-                  <div class="relative sel-menu-wrap">
-                    <button
-                      onclick={openSelectionMenu}
-                      title="More actions"
-                      class="h-[30px] w-[30px] justify-center inline-flex items-center rounded-[6px] text-white/90 hover:bg-white/20 hover:text-white active:scale-[0.97] transition-all cursor-pointer"
-                    >
-                      <MoreVertical size={15} strokeWidth={2} />
-                    </button>
-                  </div>
-                {:else}
-                  <button
-                    onclick={() => downloadSelectedItems()}
-                    class="h-[28px] justify-center inline-flex items-center gap-1.5 px-3 rounded-[6px] text-[12.5px] font-medium bg-white text-[var(--accent)] hover:bg-white/90 active:scale-[0.97] transition-all cursor-pointer shadow-sm"
-                  >
-                    <Download size={14} strokeWidth={1.75} />
-                    <span class="hidden sm:inline">Download</span>
-                  </button>
-                  <button
-                    onclick={(e) => {
-                      const r = e.currentTarget.getBoundingClientRect();
-                      cutItems([...checkedPaths], { fromCounter: false, origin: { x: r.left + r.width / 2, y: r.top + r.height / 2 } });
-                    }}
-                    title="Add to buffer"
-                    class="h-[28px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-[6px] text-[12.5px] font-medium text-white hover:bg-white/20 active:scale-[0.97] transition-all cursor-pointer"
-                  >
-                    <ClipboardList size={14} strokeWidth={1.75} />
-                    <span class="hidden sm:inline">Add to buffer</span>
-                  </button>
-                  {#if activeSingle}
-                    <button
-                      onclick={() => openShareModal(activeSingle)}
-                      class="h-[30px] justify-center inline-flex items-center gap-1.5 px-3 rounded-[6px] text-[12.5px] font-medium text-white hover:bg-white/20 active:scale-[0.97] transition-all cursor-pointer"
-                    >
-                      <Share2 size={14} strokeWidth={1.75} />
-                      <span class="hidden sm:inline">Share</span>
-                    </button>
-                  {/if}
-                  <div class="relative sel-menu-wrap">
-                    <button
-                      onclick={openSelectionMenu}
-                      title="More actions"
-                      class="h-[30px] w-[30px] justify-center inline-flex items-center rounded-[6px] text-white/90 hover:bg-white/20 hover:text-white active:scale-[0.97] transition-all cursor-pointer"
-                    >
-                      <MoreVertical size={15} strokeWidth={2} />
-                    </button>
-                  </div>
-                {/if}
-              </div>
-            </div>
-          </div>
+          <SelectionPill
+            count={checkedPaths.size}
+            {section}
+            {busy}
+            activeSingle={checkedPaths.size === 1 ? checkedItems[0] : null}
+            publicShare={Boolean(publicShareToken)}
+            canEdit={canEditCurrent}
+            editDisabled={isReadOnlyIncomingShare}
+            onClear={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
+            onRestore={() => restoreTrashItems(checkedItems)}
+            onDownload={() => downloadSelectedItems()}
+            onCut={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              cutItems([...checkedPaths], { fromCounter: false, origin: { x: r.left + r.width / 2, y: r.top + r.height / 2 } });
+            }}
+            onShare={() => { if (checkedPaths.size === 1 && checkedItems[0]) openShareModal(checkedItems[0]); }}
+            onOpenMenu={openSelectionMenu}
+          />
         {/if}
 
       </main>
 
-      {#if inspectorOpen && section !== 'shares' && section !== 'activity'}
+      {#if !publicShareToken && inspectorOpen && section !== 'shares' && section !== 'activity'}
         {#if section === 'trash'}
           <TrashInspector
             {selectedItem}
@@ -3706,7 +3964,7 @@
           onDownloadZip={(it) => downloadZip(auth, [it.path])}
           onMove={(it) => cutItems([it.path], previewIndex >= 0 ? 'inspector' : false)}
           onToggleFav={handleToggleFav}
-          onRename={handleRename}
+          onRename={isReadOnlyIncomingShare || !canEditCurrent ? null : handleRename}
           onAddTag={addTag}
           onRemoveTag={removeTag}
           onCreateShare={() => selectedItem && openShareModal(selectedItem)}
@@ -3820,6 +4078,9 @@
     item={contextMenu.item}
     x={contextMenu.x}
     y={contextMenu.y}
+    publicShare={Boolean(publicShareToken)}
+    canEdit={canEditCurrent}
+    editDisabled={isReadOnlyIncomingShare}
     isChecked={contextMenu.item ? checkedPaths.has(contextMenu.item.path) : false}
     checkedCount={checkedPaths.size}
     allCheckedFavorite={checkedItems.length > 0 && checkedItems.every((i) => i.favorite)}
@@ -3871,6 +4132,8 @@
     error={shareError}
     {copiedId}
     {isImage}
+    currentUser={user}
+    ownerId={shareModalItem?.sharedBy || user}
     onCreateLink={(opts) => handleCreateShare(opts)}
     onShareUser={(opts) => handleCreateShare({ shareType: 0, ...opts })}
     onSearchSharees={(q) => searchSharees(auth, q)}

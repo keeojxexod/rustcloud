@@ -401,6 +401,14 @@ pub(crate) async fn shares_create(
         if !state.users.contains_key(&share_with) {
             return crate::ocs::ocs_error("user does not exist", StatusCode::NOT_FOUND, &headers, &uri);
         }
+        let already_shared = shares_of(&state, &user).iter().any(|s| {
+            s.share_type == 0
+                && s.share_with.as_deref() == Some(share_with.as_str())
+                && crate::security::normalize_client_path(&s.item_source).as_deref() == Some(rel.as_str())
+        });
+        if already_shared {
+            return crate::ocs::ocs_error("already shared with this user", StatusCode::BAD_REQUEST, &headers, &uri);
+        }
         // Unique file_target for the recipient (like real Nextcloud): if they
         // already have an own item or another share with the same name, the
         // share is mounted as "name (2)", "name (3)", ...
@@ -462,8 +470,8 @@ pub(crate) async fn shares_create(
         return crate::ocs::ocs_error("unknown share type", StatusCode::BAD_REQUEST, &headers, &uri);
     }
 
-    // Public link.
-    let token = format!("{:012x}", rand_token());
+    // Public link (128-bit CSPRNG token).
+    let token = rand_token();
     let password = get("password")
         .filter(|value| !value.is_empty())
         .map(|value| crate::users::hash_password(&value));
@@ -798,14 +806,9 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn rand_token() -> u64 {
-    // Unique enough for links: time + sub-milliseconds.
-    let t = now_secs() as u64;
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64)
-        .unwrap_or(0);
-    t.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(ms)
+fn rand_token() -> String {
+    let bytes: [u8; 16] = rand::random();
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---------------------------------------------------------------- public page
@@ -926,15 +929,15 @@ fn public_api_mkdir(state: &AppState, share: &Share, body: &[u8]) -> Response {
         return (StatusCode::BAD_REQUEST, "Invalid JSON").into_response();
     };
     let parent = v.get("path").and_then(|x| x.as_str()).unwrap_or("").trim_matches('/');
-    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name == ".." || name == "." {
+    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().trim_matches('/');
+    if name.is_empty() || name.contains('\\') || name.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
         return (StatusCode::BAD_REQUEST, "Invalid folder name").into_response();
     }
     let rel = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
     let Some(full) = share_fs_path(state, share, Some(&rel)) else {
         return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
     };
-    match fs::create_dir(&full) {
+    match fs::create_dir_all(&full) {
         Ok(_) => (StatusCode::OK, "{}").into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -989,6 +992,26 @@ fn public_api_delete(state: &AppState, share: &Share, body: &[u8]) -> Response {
         }
     }
     (StatusCode::OK, "{}").into_response()
+}
+
+fn public_api_upload(state: &AppState, share: &Share, rel: &str, body: &[u8]) -> Response {
+    if !can_edit_share(share) {
+        return (StatusCode::FORBIDDEN, "Read-only link").into_response();
+    }
+    let clean_rel = rel.trim_matches('/');
+    if clean_rel.is_empty() || clean_rel.ends_with('/') {
+        return (StatusCode::BAD_REQUEST, "Missing file path").into_response();
+    }
+    let Some(full) = share_fs_path(state, share, Some(clean_rel)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
+    };
+    if let Some(parent) = full.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match fs::write(&full, body) {
+        Ok(_) => (StatusCode::CREATED, "{}").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 fn public_api_move(state: &AppState, share: &Share, body: &[u8]) -> Response {
@@ -1086,13 +1109,15 @@ pub(crate) async fn public_page(
         .unwrap_or_default();
 
     match action.as_str() {
-        "download" => return public_download(&state, &share, &rel).await,
+        "download" | "preview" => return public_download(&state, &share, &rel).await,
         "api/info" => return public_api_info(&state, &share),
         "api/list" => return public_api_list(&state, &share, &rel),
         "api/mkdir" => return public_api_mkdir(&state, &share, &body),
         "api/rename" => return public_api_rename(&state, &share, &body),
         "api/delete" => return public_api_delete(&state, &share, &body),
         "api/move" => return public_api_move(&state, &share, &body),
+        "api/upload" => return public_api_upload(&state, &share, &rel, &body),
+        "api/zip" => return public_api_zip(&state, &share, &uri, &body).await,
         _ => {}
     }
 
@@ -1280,20 +1305,81 @@ font-size:15px;cursor:pointer}}p.err{{color:#c0392b;font-size:14px}}</style></he
         .into_response()
 }
 
-fn not_found_page(msg: &str) -> Response {    (
+fn not_found_page(msg: &str) -> Response {
+    (
         StatusCode::NOT_FOUND,
         [("Content-Type", "text/html; charset=utf-8")],
         format!(
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
-<title>Rustcloud</title><style>body{{font-family:sans-serif;background:#f3f6f9;
-display:flex;align-items:center;justify-content:center;min-height:100vh}}
-.card{{background:#fff;border-radius:14px;padding:36px;text-align:center;
-box-shadow:0 2px 10px rgba(0,0,0,.06)}}h1{{font-size:20px;margin-bottom:8px}}
-p{{color:#789}}</style></head><body><div class="card"><h1>&#128273; Link unavailable</h1>
-<p>{msg}</p></div></body></html>"#
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link unavailable — Rustcloud</title><style>
+:root{{--bg:#f8fafc;--card:#ffffff;--border:#e2e8f0;--text:#0f172a;--muted:#64748b;--badge-bg:#eef2ff;--badge-fg:#4f46e5;--shadow:0 12px 32px rgba(15,23,42,.08)}}
+@media(prefers-color-scheme:dark){{:root{{--bg:#0b0f17;--card:#131926;--border:#1e293b;--text:#f1f5f9;--muted:#94a3b8;--badge-bg:rgba(99,102,241,.14);--badge-fg:#818cf8;--shadow:0 16px 40px rgba(0,0,0,.4)}}}}
+*{{box-sizing:border-box;margin:0;padding:0}}
+body{{font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px}}
+.card{{width:100%;max-width:400px;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:36px 28px;text-align:center;box-shadow:var(--shadow)}}
+.icon{{width:48px;height:48px;margin:0 auto 18px;border-radius:9999px;background:var(--badge-bg);color:var(--badge-fg);display:inline-flex;align-items:center;justify-content:center}}
+h1{{font-size:17px;font-weight:600;letter-spacing:-0.01em;margin-bottom:8px}}
+p{{font-size:13.5px;line-height:1.5;color:var(--muted)}}
+</style></head><body><div class="card">
+<div class="icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7"/><path d="M15 7h2a5 5 0 0 1 4 8"/><line x1="8" y1="12" x2="12" y2="12"/><line x1="2" y1="2" x2="22" y2="22"/></svg></div>
+<h1>Link unavailable</h1>
+<p>{msg}</p>
+</div></body></html>"#
         ),
     )
         .into_response()
+}
+
+async fn public_api_zip(state: &AppState, share: &Share, uri: &Uri, body: &[u8]) -> Response {
+    if share.hide_download != 0 {
+        return (StatusCode::FORBIDDEN, "Download is disabled for this share.").into_response();
+    }
+    let mut raw_paths: Vec<String> = Vec::new();
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
+        if let Some(arr) = v.get("paths").and_then(|x| x.as_array()) {
+            for p in arr {
+                if let Some(s) = p.as_str() {
+                    raw_paths.push(s.to_string());
+                }
+            }
+        }
+    }
+    if raw_paths.is_empty() {
+        let q = uri.query().unwrap_or_default();
+        for kv in q.split('&') {
+            if let Some(v) = kv.strip_prefix("path=") {
+                raw_paths.push(url_decode(v));
+            } else if let Some(v) = kv.strip_prefix("paths=") {
+                let decoded = url_decode(v);
+                if let Ok(arr) = serde_json::from_str::<Vec<String>>(&decoded) {
+                    raw_paths.extend(arr);
+                }
+            }
+        }
+    }
+    if raw_paths.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Missing paths").into_response();
+    }
+    let mut targets = Vec::new();
+    for p in raw_paths {
+        let rel = p.trim_matches('/');
+        if let Some(full) = share_fs_path(state, share, Some(rel)) {
+            if full.exists() {
+                let name = full
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "item".into());
+                targets.push((full, name));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return (StatusCode::BAD_REQUEST, "No valid paths").into_response();
+    }
+    let mut resp = Response::new(crate::streaming::zip_stream_body(targets));
+    resp.headers_mut().insert("Content-Type", "application/zip".parse().unwrap());
+    resp.headers_mut().insert("Content-Disposition", "attachment; filename=\"download.zip\"".parse().unwrap());
+    resp
 }
 
 /// Download: a file as is; a folder as zip (store, no compression).
@@ -1347,25 +1433,16 @@ async fn public_download(state: &AppState, share: &Share, rel: &str) -> Response
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "download".into());
-        match crate::streaming::zip_body(vec![(full, item_name)], "public-share").await {
-            Ok((body, length)) => {
-                let mut resp = Response::new(body);
-                resp.headers_mut()
-                    .insert("Content-Type", "application/zip".parse().unwrap());
-                resp.headers_mut().insert(
-                    "Content-Length",
-                    length.to_string().parse().unwrap(),
-                );
-                resp.headers_mut().insert(
-                    "Content-Disposition",
-                    format!("attachment; filename*=UTF-8''{}", url_encode(&archive_name))
-                        .parse()
-                        .unwrap(),
-                );
-                resp
-            }
-            Err(_) => not_found_page("Failed to build archive."),
-        }
+        let mut resp = Response::new(crate::streaming::zip_stream_body(vec![(full, item_name)]));
+        resp.headers_mut()
+            .insert("Content-Type", "application/zip".parse().unwrap());
+        resp.headers_mut().insert(
+            "Content-Disposition",
+            format!("attachment; filename*=UTF-8''{}", url_encode(&archive_name))
+                .parse()
+                .unwrap(),
+        );
+        resp
     }
 }
 
@@ -1387,7 +1464,11 @@ pub(crate) async fn public_webdav(
         .unwrap_or_default();
     let token = auth.split(':').next().unwrap_or_default().to_string();
     let Some(share) = share_by_token(&state, &token) else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            [("WWW-Authenticate", "Basic realm=\"public.php/webdav\"")],
+        )
+            .into_response();
     };
     // Password protection: Basic auth format is "token:password".
     if let Some(pw) = share.password.as_deref().filter(|p| !p.is_empty()) {
@@ -1494,43 +1575,118 @@ pub(crate) async fn public_webdav(
             response
         }
         "PROPFIND" => {
-            let mut body = format!(
-                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-                 <d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/public.php/webdav/{}</d:href>\
-                 <d:propstat><d:prop><d:resourcetype>{}</d:resourcetype></d:prop>\
-                 <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
-                rel,
-                if full.is_dir() { "<d:collection/>" } else { "" }
-            );
-            if full.is_dir() {
+            let depth = headers
+                .get("Depth")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("1");
+            let encode_href = |p: &str| -> String {
+                p.split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(|seg| {
+                        seg.bytes()
+                            .map(|b| match b {
+                                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                                    (b as char).to_string()
+                                }
+                                _ => format!("%{b:02X}"),
+                            })
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/")
+            };
+            let append_prop = |buf: &mut String, href_rel: &str, disk_path: &Path, display: &str| {
+                let is_dir = disk_path.is_dir();
+                let encoded = encode_href(href_rel);
+                let href = if encoded.is_empty() {
+                    "/public.php/webdav/".to_string()
+                } else if is_dir {
+                    format!("/public.php/webdav/{encoded}/")
+                } else {
+                    format!("/public.php/webdav/{encoded}")
+                };
+                let meta = fs::metadata(disk_path).ok();
+                let size = if is_dir {
+                    0
+                } else {
+                    meta.as_ref().map(|m| m.len()).unwrap_or(0)
+                };
+                let mtime = if meta.is_some() {
+                    crate::util::http_date(disk_path)
+                } else {
+                    String::new()
+                };
+                let etag = if meta.is_some() {
+                    crate::util::etag_of(disk_path)
+                } else {
+                    String::new()
+                };
+                let res_type = if is_dir { "<d:collection/>" } else { "" };
+                let win32_attr = match (is_dir, can_edit_share(&share)) {
+                    (true, false) => "00000011",
+                    (false, false) => "00000001",
+                    (true, true) => "00000010",
+                    (false, true) => "00000080",
+                };
+                let len_xml = if is_dir {
+                    String::new()
+                } else {
+                    format!("<d:getcontentlength>{size}</d:getcontentlength>")
+                };
+                buf.push_str(&format!(
+                    "<d:response><d:href>{href}</d:href>\
+                     <d:propstat><d:prop>\
+                     <d:displayname>{}</d:displayname>\
+                     <d:resourcetype>{res_type}</d:resourcetype>\
+                     <d:getlastmodified>{mtime}</d:getlastmodified>\
+                     <d:getetag>{}</d:getetag>\
+                     <Z:Win32FileAttributes>{win32_attr}</Z:Win32FileAttributes>\
+                     {len_xml}\
+                     </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                    crate::util::xml_escape(display),
+                    crate::util::xml_escape(&etag),
+                ));
+            };
+            let root_name = if rel.is_empty() {
+                share.file_target.trim_start_matches('/').to_string()
+            } else {
+                rel.rsplit('/').next().unwrap_or(&rel).to_string()
+            };
+            let mut body = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:Z=\"urn:schemas-microsoft-com:\">");
+            append_prop(&mut body, &rel, &full, &root_name);
+            if full.is_dir() && depth != "0" {
                 if let Ok(rd) = fs::read_dir(&full) {
                     for e in rd.flatten() {
                         let name = e.file_name().to_string_lossy().into_owned();
                         if name.starts_with('.') {
                             continue;
                         }
-                        let is_dir = e.metadata().map(|m| m.is_dir()).unwrap_or(false);
-                        body.push_str(&format!(
-                            "<d:response><d:href>/public.php/webdav/{}/{}</d:href>\
-                             <d:propstat><d:prop><d:resourcetype>{}</d:resourcetype></d:prop>\
-                             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
-                            rel,
-                            name,
-                            if is_dir { "<d:collection/>" } else { "" }
-                        ));
+                        let child_rel = if rel.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{rel}/{name}")
+                        };
+                        append_prop(&mut body, &child_rel, &e.path(), &name);
                     }
                 }
             }
             body.push_str("</d:multistatus>");
             (StatusCode::MULTI_STATUS, [("Content-Type", "application/xml; charset=utf-8")], body).into_response()
         }
-        "OPTIONS" => (
-            StatusCode::OK,
-            [("DAV", "1, 3, extended-mkcol, 2"),
-             ("Allow", "OPTIONS, GET, HEAD, DELETE, PROPFIND, PUT, MKCOL"),
-             ("MS-Author-Via", "DAV")],
-        )
-            .into_response(),
+        "OPTIONS" => {
+            let allow = if can_edit_share(&share) {
+                "OPTIONS, GET, HEAD, DELETE, PROPFIND, PUT, MKCOL"
+            } else {
+                "OPTIONS, GET, HEAD, PROPFIND"
+            };
+            (
+                StatusCode::OK,
+                [("DAV", "1, 3, extended-mkcol, 2"),
+                 ("Allow", allow),
+                 ("MS-Author-Via", "DAV")],
+            )
+                .into_response()
+        }
         "PUT" => {
             // Permissions: overwriting an existing file — update(2), creating — create(4).
             let existed = full.is_file();
@@ -1602,6 +1758,16 @@ pub(crate) async fn public_webdav(
         }
         "DELETE" => {
             if share.permissions & 8 == 0 {
+                return (
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    [("Allow", "OPTIONS, GET, HEAD, PROPFIND")],
+                )
+                    .into_response();
+            }
+            let Some(base) = share_fs_path(&state, &share, None) else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            if !crate::security::is_strict_share_child(&base, &full) {
                 return StatusCode::FORBIDDEN.into_response();
             }
             if !full.exists() {
@@ -1789,5 +1955,130 @@ mod tests {
         assert_eq!(parse_share_bool("true"), Some(true));
         assert_eq!(parse_share_bool("0"), Some(false));
         assert_eq!(parse_share_bool("yes"), None);
+    }
+
+    #[test]
+    fn rand_token_is_128_bit_hex_and_unique() {
+        let a = rand_token();
+        let b = rand_token();
+        assert_eq!(a.len(), 32);
+        assert_eq!(b.len(), 32);
+        assert!(a.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn public_webdav_unauth_returns_www_authenticate() {
+        let (state, dir) = test_state("webdav_unauth");
+        for method in [axum::http::Method::OPTIONS, axum::http::Method::from_bytes(b"PROPFIND").unwrap()] {
+            let response = public_webdav(
+                State(state.clone()),
+                method,
+                HeaderMap::new(),
+                "/public.php/webdav/".parse().unwrap(),
+                axum::body::Body::empty(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let www = response
+                .headers()
+                .get("www-authenticate")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(www.contains("Basic"), "missing WWW-Authenticate: {www}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn public_webdav_readonly_options_delete_and_propfind() {
+        let (state, dir) = test_state("webdav_ro");
+        let folder = state.user_root("test").join("Shared Folder");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("hello world.txt");
+        fs::write(&file, b"hello").unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, hide_download)
+                 VALUES (3, 'test', 'folder', 'Shared Folder', '/Shared Folder', 1, 'rotoken', 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Basic cm90b2tlbjo=".parse().unwrap()); // "rotoken:"
+
+        let opt = public_webdav(
+            State(state.clone()),
+            axum::http::Method::OPTIONS,
+            headers.clone(),
+            "/public.php/webdav/".parse().unwrap(),
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(opt.status(), StatusCode::OK);
+        let allow = opt.headers().get("allow").unwrap().to_str().unwrap();
+        assert!(!allow.contains("DELETE") && !allow.contains("PUT") && !allow.contains("MKCOL"));
+
+        let del = public_webdav(
+            State(state.clone()),
+            axum::http::Method::DELETE,
+            headers.clone(),
+            "/public.php/webdav/hello%20world.txt".parse().unwrap(),
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(del.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert!(file.exists(), "read-only DELETE must not remove file on disk");
+
+        let mut pf_headers = headers;
+        pf_headers.insert("depth", "1".parse().unwrap());
+        let pf = public_webdav(
+            State(state),
+            axum::http::Method::from_bytes(b"PROPFIND").unwrap(),
+            pf_headers,
+            "/public.php/webdav/".parse().unwrap(),
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(pf.status(), StatusCode::MULTI_STATUS);
+        let body = axum::body::to_bytes(pf.into_body(), 1024 * 1024).await.unwrap();
+        let xml = std::str::from_utf8(&body).unwrap();
+        assert!(xml.contains("<d:collection/>"));
+        assert!(xml.contains("/public.php/webdav/hello%20world.txt"));
+        assert!(xml.contains("<d:getcontentlength>5</d:getcontentlength>"));
+        assert!(xml.contains("<Z:Win32FileAttributes>00000001</Z:Win32FileAttributes>"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn public_webdav_delete_on_share_root_is_forbidden() {
+        let (state, dir) = test_state("webdav_del_root");
+        let folder = state.user_root("test").join("EditableRoot");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("keep.txt"), b"ok").unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO shares(share_type, uid_initiator, item_type, item_source, file_target, permissions, token, stime, hide_download)
+                 VALUES (3, 'test', 'folder', 'EditableRoot', '/EditableRoot', 31, 'rwtoken', 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Basic cnd0b2tlbjo=".parse().unwrap()); // "rwtoken:"
+        let del = public_webdav(
+            State(state),
+            axum::http::Method::DELETE,
+            headers,
+            "/public.php/webdav/".parse().unwrap(),
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(del.status(), StatusCode::FORBIDDEN);
+        assert!(folder.join("keep.txt").exists(), "share root must never be deleted via public_webdav");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

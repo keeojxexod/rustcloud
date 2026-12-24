@@ -154,7 +154,7 @@
             ? 'bg-[var(--accent-soft)] rc-grid-card-focused'
             : isChecked
               ? 'bg-[var(--bg-selected)] rc-grid-card-checked'
-              : 'bg-[var(--bg-subtle)]/75 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_0_0_1px_var(--border-subtle)]'} {hoveredPath === item.path && !isFocused && !isChecked ? 'rc-grid-card-hover rc-folder-card-hover' : ''}"
+              : 'bg-[var(--bg-subtle)]/75 border border-[var(--border-subtle)] shadow-[0_1px_2px_rgba(0,0,0,0.03)]'} {hoveredPath === item.path && !isFocused && !isChecked ? 'rc-grid-card-hover rc-folder-card-hover' : ''}"
         >
           <div class="w-4 h-4 flex items-center justify-center shrink-0">
             {#if checkVisible(item, isChecked, isFocused)}

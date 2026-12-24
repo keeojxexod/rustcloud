@@ -337,11 +337,28 @@ pub(crate) async fn tags_get(State(state): State<AppState>, headers: HeaderMap) 
     if let Ok(mut stmt) = db.prepare("SELECT path, tag FROM file_tags WHERE user = ?1 ORDER BY tag") {
         if let Ok(rows) = stmt.query_map([&user], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
             for (p, t) in rows.flatten() {
-                let Some(relative) = crate::security::relative_user_path(
-                    &state,
-                    &user,
-                    Path::new(&p),
-                ) else {
+                let path_obj = Path::new(&p);
+                let relative = crate::security::relative_user_path(&state, &user, path_obj)
+                    .or_else(|| {
+                        if !path_obj.is_absolute() {
+                            crate::security::normalize_client_path(&p)
+                        } else {
+                            crate::shares::shares_for_user(&state, &user)
+                                .into_iter()
+                                .find_map(|s| {
+                                    let base = crate::shares::share_fs_path(&state, &s, None)?;
+                                    let sub = path_obj.strip_prefix(&base).ok()?;
+                                    let sub_s = sub.to_string_lossy().replace('\\', "/");
+                                    let mount = s.file_target.trim_matches('/');
+                                    if sub_s.is_empty() {
+                                        Some(mount.to_string())
+                                    } else {
+                                        Some(format!("{mount}/{sub_s}"))
+                                    }
+                                })
+                        }
+                    });
+                let Some(relative) = relative else {
                     eprintln!("tags: refusing to return non-relative path for user={user}");
                     continue;
                 };
@@ -354,16 +371,26 @@ pub(crate) async fn tags_get(State(state): State<AppState>, headers: HeaderMap) 
 
 fn authorized_tag_path(state: &AppState, user: &str, path: &str, require_index: bool) -> Option<String> {
     let rel = crate::security::normalize_client_path(path)?;
-    let full = safe_join(&state.user_root(user), &rel)?;
-    let allowed = if require_index {
-        crate::security::authorize_read_path(state, user, &full)
-    } else {
-        crate::security::authorize_user_path(state, user, &full)
-    };
-    if !allowed {
-        return None;
+    if let Some(full) = safe_join(&state.user_root(user), &rel) {
+        let allowed = if require_index {
+            crate::security::authorize_read_path(state, user, &full)
+        } else {
+            crate::security::authorize_user_path(state, user, &full)
+        };
+        if allowed {
+            return Some(rel.to_string());
+        }
     }
-    Some(rel.to_string())
+    if let Some((_, _, shared_path)) = crate::dav::resolve_shared(
+        state,
+        user,
+        &format!("{}/{user}/{rel}", crate::dav::DAV_BASE),
+    ) {
+        if !require_index || shared_path.exists() {
+            return Some(rel.to_string());
+        }
+    }
+    None
 }
 
 pub(crate) async fn tags_add(

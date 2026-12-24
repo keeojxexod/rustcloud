@@ -443,41 +443,69 @@ fn search_index_db_page(
     order: SearchOrder,
     mime: &MimeFilter,
 ) -> (Vec<serde_json::Value>, bool, Option<usize>, usize, usize) {
-    let root_str = user_root.to_string_lossy();
-    let prefix = if root_str.ends_with(['/', '\\']) {
-        format!("{root_str}%")
-    } else {
-        format!("{root_str}%",)
-    };
+    search_index_roots_page(db, user, user_root, &[], term_lc, limit, offset, order, mime)
+}
+
+fn search_index_roots_page(
+    db: &rusqlite::Connection,
+    user: &str,
+    user_root: &Path,
+    extra_roots: &[(PathBuf, String)],
+    term_lc: &str,
+    limit: usize,
+    offset: usize,
+    order: SearchOrder,
+    mime: &MimeFilter,
+) -> (Vec<serde_json::Value>, bool, Option<usize>, usize, usize) {
+    let mut roots_to_scan: Vec<(&Path, String)> = vec![(user_root, String::new())];
+    for (base, mount) in extra_roots {
+        roots_to_scan.push((base.as_path(), mount.clone()));
+    }
     // (is_dir, name_lc, name, rel, size, mtime, raw_path)
     let mut matches: Vec<(bool, String, String, String, i64, i64, String)> = Vec::new();
+    let mut seen_rel: std::collections::HashSet<String> = std::collections::HashSet::new();
     if let Ok(mut stmt) = db.prepare(
         "SELECT path, 0 AS is_dir, size, mtime FROM files WHERE path LIKE ?1
          UNION ALL
          SELECT path, 1 AS is_dir, size, maxmtime FROM dirs WHERE path LIKE ?1",
     ) {
-        if let Ok(rows) = stmt.query_map([&prefix], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)? != 0,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        }) {
-            for (raw_path, is_dir, size, mtime) in rows.flatten() {
-                let p = Path::new(&raw_path);
-                let Ok(rel_p) = p.strip_prefix(user_root) else { continue };
-                let rel = rel_p.to_string_lossy().replace('\\', "/");
-                if rel.is_empty() || is_hidden_rel(&rel) {
-                    continue;
-                }
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let name_lc = name.to_lowercase();
-                if term_matches(term_lc, &name_lc) && mime.matches(is_dir, &name) {
-                    matches.push((is_dir, name_lc, name, rel, size, mtime, raw_path));
+        for (scan_root, mount_prefix) in roots_to_scan {
+            let root_str = scan_root.to_string_lossy();
+            let prefix = if root_str.ends_with(['/', '\\']) {
+                format!("{root_str}%")
+            } else {
+                format!("{root_str}%")
+            };
+            if let Ok(rows) = stmt.query_map([&prefix], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            }) {
+                for (raw_path, is_dir, size, mtime) in rows.flatten() {
+                    let p = Path::new(&raw_path);
+                    let Ok(rel_p) = p.strip_prefix(scan_root) else { continue };
+                    let sub_rel = rel_p.to_string_lossy().replace('\\', "/");
+                    let rel = if mount_prefix.is_empty() {
+                        sub_rel
+                    } else if sub_rel.is_empty() {
+                        mount_prefix.clone()
+                    } else {
+                        format!("{mount_prefix}/{sub_rel}")
+                    };
+                    if rel.is_empty() || is_hidden_rel(&rel) || !seen_rel.insert(rel.clone()) {
+                        continue;
+                    }
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let name_lc = name.to_lowercase();
+                    if term_matches(term_lc, &name_lc) && mime.matches(is_dir, &name) {
+                        matches.push((is_dir, name_lc, name, rel, size, mtime, raw_path));
+                    }
                 }
             }
         }
@@ -584,8 +612,16 @@ pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderM
     let (entries, is_paginated, cursor, total, file_total) = if term_lc.is_empty() {
         (Vec::new(), false, None, 0, 0)
     } else {
+        let extra_roots: Vec<(PathBuf, String)> = crate::shares::shares_for_user(&state, &user)
+            .into_iter()
+            .filter_map(|s| {
+                let base = crate::shares::share_fs_path(&state, &s, None)?;
+                let mount = s.file_target.trim_matches('/').to_string();
+                if mount.is_empty() { None } else { Some((base, mount)) }
+            })
+            .collect();
         let db = state.db.lock().unwrap();
-        search_index_db_page(&db, &user, &user_root, &term_lc, limit, offset, order, &mime)
+        search_index_roots_page(&db, &user, &user_root, &extra_roots, &term_lc, limit, offset, order, &mime)
     };
     ocs_response(
         serde_json::json!({

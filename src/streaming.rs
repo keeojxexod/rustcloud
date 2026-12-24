@@ -423,6 +423,35 @@ fn write_zip<W: std::io::Write>(
     Ok(offset)
 }
 
+struct DuplexSyncWriter {
+    inner: tokio::io::DuplexStream,
+    handle: tokio::runtime::Handle,
+}
+
+impl std::io::Write for DuplexSyncWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        use tokio::io::AsyncWriteExt;
+        self.handle.block_on(self.inner.write(buf))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        self.handle.block_on(self.inner.flush())
+    }
+}
+
+/// Stream a ZIP archive directly through a `tokio::io::duplex` pipe without writing
+/// any temporary file to disk or buffering file contents in memory.
+pub(crate) fn zip_stream_body(items: Vec<(PathBuf, String)>) -> Body {
+    let (writer, reader) = tokio::io::duplex(256 * 1024);
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let mut sync_writer = DuplexSyncWriter { inner: writer, handle };
+        let _ = write_zip(&mut sync_writer, &items);
+        let _ = std::io::Write::flush(&mut sync_writer);
+    });
+    Body::from_stream(ReaderStream::with_capacity(reader, 64 * 1024))
+}
+
 /// Build a ZIP archive on disk with bounded memory and return a response body.
 /// The temporary archive is removed when the response stream is dropped.
 pub(crate) async fn zip_body(

@@ -10,6 +10,8 @@
     "test:activity": "node --test activity.test.mjs",
     "test:versions:e2e": "node version-panel-e2e.mjs",
     "test:ui-ux": "node ui-ux-e2e.mjs",
+    "test:public-share:e2e": "node public-share-e2e.mjs",
+    "test:smoke": "node smoke.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {

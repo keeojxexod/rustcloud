@@ -207,10 +207,21 @@ fn path_by_fileid(state: &AppState, fid: u64) -> Option<PathBuf> {
 /// another user's ID through the versions endpoint.
 fn authorized_path_by_fileid(state: &AppState, user: &str, fid: u64) -> Option<PathBuf> {
     let path = path_by_fileid(state, fid)?;
-    if !crate::security::authorize_user_path(state, user, &path) {
-        return None;
+    if crate::security::authorize_user_path(state, user, &path) {
+        return Some(path);
     }
-    Some(path)
+    let via_share = crate::shares::shares_for_user(state, user)
+        .into_iter()
+        .any(|s| {
+            crate::shares::share_fs_path(state, &s, None)
+                .map(|base| path.starts_with(base))
+                .unwrap_or(false)
+        });
+    if via_share && path.exists() {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 fn valid_restore_destination(raw: &str, user: &str) -> bool {
@@ -290,6 +301,14 @@ pub(crate) async fn handler(
     }
     let m = method.as_str();
     let uroot = state.user_root(&user);
+    let owner_for = |p: &Path| -> String {
+        state
+            .user_roots
+            .iter()
+            .find(|(_, r)| p.starts_with(r.as_path()))
+            .map(|(u, _)| u.clone())
+            .unwrap_or_else(|| user.clone())
+    };
 
     // Shapes: [user, "versions", fid] | [user, "versions", fid, ts]
     //         | [user, "restore", ...] (a MOVE target — respond 200).
@@ -303,9 +322,7 @@ pub(crate) async fn handler(
             let Some(path) = authorized_path_by_fileid(&state, &user, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
-            let Some(_rel_ok) = path.strip_prefix(&uroot).ok() else {
-                return StatusCode::NOT_FOUND.into_response();
-            };
+            let owner = owner_for(&path);
             let mut responses = format!(
                 "<d:response><d:href>/remote.php/dav/versions/{user}/versions/{fid}/</d:href>\
                  <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
@@ -332,7 +349,7 @@ pub(crate) async fn handler(
                         true,
                     ));
                 }
-                for (ts, size, _p) in list_versions(&state, &user, &path) {
+                for (ts, size, _p) in list_versions(&state, &owner, &path) {
                     let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let mime = guess_mime(&fname);
                     responses.push_str(&entry_xml(
@@ -351,6 +368,7 @@ pub(crate) async fn handler(
             let Some(path) = authorized_path_by_fileid(&state, &user, fid.parse().unwrap_or(0)) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
+            let owner = owner_for(&path);
             // Current version: ts matches the current mtime -> serve the file itself.
             let cur_ts = fs::metadata(&path)
                 .ok()
@@ -361,7 +379,7 @@ pub(crate) async fn handler(
             let vpath = if ts.parse::<u64>().unwrap_or(0) == cur_ts {
                 path.clone()
             } else {
-                version_file(&state, &user, &path, ts.parse().unwrap_or(0))
+                version_file(&state, &owner, &path, ts.parse().unwrap_or(0))
             };
             let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let mime = guess_mime(&fname);

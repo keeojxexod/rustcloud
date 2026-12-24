@@ -62,6 +62,19 @@ use web::{app_icon_svg, heartbeat, index, log_requests, photos_albums, preview, 
 use util::init_etag_salt;
 
 /// One-time migration from the old layout (files next to the binary / in the
+async fn dav_options_probe() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (
+        axum::http::StatusCode::OK,
+        [
+            ("DAV", "1, 2"),
+            ("MS-Author-Via", "DAV"),
+            ("Allow", "OPTIONS, GET, HEAD, PROPFIND"),
+        ],
+    )
+        .into_response()
+}
+
 /// project folder) into the app data directory. Runs only if config.json is
 /// not there yet.
 fn migrate_legacy_files(data_dir: &Path) {
@@ -468,10 +481,12 @@ async fn main() {
         .route("/s/{*rest}", any(shares::public_page))
         .route("/s/", any(shares::public_page))
         .route("/index.php/s/{*rest}", any(shares::public_page))
+        .route("/public.php", axum::routing::options(dav_options_probe))
+        .route("/public.php/", axum::routing::options(dav_options_probe))
         .route("/public.php/webdav", any(shares::public_webdav))
         .route("/public.php/webdav/", any(shares::public_webdav))
         .route("/public.php/webdav/{*rest}", any(shares::public_webdav))
-        .route("/", get(index))
+        .route("/", get(index).options(dav_options_probe))
         .route("/index.php", get(index))
         .route("/index.php/f/{fileid}", get(index))
         .route("/index.php/apps/files", get(index))

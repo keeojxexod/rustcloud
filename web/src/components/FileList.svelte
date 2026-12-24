@@ -33,6 +33,7 @@
     isImage,
     trash = false,
     showPath = false,
+    showIncomingIcon = true,
     scrollContainer = null,
   } = $props();
   let newFolderName = $state('New folder');
@@ -320,12 +321,7 @@
             title="Manage sharing"
             class="inline-flex items-center gap-1 rounded-full cursor-pointer hover:opacity-85 active:scale-[0.97] transition-all"
           >
-            <ShareBadges hasLink={Boolean(item.hasShareLink)} users={item.sharedWith || []} />
-            {#if item.sharedBy}
-              <span title="Shared by {item.sharedBy}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium shrink-0 truncate max-w-[110px]">
-                {item.sharedBy}
-              </span>
-            {/if}
+            <ShareBadges hasLink={Boolean(item.hasShareLink)} users={item.sharedWith || []} sharedBy={item.sharedBy || ''} {showIncomingIcon} />
           </button>
         </div>
         {/if}

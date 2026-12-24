@@ -11,6 +11,7 @@
     previewCache = {},
     fullImageCache = {},
     inline = false,
+    closable = true,
     isImage = () => false,
     isVideo = () => false,
     getFileUrl,
@@ -169,7 +170,7 @@
   function onKey(e) {
     if (!item) return;
     if (e.key === 'Escape') {
-      onClose();
+      if (closable) onClose();
       return;
     }
     if (e.target?.closest?.('video, input, textarea, [contenteditable="true"]')) return;
@@ -184,7 +185,6 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     onclick={() => { if (!inline) onClose(); }}
-    onkeydown={onKey}
     role="dialog"
     tabindex="-1"
     class={inline
@@ -195,18 +195,20 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       onclick={(e) => e.stopPropagation()}
-      class="absolute top-0 left-0 right-0 z-20 h-12 {inline ? 'px-[26px]' : 'px-2.5'} flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
+      class="absolute top-0 left-0 right-0 z-40 pointer-events-auto h-12 {inline ? 'px-[26px]' : 'px-2.5'} flex items-center justify-between text-white/90 text-[13px] leading-none bg-gradient-to-b from-black/60 to-transparent"
     >
       <div class="flex items-center gap-3 min-w-0 flex-1 h-8">
-        <button
-          type="button"
-          onclick={onClose}
-          title="Back"
-          aria-label="Back"
-          class="rc-preview-close h-8 w-8 rounded-md bg-white/10 hover:bg-white/20 inline-flex items-center justify-center cursor-pointer shrink-0"
-        >
-          <ArrowLeft size={16} />
-        </button>
+        {#if closable}
+          <button
+            type="button"
+            onclick={onClose}
+            title="Back"
+            aria-label="Back"
+            class="rc-lightbox-icon-btn h-8 w-8 rounded-md inline-flex items-center justify-center cursor-pointer shrink-0 active:scale-[0.97]"
+          >
+            <ArrowLeft size={16} />
+          </button>
+        {/if}
         <span class="text-white/90 text-[13px] font-medium truncate h-8 inline-flex items-center" title={item.name}>{item.name}</span>
         {#if counterTotal > 1}
           <span class="text-white/50 text-[13px] tabular-nums shrink-0 h-8 inline-flex items-center">{currentIndex + 1} / {counterTotal}</span>
@@ -220,18 +222,20 @@
           href={downloadUrl}
           download={item.name}
           onclick={handleDownload}
-          class="rc-preview-download h-8 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent-on-solid)]"
+          class="rc-preview-download h-8 px-2.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] active:scale-[0.97] transition-all inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent-on-solid)]"
         >
           <Download size={13} />
           <span class="hidden sm:inline">Download</span>
         </a>
-        <button
-          onclick={onClose}
-          title="Close (Esc)"
-          class="rc-preview-close h-8 w-8 rounded-md bg-white/10 hover:bg-white/20 inline-flex items-center justify-center cursor-pointer"
-        >
-          <X size={16} />
-        </button>
+        {#if closable}
+          <button
+            onclick={onClose}
+            title="Close (Esc)"
+            class="rc-lightbox-icon-btn h-8 w-8 rounded-md inline-flex items-center justify-center cursor-pointer active:scale-[0.97]"
+          >
+            <X size={16} />
+          </button>
+        {/if}
       </div>
     </div>
 
@@ -239,7 +243,7 @@
       <button
         onclick={(e) => { e.stopPropagation(); prev(); }}
         title="Previous (←)"
-        class="absolute {inline ? 'left-[26px]' : 'left-3'} top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+        class="absolute {inline ? 'left-[26px]' : 'left-3'} z-20 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer active:scale-[0.97] transition-all"
       >
         <ChevronLeft size={22} />
       </button>
@@ -295,7 +299,7 @@
           download={item.name}
           aria-label={`Download ${item.name}`}
           onclick={handleDownload}
-          class="w-44 h-52 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 flex flex-col items-center justify-center gap-3 p-4 text-center cursor-pointer"
+          class="w-44 h-52 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-white flex flex-col items-center justify-center gap-3 p-4 text-center cursor-pointer transition-all"
         >
           <div class="px-3 py-2 rounded-md bg-white/10 text-white/85 text-lg font-semibold tracking-wider">
             {isVideoItem && videoError ? 'Unavailable' : fileExtension}
@@ -309,7 +313,7 @@
       <button
         onclick={(e) => { e.stopPropagation(); next(); }}
         title="Next (→)"
-        class="absolute {inline ? 'right-[26px]' : 'right-3'} top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+        class="absolute {inline ? 'right-[26px]' : 'right-3'} z-20 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/10 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer active:scale-[0.97] transition-all"
       >
         <ChevronRight size={22} />
       </button>
@@ -318,39 +322,18 @@
 {/if}
 
 <style>
-  .rc-preview-breadcrumb {
-    position: relative;
-    transition: color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
-  }
-  .rc-preview-breadcrumb::after {
-    content: "";
-    position: absolute;
-    left: 6px;
-    right: 6px;
-    bottom: 2px;
-    height: 1px;
-    border-radius: 9999px;
-    background: var(--accent);
-    opacity: 0;
-    transform: scaleX(0);
-    transform-origin: left center;
-    transition: transform 180ms ease, opacity 180ms ease;
-    pointer-events: none;
-  }
-  .rc-preview-breadcrumb:hover,
-  .rc-preview-breadcrumb:focus-visible {
-    color: #fff;
+  .rc-lightbox-icon-btn {
     background: rgba(255, 255, 255, 0.12);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+  }
+  .rc-lightbox-icon-btn:hover,
+  .rc-lightbox-icon-btn:focus-visible {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.45);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12), 0 0 12px 1px rgba(255, 255, 255, 0.14);
     outline: none;
-  }
-  .rc-preview-breadcrumb:hover::after,
-  .rc-preview-breadcrumb:focus-visible::after {
-    opacity: 1;
-    transform: scaleX(1);
-  }
-  .rc-preview-current {
-    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.35);
   }
   .rc-preview-download {
     border: 1px solid transparent;
@@ -362,18 +345,6 @@
     transform: none;
     border-color: color-mix(in srgb, var(--accent) 70%, transparent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 14px 2px color-mix(in srgb, var(--accent) 28%, transparent), 0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent);
-    outline: none;
-  }
-  .rc-preview-close {
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
-  }
-  .rc-preview-close:hover,
-  .rc-preview-close:focus-visible {
-    background: rgba(255, 255, 255, 0.2);
-    border-color: rgba(255, 255, 255, 0.35);
-    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
-    transform: scale(1.06);
     outline: none;
   }
 </style>

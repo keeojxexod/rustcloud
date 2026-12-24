@@ -207,8 +207,8 @@
     background-color: color-mix(in srgb, var(--bg-hover) 45%, transparent) !important;
   }
 
-  .rc-folder-card-hover {
-    box-shadow: 0 0 0 1px var(--border-strong) !important;
+  .rc-folder-card-hover::after {
+    border-color: var(--text-tertiary);
   }
 
   .rc-row .rc-row-check {
@@ -375,6 +375,14 @@
 /* Sidebar sections and search use theme-aware surfaces. */
 aside nav button:not(.rc-search-input):hover {
   background-color: var(--bg-active) !important;
+}
+aside nav button.rc-search-input {
+  background-color: color-mix(in srgb, var(--bg-sidebar) 90%, black 10%);
+  border-color: color-mix(in srgb, var(--border-color) 40%, var(--border-strong) 60%);
+}
+[data-theme="dark"] aside nav button.rc-search-input {
+  background-color: color-mix(in srgb, var(--bg-sidebar) 84%, white 16%);
+  border-color: color-mix(in srgb, var(--border-color) 40%, var(--border-strong) 60%);
 }
 aside nav button.rc-search-input:hover {
   background-color: var(--bg-surface) !important;

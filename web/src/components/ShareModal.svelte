@@ -11,6 +11,8 @@
     error = '',
     copiedId = null,
     isImage = null,
+    currentUser = '',
+    ownerId = '',
     onCreateLink,
     onShareUser,
     onSearchSharees,
@@ -55,6 +57,11 @@
     { id: 'edit', label: 'Can edit', icon: Pencil },
     { id: 'none', label: 'Remove access', icon: Ban, danger: true },
   ];
+  const linkPermOptions = [
+    { id: 'view', label: 'View only', icon: Eye },
+    { id: 'edit', label: 'Can edit', icon: Pencil },
+    { id: 'none', label: 'No access', icon: Ban },
+  ];
 
   let linkShares = $derived(shares.filter((s) => !!s.token));
   let activeLink = $derived(linkShares[0] || null);
@@ -67,13 +74,30 @@
     return 'view';
   }
 
-  function permLabel(val) {
+  function permLabel(val, isLink = false) {
     if (val === 'edit') return 'Can edit';
     if (val === 'view') return 'View only';
-    return 'Remove access';
+    return isLink ? 'No access' : 'Remove access';
   }
 
+  let effectiveOwner = $derived(ownerId || currentUser);
+  let isOwner = $derived(!currentUser || !effectiveOwner || currentUser === effectiveOwner);
+
+  function permIcon(val) {
+    if (val === 'edit') return Pencil;
+    if (val === 'view') return Eye;
+    return Ban;
+  }
+
+  let LinkPermIcon = $derived(permIcon(curLinkPerm));
+
   function addSuggestedUser(sug) {
+    if (peopleShares.some((s) => s.share_with === sug.id)) {
+      username = '';
+      shareeSuggestions = [];
+      showSuggestions = false;
+      return;
+    }
     onShareUser?.({
       shareWith: sug.id,
       permissions: permCode.view,
@@ -163,7 +187,11 @@
       <div class="p-4 sm:p-5 flex flex-col gap-4 flex-1 min-h-0">
         <!-- Short calm explanation -->
         <p class="text-[12px] leading-relaxed text-[var(--text-secondary)] -mt-1">
-          Choose who can access this item and what they can do. Changes are saved automatically.
+          {#if isOwner}
+            Choose who can access this item and what they can do. Changes are saved automatically.
+          {:else}
+            Shared with you by {effectiveOwner}. Only the owner can change access settings.
+          {/if}
         </p>
 
         {#if error}
@@ -173,8 +201,9 @@
           </div>
         {/if}
 
-        <!-- Username input with suggestions -->
-        <div class="relative">
+        {#if isOwner}
+          <!-- Username input with suggestions -->
+          <div class="relative">
           <input
             type="text"
             placeholder="Add people by username..."
@@ -222,14 +251,35 @@
             </div>
           {/if}
         </div>
+        {/if}
 
         <!-- People with access -->
         <div class="flex flex-col gap-2">
           <span class="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">People with access</span>
-          {#if peopleShares.length > 0}
+          {#if effectiveOwner || peopleShares.length > 0}
             <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 divide-y divide-[var(--border-subtle)] max-h-[240px] overflow-y-auto">
+              {#if effectiveOwner}
+                <div class="flex items-center justify-between gap-2.5 px-3 py-2 text-[13px]">
+                  <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span class="relative overflow-hidden w-7 h-7 rounded-full bg-[var(--bg-active)] text-[var(--text-secondary)] inline-flex items-center justify-center shrink-0">
+                      <User size={14} />
+                      <img
+                        src={`/remote.php/dav/avatars/${encodeURIComponent(effectiveOwner)}/64.png`}
+                        alt=""
+                        aria-hidden="true"
+                        loading="lazy"
+                        class="absolute inset-0 w-full h-full object-cover"
+                        onerror={(e) => { e.currentTarget.style.display = 'none'; }}
+                      />
+                    </span>
+                    <span class="text-[var(--text-primary)] font-medium truncate">{effectiveOwner}</span>
+                  </div>
+                  <span class="text-[12px] text-[var(--text-tertiary)] shrink-0">Owner</span>
+                </div>
+              {/if}
               {#each peopleShares as s (s.id)}
                 {@const curPerm = permValue(s.permissions)}
+                {@const CurIcon = permIcon(curPerm)}
                 <div class="flex items-center justify-between gap-2.5 px-3 py-2 text-[13px]">
                   <div class="flex items-center gap-2.5 min-w-0 flex-1">
                     <span class="relative overflow-hidden w-7 h-7 rounded-full bg-[var(--bg-active)] text-[var(--text-secondary)] inline-flex items-center justify-center shrink-0">
@@ -247,6 +297,7 @@
                     </span>
                     <span class="text-[var(--text-primary)] font-medium truncate">{s.share_with || 'User'}</span>
                   </div>
+                  {#if isOwner}
                   <div class="relative shrink-0">
                     <button
                       type="button"
@@ -261,8 +312,9 @@
                           openMenuId = s.id;
                         }
                       }}
-                      class="rc-ctrl-hover h-7 px-2.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all"
+                      class="rc-ctrl-hover h-7 px-2.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all whitespace-nowrap"
                     >
+                      <CurIcon size={12} strokeWidth={1.75} class="text-[var(--text-secondary)] shrink-0" />
                       <span>{permLabel(curPerm)}</span>
                       <ChevronDown size={12} class="text-[var(--text-secondary)]" />
                     </button>
@@ -270,14 +322,14 @@
                       <div
                         onclick={(e) => e.stopPropagation()}
                         style="position: fixed; top: {openMenuPos.top}px; right: {openMenuPos.right}px;"
-                        class="w-40 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-[100] flex flex-col gap-0.5 text-[12.5px]"
+                        class="min-w-[168px] w-max bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-[100] flex flex-col gap-0.5 text-[12.5px]"
                       >
                         {#each permOptions as opt}
                           {@const Icon = opt.icon}
                           <button
                             type="button"
                             onclick={() => handleUserPermChange(s, opt.id)}
-                            class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer {opt.danger ? 'text-[var(--danger)] hover:bg-[var(--danger-hover-bg)]' : 'text-[var(--text-primary)]'}"
+                            class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer whitespace-nowrap {opt.danger ? 'text-[var(--danger)] hover:bg-[var(--danger-hover-bg)]' : 'text-[var(--text-primary)]'}"
                           >
                             <Icon size={13} strokeWidth={1.5} class={opt.danger ? 'text-[var(--danger)] shrink-0' : 'text-[var(--text-secondary)] shrink-0'} />
                             <span class="flex-1">{opt.label}</span>
@@ -287,6 +339,12 @@
                       </div>
                     {/if}
                   </div>
+                  {:else}
+                    <span class="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] shrink-0">
+                      <CurIcon size={12} strokeWidth={1.75} class="text-[var(--text-secondary)] shrink-0" />
+                      <span>{permLabel(curPerm)}</span>
+                    </span>
+                  {/if}
                 </div>
               {/each}
             </div>
@@ -307,6 +365,7 @@
               </span>
               <span class="text-[var(--text-primary)] font-medium truncate">Anyone with the link</span>
             </div>
+            {#if isOwner}
             <div class="relative shrink-0">
               <button
                 type="button"
@@ -315,24 +374,25 @@
                   e.stopPropagation();
                   openMenuId = openMenuId === 'link' ? null : 'link';
                 }}
-                class="rc-ctrl-hover h-7 px-2.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all"
+                class="rc-ctrl-hover h-7 px-2.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] active:scale-[0.97] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all whitespace-nowrap"
               >
-                <span>{permLabel(curLinkPerm)}</span>
+                <LinkPermIcon size={12} strokeWidth={1.75} class="text-[var(--text-secondary)] shrink-0" />
+                <span>{permLabel(curLinkPerm, true)}</span>
                 <ChevronDown size={12} class="text-[var(--text-secondary)]" />
               </button>
               {#if openMenuId === 'link'}
                 <div
                   onclick={(e) => e.stopPropagation()}
-                  class="absolute right-0 top-[32px] w-36 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]"
+                  class="absolute right-0 top-[32px] min-w-[168px] w-max bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-40 flex flex-col gap-0.5 text-[12.5px]"
                 >
-                  {#each permOptions as opt}
+                  {#each linkPermOptions as opt}
                     {@const Icon = opt.icon}
                     <button
                       type="button"
                       onclick={() => handleLinkPermChange(opt.id)}
-                      class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer {opt.danger ? 'text-[var(--danger)] hover:bg-[var(--danger-hover-bg)]' : 'text-[var(--text-primary)]'}"
+                      class="rc-menu-item flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left cursor-pointer whitespace-nowrap text-[var(--text-primary)]"
                     >
-                      <Icon size={13} strokeWidth={1.5} class={opt.danger ? 'text-[var(--danger)] shrink-0' : 'text-[var(--text-secondary)] shrink-0'} />
+                      <Icon size={13} strokeWidth={1.5} class="text-[var(--text-secondary)] shrink-0" />
                       <span class="flex-1">{opt.label}</span>
                       {#if curLinkPerm === opt.id}<Check size={12} class="text-[var(--accent)] shrink-0" />{/if}
                     </button>
@@ -340,6 +400,12 @@
                 </div>
               {/if}
             </div>
+            {:else}
+              <span class="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] shrink-0">
+                <LinkPermIcon size={12} strokeWidth={1.75} class="text-[var(--text-secondary)] shrink-0" />
+                <span>{permLabel(curLinkPerm, true)}</span>
+              </span>
+            {/if}
           </div>
 
           {#if activeLink}
