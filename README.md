@@ -25,6 +25,8 @@ Rustcloud gives you the best of both worlds:
 - **Instant Change Propagation**: Native filesystem events (no polling) bubble up to the sync root; connected clients are notified over WebSocket (`notify_push`) and rescan immediately.
 - **Image Thumbnails**: JPEG/PNG/GIF/WebP/BMP previews are generated automatically (256 px, cached on disk) with EXIF-orientation handling; Photos Albums endpoints are supported.
 - **Favorites**: The "Favorites" view in mobile and desktop clients works via SEARCH/REPORT over `oc:favorite`.
+- **Sharing & Permissions**: Share files and folders with users (view/edit) or via public links, with live UI updates and searchable sharee autocomplete.
+- **User Avatars**: Deterministic GitHub-style transparent identicons generated automatically for every user, plus custom square PNG/JPEG avatar upload and reset in Settings (`POST`/`DELETE /index.php/avatar/`, DAV sizes up to 1024 px).
 - **File Search**: Implements the client search API (search providers) over the served folder.
 - **Real Quota**: Free/used space is reported from the actual disk.
 - **Multi-User**: Each user has their own arbitrary folder on disk (`user1` → `C:\temp`,
