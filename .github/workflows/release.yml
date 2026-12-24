@@ -49,6 +49,18 @@ jobs:
         if: matrix.cross
         uses: taiki-e/install-action@cross
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Build (cross)
@@ -66,15 +78,18 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/rustcloud.exe" dist/
           Copy-Item README.md dist/
+          New-Item -ItemType Directory -Force dist/web | Out-Null
+          Copy-Item -Recurse web/dist dist/web/dist
           $tag = "${{ github.ref_name }}"
           Compress-Archive -Path dist/* -DestinationPath "rustcloud-$tag-${{ matrix.name }}.zip"
 
       - name: Package (tar, Linux)
         if: matrix.archive == 'tar'
         run: |
-          mkdir -p dist
+          mkdir -p dist/web
           cp "target/${{ matrix.target }}/release/rustcloud" dist/
           cp README.md dist/
+          cp -r web/dist dist/web/dist
           tar -czf "rustcloud-${{ github.ref_name }}-${{ matrix.name }}.tar.gz" -C dist .
 
       - name: Release
