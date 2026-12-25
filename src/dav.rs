@@ -644,6 +644,9 @@ pub(crate) async fn dav_handler(
             resp.headers_mut().insert("Content-Type", HeaderValue::from_static("application/xml; charset=utf-8"));
             return resp;
         }
+        if m == "REPORT" && b.contains("filter-files") && b.contains("systemtag") {
+            return crate::systemtags::report_by_systemtags(&state, &auth_user, &b);
+        }
         return StatusCode::BAD_REQUEST.into_response();
     }
 
@@ -807,6 +810,20 @@ pub(crate) async fn dav_handler(
         // If-Match: conflict check BEFORE writing — the client sends the etag of
         // the existing file (propagateupload.cpp:823). Mismatch -> 412.
         let existed_before = target.exists();
+        let replaced_bytes = if existed_before {
+            fs::metadata(&target).map(|m| m.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        if let Some(cl) = headers
+            .get("Content-Length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            if crate::index::quota_check_write(&state, &user, cl, replaced_bytes).is_err() {
+                return StatusCode::INSUFFICIENT_STORAGE.into_response();
+            }
+        }
         if existed_before {
             // Overwrite: save the previous content as a version.
             crate::versions::save(&state, &user, &target);
@@ -1405,6 +1422,59 @@ mod tests {
         assert!(!demo_root.join("Download 777").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn propfind_emits_share_types_and_sharees_for_user_share() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustcloud_dav_sharees_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut users = std::collections::HashMap::new();
+        users.insert("alex".to_string(), crate::users::hash_password("pw"));
+        users.insert("demo".to_string(), crate::users::hash_password("pw"));
+        let mut roots = std::collections::HashMap::new();
+        let alex_root = dir.join("alex");
+        let demo_root = dir.join("demo");
+        let shared_dir = alex_root.join("SharedFolder");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        std::fs::create_dir_all(&demo_root).unwrap();
+        roots.insert("alex".to_string(), alex_root);
+        roots.insert("demo".to_string(), demo_root);
+
+        let state = crate::AppState {
+            data_dir: dir.clone(),
+            public_base_url: None,
+            port: 8080,
+            max_versions: crate::config::DEFAULT_MAX_VERSIONS,
+            uploads_root: dir.join("uploads"),
+            users,
+            user_roots: roots,
+            login_flow: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            push_tx: tokio::sync::broadcast::channel::<std::sync::Arc<crate::state::PushPayload>>(16).0,
+            db: std::sync::Arc::new(std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
+            db_read: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+        crate::index::db_init(&state);
+        crate::shares::db_init(&state);
+        state.db.lock().unwrap().execute(
+            "INSERT INTO shares(id, share_type, uid_initiator, share_with, item_type, item_source, file_target, permissions, stime)
+             VALUES (101, 0, 'alex', 'demo', 'folder', '/SharedFolder', '/SharedFolder', 1, 1000)",
+            [],
+        ).unwrap();
+
+        let entries = vec![super::DavEntry::new(shared_dir)];
+        let xml = super::entries_multistatus_xml_with_metadata(&state, "alex", &entries, None);
+        assert!(xml.contains("<oc:share-types><oc:share-type>0</oc:share-type></oc:share-types>"), "xml={xml}");
+        assert!(xml.contains("<nc:sharees><nc:sharee><nc:id>demo</nc:id><nc:display-name>demo</nc:display-name><nc:type>0</nc:type></nc:sharee></nc:sharees>"), "xml={xml}");
+        assert!(!xml.contains("<oc:share-type>3</oc:share-type>"), "xml={xml}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Multistatus for a list of paths (PROPFIND and REPORT filter-files).
@@ -1440,7 +1510,7 @@ fn entry_href_with_type(
 }
 
 /// Wraps <d:response> fragments into a full multistatus document.
-fn multistatus_wrap(responses: &str) -> String {
+pub(crate) fn multistatus_wrap(responses: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"          xmlns:nc=\"http://nextcloud.org/ns\" xmlns:s=\"http://sabre.io/ns\" xmlns:Z=\"urn:schemas-microsoft-com:\">         {responses}</d:multistatus>"
     )
@@ -1513,7 +1583,7 @@ pub(crate) fn entries_multistatus_ctx(
 }
 
 /// Builds <d:response> fragments for a list of paths (without the multistatus wrapper).
-fn entries_multistatus_xml(
+pub(crate) fn entries_multistatus_xml(
     state: &AppState,
     user: &str,
     entries: &[PathBuf],
@@ -1539,6 +1609,13 @@ fn entries_multistatus_xml_with_metadata(
     let mut quota_once: Option<(u64, u64)> = None;
     let user_root = state.user_root(user);
     let shared_shares = shared.map(|sc| crate::shares::shares_for_user(state, sc.recipient));
+    let owner_shares = if shared.is_none() {
+        crate::shares::shares_of(state, user)
+    } else {
+        Vec::new()
+    };
+    let viewer = shared.map(|sc| sc.recipient).unwrap_or(user);
+    let user_tags_map = crate::systemtags::user_file_tags_map(state, viewer);
     for entry in entries.iter() {
         let path = &entry.path;
         let in_scope = match shared {
@@ -1616,10 +1693,78 @@ fn entries_multistatus_xml_with_metadata(
         } else {
             "00000080"
         };
+        let (share_types_xml, sharees_xml) = if shared.is_none() && !owner_shares.is_empty() {
+            let rel = crate::security::relative_user_path(state, user, path)
+                .unwrap_or_default();
+            if rel.is_empty() {
+                ("<oc:share-types/>".to_string(), "<nc:sharees/>".to_string())
+            } else {
+                let matching: Vec<&crate::shares::Share> = owner_shares
+                    .iter()
+                    .filter(|s| {
+                        crate::security::normalize_client_path(&s.item_source).as_deref()
+                            == Some(rel.as_str())
+                    })
+                    .collect();
+                if matching.is_empty() {
+                    ("<oc:share-types/>".to_string(), "<nc:sharees/>".to_string())
+                } else {
+                    let mut types: Vec<i64> = matching.iter().map(|s| s.share_type).collect();
+                    types.sort_unstable();
+                    types.dedup();
+                    let st_inner: String = types
+                        .iter()
+                        .map(|t| format!("<oc:share-type>{t}</oc:share-type>"))
+                        .collect();
+                    let st_xml = format!("<oc:share-types>{st_inner}</oc:share-types>");
+                    let sh_inner: String = matching
+                        .iter()
+                        .filter_map(|s| {
+                            if s.share_type == 0 || s.share_type == 1 {
+                                let sw = s.share_with.as_deref().unwrap_or("");
+                                if !sw.is_empty() {
+                                    let id = crate::util::xml_escape(sw);
+                                    return Some(format!(
+                                        "<nc:sharee><nc:id>{id}</nc:id><nc:display-name>{id}</nc:display-name><nc:type>{}</nc:type></nc:sharee>",
+                                        s.share_type
+                                    ));
+                                }
+                            }
+                            None
+                        })
+                        .collect();
+                    let sh_xml = if sh_inner.is_empty() {
+                        "<nc:sharees/>".to_string()
+                    } else {
+                        format!("<nc:sharees>{sh_inner}</nc:sharees>")
+                    };
+                    (st_xml, sh_xml)
+                }
+            }
+        } else {
+            ("<oc:share-types/>".to_string(), "<nc:sharees/>".to_string())
+        };
+        let rel_for_tags = match shared {
+            Some(sc) => path.strip_prefix(sc.base).ok().map(|sub| {
+                let s = sub.to_string_lossy().replace('\\', "/");
+                let mount = sc.share_name.trim_matches('/');
+                if s.is_empty() {
+                    mount.to_string()
+                } else {
+                    format!("{mount}/{s}")
+                }
+            }),
+            None => crate::security::relative_user_path(state, user, path),
+        };
+        let system_tags_xml = rel_for_tags
+            .as_deref()
+            .and_then(|r| user_tags_map.get(r))
+            .map(|tags| crate::systemtags::system_tags_xml(tags))
+            .unwrap_or_else(|| "<nc:system-tags/>".to_string());
         let mut props = format!(
             "{props}<oc:id>{}</oc:id><oc:fileid>{fid}</oc:fileid><oc:size>{size}</oc:size>\
              <nc:is-encrypted>0</nc:is-encrypted><nc:has-preview>{}</nc:has-preview>\
-             <nc:sharees/><oc:owner-id>{user}</oc:owner-id>\
+             {system_tags_xml}{share_types_xml}{sharees_xml}<oc:owner-id>{user}</oc:owner-id>\
              <oc:owner-display-name>{user}</oc:owner-display-name>\
              <Z:Win32FileAttributes>{win32_attr}</Z:Win32FileAttributes>",
             crate::util::nc_remote_id(fid),

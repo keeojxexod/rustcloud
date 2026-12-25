@@ -87,22 +87,75 @@ pub(crate) fn verify_password(password: &str, stored: &str) -> bool {
     eq_ct(&out, &expected)
 }
 
+pub(crate) fn validate_username(username: &str) -> Result<(), &'static str> {
+    if !(3..=32).contains(&username.len()) {
+        return Err("Username must be 3 to 32 characters long");
+    }
+    let mut chars = username.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return Err("Username must start with a letter or digit");
+    }
+    if !username
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err("Username may only contain letters, digits, '_', '-', '.'");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_password_strength(
+    password: &str,
+    username: Option<&str>,
+) -> Result<(), &'static str> {
+    if password.chars().count() < 8 {
+        return Err("Password must be at least 8 characters long");
+    }
+    let has_letter = password.chars().any(|c| c.is_alphabetic());
+    let has_num_or_sym = password
+        .chars()
+        .any(|c| c.is_ascii_digit() || (!c.is_alphanumeric() && !c.is_whitespace()));
+    if !has_letter || !has_num_or_sym {
+        return Err("Password must include at least one letter and one digit or symbol");
+    }
+    if let Some(u) = username {
+        if !u.is_empty() && password.eq_ignore_ascii_case(u) {
+            return Err("Password must not be the same as the username");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_users_schema(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS users(
+            username  TEXT PRIMARY KEY,
+            pass_hash TEXT NOT NULL,
+            folder    TEXT,
+            quota_kb  INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS invites(
+            token      TEXT PRIMARY KEY,
+            quota_kb   INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            used_by    TEXT
+        );",
+    )
+    .expect("users: схема");
+    let _ = conn.execute("ALTER TABLE users ADD COLUMN folder TEXT;", []);
+    let _ = conn.execute(
+        "ALTER TABLE users ADD COLUMN quota_kb INTEGER NOT NULL DEFAULT 0;",
+        [],
+    );
+}
+
 /// Open/create the users table and load the users into memory.
 /// Returns (password hashes, individual root folders).
 pub(crate) fn load_users(db_path: &Path) -> (HashMap<String, String>, HashMap<String, PathBuf>) {
     let conn = rusqlite::Connection::open(db_path)
         .unwrap_or_else(|e| panic!("users: не удалось открыть {}: {e}", db_path.display()));
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
-                           username  TEXT PRIMARY KEY,
-                           pass_hash TEXT NOT NULL);
-                        ALTER TABLE users ADD COLUMN folder TEXT;")
-        .ok(); // ALTER fails if the column already exists — that's fine
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
-                           username  TEXT PRIMARY KEY,
-                           pass_hash TEXT NOT NULL,
-                           folder    TEXT);")
-        .expect("users: схема");
+    ensure_users_schema(&conn);
     let mut users = HashMap::new();
     let mut roots = HashMap::new();
     let Ok(mut stmt) = conn.prepare("SELECT username, pass_hash, folder FROM users") else {
@@ -127,17 +180,54 @@ pub(crate) fn load_users(db_path: &Path) -> (HashMap<String, String>, HashMap<St
 
 /// Save a single user (INSERT OR REPLACE); folder — the individual folder.
 pub(crate) fn save_user(db_path: &Path, username: &str, pass_hash: &str, folder: Option<&Path>) {
-    let conn = crate::index::open_with_defaults(rusqlite::Connection::open(db_path).expect("users: открыть БД"));
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
-                           username  TEXT PRIMARY KEY,
-                           pass_hash TEXT NOT NULL,
-                           folder    TEXT);")
-        .expect("users: схема");
+    save_user_with_quota(db_path, username, pass_hash, folder, None);
+}
+
+/// Save a single user with explicit optional quota_kb (None preserves existing quota or defaults to 0).
+pub(crate) fn save_user_with_quota(
+    db_path: &Path,
+    username: &str,
+    pass_hash: &str,
+    folder: Option<&Path>,
+    quota_kb: Option<i64>,
+) {
+    let conn = crate::index::open_with_defaults(
+        rusqlite::Connection::open(db_path).expect("users: открыть БД"),
+    );
+    ensure_users_schema(&conn);
+    let q = match quota_kb {
+        Some(v) => v,
+        None => conn
+            .query_row(
+                "SELECT quota_kb FROM users WHERE username = ?1",
+                [username],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0),
+    };
     conn.execute(
-        "INSERT OR REPLACE INTO users(username, pass_hash, folder) VALUES (?1, ?2, ?3)",
-        rusqlite::params![username, pass_hash, folder.map(|p| p.display().to_string())],
+        "INSERT OR REPLACE INTO users(username, pass_hash, folder, quota_kb) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![username, pass_hash, folder.map(|p| p.display().to_string()), q],
     )
     .expect("users: запись пользователя");
+}
+
+pub(crate) fn create_invite(db_path: &Path, quota_kb: i64) -> String {
+    let conn = crate::index::open_with_defaults(
+        rusqlite::Connection::open(db_path).expect("users: открыть БД"),
+    );
+    ensure_users_schema(&conn);
+    let token = format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    conn.execute(
+        "INSERT INTO invites(token, quota_kb, created_at, used_by) VALUES (?1, ?2, ?3, NULL)",
+        rusqlite::params![token, quota_kb, now],
+    )
+    .expect("users: создание приглашения");
+    token
 }
 
 /// Migrate users from config.json (plaintext password) into the DB when the table is empty.

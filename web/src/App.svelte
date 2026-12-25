@@ -663,6 +663,9 @@
           clearTimeout(offlineTimer);
           offlineTimer = null;
           wsOffline = false;
+        } else if (msg === 'err: Invalid credentials') {
+          logout();
+          return;
         } else if (msg.startsWith('notify_share ')) {
           let path = '';
           try {
@@ -1362,11 +1365,72 @@
     }
   }
 
+  function parseQrConfirmHash() {
+    const m = (window.location.hash || '').match(/^#\/qr-confirm\?token=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  let qrConfirmToken = $state(parseQrConfirmHash());
+  let qrConfirmBusy = $state(false);
+  let qrConfirmDone = $state(false);
+  let qrConfirmError = $state('');
+
+  $effect(() => {
+    const onHash = () => {
+      const t = parseQrConfirmHash();
+      if (t) {
+        qrConfirmToken = t;
+        qrConfirmDone = false;
+        qrConfirmError = '';
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  });
+
+  async function confirmQrSignIn() {
+    if (!qrConfirmToken || !auth) return;
+    qrConfirmBusy = true;
+    qrConfirmError = '';
+    try {
+      const res = await fetch('/api/qr-login/confirm', {
+        method: 'POST',
+        headers: {
+          Authorization: auth.startsWith('Basic ') ? auth : `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ token: qrConfirmToken }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `Confirmation failed (${res.status})`);
+      }
+      qrConfirmDone = true;
+      setTimeout(() => {
+        qrConfirmToken = '';
+        qrConfirmDone = false;
+        window.location.hash = '#/files';
+      }, 1500);
+    } catch (err) {
+      qrConfirmError = err.message || 'Failed to confirm sign-in';
+    } finally {
+      qrConfirmBusy = false;
+    }
+  }
+
+  function dismissQrConfirm() {
+    qrConfirmToken = '';
+    qrConfirmDone = false;
+    qrConfirmError = '';
+    window.location.hash = '#/files';
+  }
+
   function logout() {
     directoryLoadSequence += 1;
     onMarqueeUp();
     auth = '';
     user = '';
+    wsOffline = false;
     items = [];
     trashItems = [];
     trashConfirm = null;
@@ -1615,10 +1679,14 @@
           }
         }
       }
-      if (result.quotaUsed > 0) quotaUsed = result.quotaUsed;
-      if (result.quotaAvailable > 0) quotaAvailable = result.quotaAvailable;
+      if (result.quotaUsed >= 0) quotaUsed = result.quotaUsed;
+      if (result.quotaAvailable >= 0) quotaAvailable = result.quotaAvailable;
     } catch (err) {
       if (sequence !== directoryLoadSequence) return;
+      if (/401|Invalid username or password|Unauthorized/i.test(err?.message || '')) {
+        logout();
+        return;
+      }
       errorMsg = err.message;
       addToast(err.message, 'error');
     } finally {
@@ -3578,7 +3646,7 @@
 />
 
 {#if !auth && !publicShareToken}
-  <Login onLogin={handleLogin} loading={loginLoading} error={loginError} />
+  <Login onLogin={handleLogin} onQrApproved={handleLogin} loading={loginLoading} error={loginError} />
 {:else}
   {#if wsOffline}
     <!-- Full-screen interaction blocker above all modals, menus, and popups -->
@@ -4361,6 +4429,11 @@
     onSetViewMode={(m) => (viewMode = m)}
     onSetSortBy={(s) => (sortBy = s)}
     onSetAlwaysShowChecks={(v) => (alwaysShowChecks = v)}
+    onPasswordChanged={(newPw) => {
+      const token = btoa(unescape(encodeURIComponent(`${user}:${newPw}`)));
+      auth = `Basic ${token}`;
+      localStorage.setItem('rc_auth', auth);
+    }}
     onClose={() => (settingsOpen = false)}
   />
 
@@ -4399,6 +4472,41 @@
     onOpenShare={openShareModal}
     onClose={() => (detailsModalOpen = false)}
   />
+{/if}
+
+{#if auth && qrConfirmToken}
+  <div class="fixed inset-0 z-[120] bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4" data-testid="qr-confirm-modal">
+    <div class="w-full max-w-[360px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-6 shadow-2xl flex flex-col gap-3.5 text-center">
+      <h2 class="text-[16px] font-semibold text-[var(--text-primary)]">Confirm QR Sign-in</h2>
+      {#if qrConfirmDone}
+        <p class="text-[13px] text-emerald-600 font-medium">Signed in on the other device.</p>
+      {:else}
+        <p class="text-[12.5px] text-[var(--text-secondary)]">
+          Allow another device to sign in as <strong class="text-[var(--text-primary)]">{user}</strong>?
+        </p>
+        {#if qrConfirmError}
+          <div class="bg-red-500/10 text-[var(--danger)] border border-[var(--danger)]/30 px-3 py-2 rounded-md text-[12px]">
+            {qrConfirmError}
+          </div>
+        {/if}
+        <div class="flex items-center gap-2 pt-1">
+          <button
+            type="button"
+            onclick={dismissQrConfirm}
+            disabled={qrConfirmBusy}
+            class="flex-1 h-9 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+          >Cancel</button>
+          <button
+            type="button"
+            onclick={confirmQrSignIn}
+            disabled={qrConfirmBusy}
+            data-testid="qr-confirm-btn"
+            class="flex-1 h-9 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on-solid)] text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+          >{qrConfirmBusy ? 'Confirming...' : 'Confirm sign-in'}</button>
+        </div>
+      {/if}
+    </div>
+  </div>
 {/if}
 
 <Tooltip />

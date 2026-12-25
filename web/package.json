@@ -23,6 +23,7 @@
     "vite": "^8.4.3"
   },
   "dependencies": {
-    "lucide-svelte": "^1.0.1"
+    "lucide-svelte": "^1.0.1",
+    "qrcode": "^1.5.4"
   }
 }

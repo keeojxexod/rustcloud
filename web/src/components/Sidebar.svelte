@@ -1,5 +1,5 @@
 <script>
-  import { Home, Clock, Star, Tag, Share2, Users, Trash2, X, Settings, Sun, Moon, LogOut, Search } from 'lucide-svelte';
+  import { Home, Clock, Star, Tag, Share2, Users, Trash2, X, Settings, Sun, Moon, LogOut, Search, AlertTriangle } from 'lucide-svelte';
   import { formatBytes } from '../lib/api.js';
 
   let {
@@ -31,6 +31,9 @@
 
   let quotaTotal = $derived(quotaUsed + quotaAvailable);
   let quotaPct = $derived(quotaTotal > 0 ? Math.min(100, Math.round((quotaUsed / quotaTotal) * 100)) : 0);
+  let quotaFreeRatio = $derived(quotaTotal > 0 ? quotaAvailable / quotaTotal : 1);
+  let quotaLow = $derived(quotaTotal > 0 && quotaFreeRatio <= 0.10);
+  let quotaCritical = $derived(quotaTotal > 0 && quotaFreeRatio <= 0.03);
   function formatQuotaBytes(bytes) {
     return formatBytes(bytes).replace(/\.0 GB$/, ' GB');
   }
@@ -136,7 +139,13 @@
       <div class="absolute bottom-[calc(100%+8px)] left-0 w-56 bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)] rounded-lg shadow-xl p-1 z-50 flex flex-col gap-0.5">
         <div class="px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] border-b border-[var(--border-subtle)] mb-1">
           {#if quotaSummary}
-            <span>{quotaSummary}</span>
+            <span class={quotaLow ? (quotaCritical ? 'text-red-600 dark:text-red-400 font-medium' : 'text-amber-600 dark:text-amber-400 font-medium') : ''}>{quotaSummary}</span>
+            {#if quotaLow}
+              <div class="mt-0.5 font-medium flex items-center gap-1 {quotaCritical ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}">
+                <AlertTriangle size={12} class="shrink-0" />
+                <span>Storage space is running low</span>
+              </div>
+            {/if}
           {:else}
             Signed in as <strong class="text-[var(--text-primary)] font-medium">{user}</strong>
           {/if}
@@ -180,20 +189,37 @@
       data-tooltip-placement="right"
         class="rc-profile-button min-w-0 flex-1 h-10 flex items-center {expanded ? 'md:justify-start md:px-2' : 'md:justify-center md:px-0'} gap-2.5 px-2 rounded-[6px] text-left cursor-pointer hover:bg-[var(--bg-active)]"
       >
-        <span class="relative overflow-hidden w-8 h-8 rounded-full {avatarFailed || !user ? 'bg-[var(--accent)] text-[var(--accent-on-solid)]' : 'bg-[var(--bg-subtle)]'} flex items-center justify-center text-[12px] font-semibold shrink-0 ring-1 ring-black/10">
-          {#if user && !avatarFailed}
-            <img
-              src={`/remote.php/dav/avatars/${encodeURIComponent(user)}/64.png${avatarVersion ? `?v=${avatarVersion}` : ''}`}
-              alt=""
-              aria-hidden="true"
-              class="absolute inset-0 w-full h-full object-cover"
-              onerror={() => { avatarFailed = true; }}
-            />
-          {:else}
-            <span>{initials}</span>
+        <span class="relative w-8 h-8 shrink-0">
+          <span class="relative overflow-hidden w-8 h-8 rounded-full {avatarFailed || !user ? 'bg-[var(--accent)] text-[var(--accent-on-solid)]' : 'bg-[var(--bg-subtle)]'} flex items-center justify-center text-[12px] font-semibold ring-1 ring-black/10">
+            {#if user && !avatarFailed}
+              <img
+                src={`/remote.php/dav/avatars/${encodeURIComponent(user)}/64.png${avatarVersion ? `?v=${avatarVersion}` : ''}`}
+                alt=""
+                aria-hidden="true"
+                class="absolute inset-0 w-full h-full object-cover"
+                onerror={() => { avatarFailed = true; }}
+              />
+            {:else}
+              <span>{initials}</span>
+            {/if}
+          </span>
+          {#if quotaLow}
+            <span
+              title="Storage space is running low"
+              class="{expanded ? 'hidden' : 'flex'} md:flex {expanded ? 'md:hidden' : ''} absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] items-center justify-center shadow-xs {quotaCritical ? 'text-red-500' : 'text-amber-500'}"
+            >
+              <AlertTriangle size={10} strokeWidth={2.25} />
+            </span>
           {/if}
         </span>
         <span class="truncate text-[13px] font-normal text-[var(--text-primary)] {expanded ? '' : 'md:hidden'}">{user}</span>
+        {#if quotaLow}
+          <AlertTriangle
+            size={16}
+            title="Storage space is running low"
+            class="ml-auto mr-1 shrink-0 {expanded ? '' : 'md:hidden'} {quotaCritical ? 'text-red-500' : 'text-amber-500'}"
+          />
+        {/if}
       </button>
     </div>
   </div>

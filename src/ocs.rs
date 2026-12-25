@@ -138,7 +138,7 @@ pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderM
                     "send_mail": false,
                     "upload": true,
                     "supports_upload_only": false,
-                    "multiple_links": true
+                    "multiple_links": false
                 },
                 "resharing": true,
                 "user": {"send_mail": false, "expire_date": {"enabled": false}},
@@ -1008,9 +1008,10 @@ pub(crate) async fn activity_empty(State(state): State<AppState>, headers: Heade
 /// DELETE /ocs/v2.php/core/apppassword — the client revokes its app password on logout.
 
 pub(crate) async fn apppassword_delete(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
-    let Some(_) = check_basic_auth(&headers, &state) else {
+    let Some(user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
+    crate::auth::revoke_app_password_by_header(&state, &user, &headers);
     ocs_response(serde_json::json!({}), &headers, &uri)
 }
 

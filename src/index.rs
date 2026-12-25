@@ -6,11 +6,54 @@ use std::time::UNIX_EPOCH;
 
 use crate::state::AppState;
 use crate::util::*;
+/// Returns the user's configured quota in bytes (`None` if unlimited: 0 or -1).
+pub(crate) fn user_quota_bytes(state: &AppState, user: &str) -> Option<u64> {
+    let kb: i64 = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT quota_kb FROM users WHERE username = ?1",
+            [user],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| crate::config::default_quota_kb())
+    };
+    if kb > 0 {
+        Some((kb as u64).saturating_mul(1024))
+    } else {
+        None
+    }
+}
+
 pub(crate) fn quota(state: &AppState, user: &str) -> (u64, u64) {
     let user_root = state.user_root(user);
     let used = folder_size(state, &user_root);
-    let free = fs2::available_space(&state.user_root(user)).unwrap_or(0);
+    let disk_free = fs2::available_space(&user_root).unwrap_or(0);
+    let free = match user_quota_bytes(state, user) {
+        Some(limit) => disk_free.min(limit.saturating_sub(used)),
+        None => disk_free,
+    };
     (used, free)
+}
+
+/// Check if adding `additional_bytes` (minus `replaced_bytes` if overwriting an existing file)
+/// fits within `user`'s quota. Returns `Err((used, limit))` if exceeded.
+pub(crate) fn quota_check_write(
+    state: &AppState,
+    user: &str,
+    additional_bytes: u64,
+    replaced_bytes: u64,
+) -> Result<(), (u64, u64)> {
+    let Some(limit) = user_quota_bytes(state, user) else {
+        return Ok(());
+    };
+    let user_root = state.user_root(user);
+    let used = folder_size(state, &user_root);
+    let new_used = used.saturating_sub(replaced_bytes).saturating_add(additional_bytes);
+    if new_used > limit {
+        Err((used, limit))
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn dir_size(path: &Path) -> u64 {

@@ -30,6 +30,7 @@ mod setup;
 mod security;
 mod streaming;
 mod state;
+mod systemtags;
 mod trash;
 mod users;
 mod util;
@@ -172,6 +173,8 @@ async fn main() {
     let cli_host = arg("--host");
     let cli_port = arg("--port");
     let add_user = args.iter().any(|a| a == "--adduser");
+    let edit_user = args.iter().any(|a| a == "--edituser");
+    let invite_mode = args.iter().any(|a| a == "--invite");
 
     // rustcloud stop — graceful shutdown of a running server (via pid file).
     if args.iter().any(|a| a == "stop" || a == "--stop") {
@@ -221,13 +224,120 @@ async fn main() {
             }
             Err(_) => setup::prompt_new_user(&users.keys().cloned().collect::<Vec<_>>()),
         };
-        users::save_user(&db_path, &s.username, &s.pass_hash, Some(&s.folder));
+        let cfg_default_quota = data_dir
+            .join("config.json")
+            .exists()
+            .then(|| fs::read_to_string(data_dir.join("config.json")).ok())
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Config>(&raw).ok())
+            .map(|c| c.default_quota_kb)
+            .unwrap_or(0);
+        let cli_quota = arg("--quota")
+            .and_then(|q| q.parse::<i64>().ok())
+            .unwrap_or(cfg_default_quota);
+        users::save_user_with_quota(&db_path, &s.username, &s.pass_hash, Some(&s.folder), Some(cli_quota));
         let _ = fs::create_dir_all(&s.folder);
         println!("Папка пользователя: {}", s.folder.display());
+        println!("Квота (KB): {} (0/-1 = безлимит)", cli_quota);
         println!("Пользователь {} добавлен.", s.username);
         if cfg!(windows) && !args.iter().any(|a| a == "--daemon") {
             println!("Если сервер сейчас работает — перезапусти его, чтобы он увидел нового пользователя.");
         }
+        return;
+    }
+
+    if edit_user {
+        let db_path = data_dir.join("index.db");
+        let (users, roots) = if db_path.exists() {
+            users::load_users(&db_path)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+        if let Ok(spec) = std::env::var("RUSTCLOUD_EDITUSER") {
+            let mut it = spec.splitn(4, ':');
+            let username = it.next().unwrap_or_default().trim().to_string();
+            let quota_str = it.next().unwrap_or_default().trim().to_string();
+            let folder_str = it.next().unwrap_or_default().trim().to_string();
+            let password_str = it.next().unwrap_or_default().to_string();
+            if username.is_empty() || !users.contains_key(&username) {
+                eprintln!("--edituser: пользователь '{username}' не найден");
+                std::process::exit(2);
+            }
+            let new_hash = if password_str.is_empty() {
+                users[&username].clone()
+            } else {
+                users::hash_password(&password_str)
+            };
+            let new_folder = if folder_str.is_empty() {
+                roots.get(&username).cloned()
+            } else {
+                let f = PathBuf::from(folder_str);
+                let _ = fs::create_dir_all(&f);
+                Some(f.canonicalize().unwrap_or(f))
+            };
+            let new_quota = if quota_str.is_empty() {
+                None
+            } else {
+                quota_str.parse::<i64>().ok()
+            };
+            users::save_user_with_quota(&db_path, &username, &new_hash, new_folder.as_deref(), new_quota);
+            println!("Пользователь {username} обновлён.");
+            return;
+        }
+        println!("\n=== Редактирование пользователя Rustcloud ===");
+        let username = setup::read_line("Имя пользователя: ");
+        if !users.contains_key(&username) {
+            eprintln!("Пользователь '{username}' не найден.");
+            std::process::exit(2);
+        }
+        let q_raw = setup::read_line("Новая квота в KB (0/-1 = безлимит, Enter = оставить): ");
+        let new_quota = if q_raw.is_empty() { None } else { q_raw.parse::<i64>().ok() };
+        let f_raw = setup::read_line("Новая папка (Enter = оставить текущую): ");
+        let new_folder = if f_raw.is_empty() {
+            roots.get(&username).cloned()
+        } else {
+            let f = PathBuf::from(f_raw);
+            let _ = fs::create_dir_all(&f);
+            Some(f.canonicalize().unwrap_or(f))
+        };
+        let p_raw = setup::read_line("Новый пароль (Enter = не менять): ");
+        let new_hash = if p_raw.is_empty() {
+            users[&username].clone()
+        } else {
+            users::hash_password(&p_raw)
+        };
+        users::save_user_with_quota(&db_path, &username, &new_hash, new_folder.as_deref(), new_quota);
+        println!("Пользователь {username} обновлён.");
+        return;
+    }
+
+    if invite_mode {
+        let db_path = data_dir.join("index.db");
+        let cfg = data_dir
+            .join("config.json")
+            .exists()
+            .then(|| fs::read_to_string(data_dir.join("config.json")).ok())
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Config>(&raw).ok());
+        let quota_kb = arg("--quota")
+            .and_then(|q| q.parse::<i64>().ok())
+            .unwrap_or_else(|| cfg.as_ref().map(|c| c.default_quota_kb).unwrap_or(0));
+        let token = users::create_invite(&db_path, quota_kb);
+        let base = cfg
+            .as_ref()
+            .and_then(|c| c.public_host.as_ref().map(|h| {
+                let s = c.public_scheme.as_deref().unwrap_or("http");
+                match c.public_port {
+                    Some(p) => format!("{s}://{h}:{p}"),
+                    None => format!("{s}://{h}"),
+                }
+            }))
+            .unwrap_or_else(|| {
+                let p = cfg.as_ref().map(|c| c.port).unwrap_or(8080);
+                format!("http://127.0.0.1:{p}")
+            });
+        println!("Одноразовая ссылка-приглашение (квота {} KB):", quota_kb);
+        println!("{base}/#/register?invite={token}");
         return;
     }
 
@@ -252,6 +362,7 @@ async fn main() {
             // storage_root from old configs — base for migrating old users' folders.
             let root = data_dir.join(&config.storage_root);
             let root = root.canonicalize().unwrap_or(root);
+            config::set_runtime_config(config.registration_enabled, config.default_quota_kb);
             (config.host, config.port, config.users, root, public_config, config.max_versions)
         } else {
             (
@@ -370,6 +481,10 @@ async fn main() {
         .route("/remote.php/dav/versions", any(versions::handler))
         .route("/remote.php/dav/versions/", any(versions::handler))
         .route("/remote.php/dav/versions/{*rest}", any(versions::handler))
+        .route("/remote.php/dav/systemtags", any(systemtags::systemtags_collection))
+        .route("/remote.php/dav/systemtags/", any(systemtags::systemtags_collection))
+        .route("/remote.php/dav/systemtags/{id}", any(systemtags::systemtags_item))
+        .route("/remote.php/dav/systemtags-relations/files/{*rest}", any(systemtags::systemtags_relations))
         // Activity feed (OCS Activity API v2).
         .route("/ocs/v1.php/apps/activity/api/v2/activity/{*rest}", any(activity::handler))
         .route("/ocs/v2.php/apps/activity/api/v2/activity/{*rest}", any(activity::handler))
@@ -380,6 +495,15 @@ async fn main() {
         .route("/api/download/zip/ticket", post(web_api::download_zip_ticket))
         .route("/api/recent", get(web_api::recent_files))
         .route("/api/tags", get(web_api::tags_get).post(web_api::tags_add).delete(web_api::tags_remove))
+        .route("/api/app-passwords", get(web_api::app_passwords_list).post(web_api::app_passwords_create))
+        .route("/api/app-passwords/{id}", delete(web_api::app_passwords_delete))
+        .route("/api/server-info", get(web_api::server_info))
+        .route("/api/auth-config", get(web_api::auth_config))
+        .route("/api/register", post(web_api::register_user))
+        .route("/api/change-password", post(web_api::change_password))
+        .route("/api/qr-login/start", post(web_api::qr_login_start))
+        .route("/api/qr-login/poll", post(web_api::qr_login_poll))
+        .route("/api/qr-login/confirm", post(web_api::qr_login_confirm))
         // Root /api/* aliases for Memories (clients with cached baseUrl=<server>).
         .route("/api/{*rest}", any(memories::root_router))
         // Memories API (Memories Android clients): describe without authorization.

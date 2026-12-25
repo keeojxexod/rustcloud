@@ -263,7 +263,7 @@ fn share_json(state: &AppState, s: &Share, base_url: &str) -> serde_json::Value 
         .and_then(|path| crate::security::relative_user_path(state, &s.uid_initiator, path))
         .map(|path| if path.is_empty() { String::new() } else { format!("/{path}") })
         .unwrap_or_default();
-    serde_json::json!({
+    let mut obj = serde_json::json!({
         "id": s.id.to_string(),
         "share_type": s.share_type,
         "uid_owner": s.uid_initiator,
@@ -274,7 +274,6 @@ fn share_json(state: &AppState, s: &Share, base_url: &str) -> serde_json::Value 
         "stime": s.stime,
         "parent": null,
         "expiration": s.expiration,
-        "token": s.token,
         "uid_file_owner": s.uid_initiator,
         "displayname_file_owner": s.uid_initiator,
         "path": client_path,
@@ -285,15 +284,20 @@ fn share_json(state: &AppState, s: &Share, base_url: &str) -> serde_json::Value 
         "file_target": s.file_target,
         "share_with": s.share_with,
         "share_with_displayname": s.share_with.clone(),
-        "share_with_link": "",
         "mail_send": 0,
         "hide_download": s.hide_download != 0,
         "note": s.note.clone().unwrap_or_default(),
         "label": s.label.clone(),
         "password": s.password.as_ref().map(|_| "***").unwrap_or_default(),
         "send_password_by_talk": false,
-        "url": url,
-    })
+    });
+    if s.share_type == 3 {
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("token".into(), serde_json::json!(s.token));
+            map.insert("url".into(), serde_json::json!(url));
+        }
+    }
+    obj
 }
 
 /// GET /shares — list of the user's shares.
@@ -476,6 +480,20 @@ pub(crate) async fn shares_create(
         return crate::ocs::ocs_error("unknown share type", StatusCode::BAD_REQUEST, &headers, &uri);
     }
 
+    // Single public link per item (capabilities.files_sharing.public.multiple_links = false).
+    if shares_of(&state, &user).iter().any(|s| {
+        s.share_type == 3
+            && crate::security::normalize_client_path(&s.item_source).as_deref()
+                == Some(rel.as_str())
+    }) {
+        return crate::ocs::ocs_error(
+            "Only one public link share is allowed",
+            StatusCode::FORBIDDEN,
+            &headers,
+            &uri,
+        );
+    }
+
     // Public link (128-bit CSPRNG token).
     let token = rand_token();
     let password = get("password")
@@ -531,11 +549,13 @@ pub(crate) async fn shares_get(
     let Ok(id) = id.parse::<i64>() else {
         return crate::ocs::ocs_error("invalid share id", StatusCode::BAD_REQUEST, &headers, &uri);
     };
-    let Some(s) = share_by_id(&state, id).filter(|s| s.uid_initiator == user) else {
+    let Some(s) = share_by_id(&state, id).filter(|s| {
+        s.uid_initiator == user || s.share_with.as_deref() == Some(user.as_str())
+    }) else {
         return crate::ocs::ocs_error("share not found", StatusCode::NOT_FOUND, &headers, &uri);
     };
     let base_url = public_base_url(&state, &headers, &uri);
-    ocs_json(share_json(&state, &s, &base_url), &headers, &uri)
+    ocs_json(serde_json::json!([share_json(&state, &s, &base_url)]), &headers, &uri)
 }
 
 fn valid_expiration(value: &str) -> bool {
@@ -2085,6 +2105,63 @@ mod tests {
         .await;
         assert_eq!(del.status(), StatusCode::FORBIDDEN);
         assert!(folder.join("keep.txt").exists(), "share root must never be deleted via public_webdav");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shares_get_returns_array_and_element_in_xml() {
+        let (mut state, dir) = test_state("shares-get-xml");
+        state.users.insert("test".into(), crate::users::hash_password("secret"));
+        fs::write(state.user_root("test").join("note.txt"), b"hello").unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO shares(id, share_type, uid_initiator, share_with, item_type, item_source, file_target, permissions, stime)
+                 VALUES (77, 0, 'test', 'alex', 'file', 'note.txt', '/note.txt', 1, 1000)",
+                [],
+            )
+            .unwrap();
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Basic dGVzdDpzZWNyZXQ=".parse().unwrap());
+        let uri: Uri = "/ocs/v2.php/apps/files_sharing/api/v1/shares/77?include_tags=true".parse().unwrap();
+        let resp = shares_get(State(state.clone()), headers, uri, AxumPath("77".into())).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let xml = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(xml.contains("<data>\n    <element>"), "expected <element> wrapper in XML, got:\n{xml}");
+        assert!(xml.contains("<share_with>alex</share_with>"), "xml={xml}");
+        assert!(!xml.contains("<url>"), "user share XML must not contain <url>:\n{xml}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn single_public_link_per_item_enforced() {
+        let (mut state, dir) = test_state("single-link");
+        state.users.insert("test".into(), crate::users::hash_password("secret"));
+        fs::create_dir_all(state.user_root("test").join("Docs")).unwrap();
+        crate::index::db_init(&state);
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Basic dGVzdDpzZWNyZXQ=".parse().unwrap());
+        let uri: Uri = "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json".parse().unwrap();
+
+        let r1 = shares_create(
+            State(state.clone()),
+            headers.clone(),
+            uri.clone(),
+            Bytes::from_static(b"path=%2FDocs&shareType=3"),
+        )
+        .await;
+        assert_eq!(r1.status(), StatusCode::OK);
+
+        let r2 = shares_create(
+            State(state.clone()),
+            headers,
+            uri,
+            Bytes::from_static(b"path=%2FDocs&shareType=3"),
+        )
+        .await;
+        assert_eq!(r2.status(), StatusCode::FORBIDDEN);
         let _ = fs::remove_dir_all(&dir);
     }
 }
