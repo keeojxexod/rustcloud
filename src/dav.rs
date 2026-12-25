@@ -21,8 +21,8 @@ pub(crate) async fn dav_root() -> Response {
     (
         StatusCode::OK,
         [
-            ("DAV", "1, 3, extended-mkcol, access-control, nc-paginate, 2"),
-            ("Allow", "OPTIONS, GET, HEAD, DELETE, PROPFIND, PUT, PROPPATCH, COPY, MOVE, REPORT, SEARCH, LOCK, UNLOCK"),
+            ("DAV", "1, 3, extended-mkcol, access-control, calendar-access, nc-paginate, 2"),
+            ("Allow", "OPTIONS, GET, HEAD, DELETE, PROPFIND, PUT, PROPPATCH, COPY, MOVE, REPORT, SEARCH, LOCK, UNLOCK, MKCALENDAR"),
             ("MS-Author-Via", "DAV"),
             ("DASL", "<DAV:basicsearch>"),
         ],
@@ -45,6 +45,12 @@ pub(crate) async fn dav_favorites_root(
         None => return unauthorized(),
     };
     let m = method.as_str();
+    if m == "HEAD" || m == "GET" {
+        return StatusCode::OK.into_response();
+    }
+    if m == "PROPFIND" {
+        return crate::caldav::propfind_dav_root(&user);
+    }
     if (m == "SEARCH" || m == "REPORT") && String::from_utf8_lossy(&body).contains("favorite") {
         let prefix = path_str(&state.user_root(&user));
         let favs: Vec<std::path::PathBuf> = {

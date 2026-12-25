@@ -18,6 +18,7 @@
 mod auth;
 mod activity;
 mod avatar;
+mod caldav;
 mod config;
 mod dav;
 mod index;
@@ -560,6 +561,8 @@ async fn main() {
         .route("/ocs/v2.php/cloud/capabilities", get(capabilities))
         .route("/ocs/v1.php/cloud/user", get(ocs_user))
         .route("/ocs/v2.php/cloud/user", get(ocs_user))
+        .route("/ocs/v1.php/cloud/users/{id}", get(ocs_user))
+        .route("/ocs/v2.php/cloud/users/{id}", get(ocs_user))
         .route(
             "/ocs/v1.php/apps/notifications/api/v2/notifications",
             get(notifications_empty),
@@ -631,6 +634,11 @@ async fn main() {
         // Chunked upload (the client advertises dav.chunking 1.0)
         .route("/remote.php/dav/uploads/", any(uploads_handler))
         .route("/remote.php/dav/uploads/{*rest}", any(uploads_handler))
+        .route("/.well-known/caldav", any(caldav::well_known_caldav))
+        .route("/remote.php/dav/principals/users/{*rest}", any(caldav::principals_handler))
+        .route("/remote.php/dav/calendars/{*rest}", any(caldav::calendars_handler))
+        .route("/apps/calendar/v1/autocompletion/attendee", axum::routing::post(caldav::attendee_autocomplete))
+        .route("/index.php/apps/calendar/v1/autocompletion/attendee", axum::routing::post(caldav::attendee_autocomplete))
         .with_state(state.clone())
         // Large files: lift the default 2 MB body limit (otherwise PUT > 2 MB -> 413).
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024 * 1024))
@@ -646,6 +654,7 @@ async fn main() {
     for (u, r) in &state.user_roots {
         println!("  {u} -> {}", r.display());
     }
+    caldav::db_init(&state);
     init_etag_salt(&state);
     println!("Users: {}", state.users.keys().cloned().collect::<Vec<_>>().join(", "));
 

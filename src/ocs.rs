@@ -153,6 +153,14 @@ pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderM
                 },
                 "sharee": {"query_lookup_default": false, "always_show_unique": true}
             },
+            "calendar": {
+                "formats": {"text/calendar": "2.0"},
+                "version": "4.7.0",
+                "send_invitations": false,
+                "supports_sharing": false,
+                "supports_public_sharing": false
+            },
+            "tasks": {"version": "0.16.0"},
             "notifications": {"ocs-endpoints": ["list", "get", "delete"]},
             "notify_push": {
                 // Scheme from X-Forwarded-Proto (behind a reverse proxy) or from the request scheme;
