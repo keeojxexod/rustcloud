@@ -95,6 +95,7 @@
   import SettingsModal from './components/SettingsModal.svelte';
   import ShareModal from './components/ShareModal.svelte';
   import SelectionPill from './components/SelectionPill.svelte';
+  import BottomStatusPill from './components/BottomStatusPill.svelte';
   import DetailsModal from './components/DetailsModal.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import TrashInspector from './components/TrashInspector.svelte';
@@ -2115,6 +2116,58 @@
   let uploadSeq = 1;
   let uploadingNow = false;
   let pendingUploadFiles = [];
+  let uploadAbortController = null;
+  let uploadResetTimer = null;
+
+  let uploadBanner = $derived.by(() => {
+    const total = uploadQueue.length;
+    if (total === 0) return { open: false, status: 'active', text: '', percent: 0 };
+    const active = uploadQueue.some((q) => q.status === 'pending' || q.status === 'uploading');
+    const errors = uploadQueue.filter((q) => q.status === 'error').length;
+    const done = uploadQueue.filter((q) => q.status === 'done').length;
+    const totalBytes = uploadQueue.reduce((acc, q) => acc + (Number(q.size) || 0), 0);
+    const loadedBytes = uploadQueue.reduce((acc, q) => acc + (Number(q.loaded) || 0), 0);
+    const sumPct = uploadQueue.reduce((acc, q) => acc + (Number(q.percent) || 0), 0);
+    const pct = totalBytes > 0
+      ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100))
+      : Math.round(sumPct / total);
+    if (active) {
+      return {
+        open: true,
+        status: 'active',
+        text: `Uploading ${total} ${total === 1 ? 'file' : 'files'} · ${pct}%`,
+        percent: pct,
+      };
+    }
+    if (errors > 0) {
+      return {
+        open: true,
+        status: 'error',
+        text: done > 0
+          ? `Uploaded ${done} · ${errors} ${errors === 1 ? 'error' : 'errors'}`
+          : `Upload failed (${errors} ${errors === 1 ? 'error' : 'errors'})`,
+        percent: 100,
+      };
+    }
+    return {
+      open: true,
+      status: 'done',
+      text: `Uploaded ${done} ${done === 1 ? 'file' : 'files'}`,
+      percent: 100,
+    };
+  });
+
+  function cancelOrCloseUpload() {
+    clearTimeout(uploadResetTimer);
+    if (uploadingNow) {
+      pendingUploadFiles = [];
+      uploadAbortController?.abort();
+      uploadQueue = [];
+      addToast('Upload cancelled', 'info');
+    } else {
+      uploadQueue = [];
+    }
+  }
 
   async function collectDroppedEntries(entry, basePath, dirs, files) {
     if (entry.isFile) {
@@ -2212,49 +2265,70 @@
 
   async function queueUploadTargets(pairs) {
     if (!pairs || pairs.length === 0) return;
+    clearTimeout(uploadResetTimer);
+    if (!uploadingNow) {
+      uploadQueue = [];
+    }
     const newEntries = pairs.map((p) => {
       const id = uploadSeq++;
       pendingUploadFiles.push({ id, file: p.file, target: p.target });
-      return { id, name: p.file.name, percent: 0, status: 'pending' };
+      return { id, name: p.file.name, size: p.file.size || 0, loaded: 0, percent: 0, status: 'pending' };
     });
     uploadQueue = [...uploadQueue, ...newEntries];
     if (uploadingNow) return;
     uploadingNow = true;
     busy = true;
+    uploadAbortController = new AbortController();
+    const signal = uploadAbortController.signal;
     let succeeded = 0;
+    let cancelled = false;
     try {
-      while (pendingUploadFiles.length > 0) {
+      while (pendingUploadFiles.length > 0 && !signal.aborted) {
         const job = pendingUploadFiles.shift();
         uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, status: 'uploading' } : q));
         try {
           if (publicShareToken) {
-          const res = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/upload?path=${encodeURIComponent(job.target)}`, {
-            method: 'POST',
-            body: job.file,
-          });
-          if (!res.ok) throw new Error(await res.text().catch(() => '') || 'Upload failed');
-        } else {
-          await uploadFile(user, auth, job.target, job.file, (pct) => {
-            uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, percent: pct } : q));
-          });
-        }
-        uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, percent: 100, status: 'done' } : q));
-        succeeded++;
+            const res = await fetch(`/s/${encodeURIComponent(publicShareToken)}/api/upload?path=${encodeURIComponent(job.target)}`, {
+              method: 'POST',
+              body: job.file,
+              signal,
+            });
+            if (!res.ok) throw new Error(await res.text().catch(() => '') || 'Upload failed');
+          } else {
+            await uploadFile(user, auth, job.target, job.file, (pct, loaded) => {
+              uploadQueue = uploadQueue.map((q) => (q.id === job.id ? {
+                ...q,
+                percent: pct,
+                loaded: typeof loaded === 'number' ? Math.min(q.size || loaded, loaded) : Math.round((pct / 100) * (q.size || 0)),
+              } : q));
+            }, signal);
+          }
+          uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, loaded: q.size || 0, percent: 100, status: 'done' } : q));
+          succeeded++;
         } catch (err) {
+          if (err?.name === 'AbortError' || signal.aborted) {
+            cancelled = true;
+            break;
+          }
           uploadQueue = uploadQueue.map((q) => (q.id === job.id ? { ...q, status: 'error' } : q));
           addToast(`Failed to upload ${job.file.name}: ${err.message}`, 'error');
         }
       }
-      if (succeeded > 0) {
-        addToast(`Uploaded ${succeeded} file(s)`, 'success');
+      if (succeeded > 0 && !cancelled) {
         await loadDirectory(currentPath);
       }
     } finally {
       uploadingNow = false;
       busy = false;
-      setTimeout(() => {
-        if (!uploadingNow) uploadQueue = [];
-      }, 2200);
+      uploadAbortController = null;
+      if (cancelled) {
+        uploadQueue = [];
+      } else {
+        const hasErrors = uploadQueue.some((q) => q.status === 'error');
+        uploadResetTimer = setTimeout(() => {
+          if (!uploadingNow) uploadQueue = [];
+        }, hasErrors ? 5000 : 2500);
+      }
     }
   }
 
@@ -3612,6 +3686,7 @@
             <!-- Row 2: filters, compact selection/move panels, flexible space, and view switch -->
             {#if section !== 'activity' && !(section === 'tags' && !selectedTag)}
               <div class="relative h-[44px] files-central-content flex items-center justify-between gap-2 min-w-0">
+                {#if checkedPaths.size === 0}
                 <div class="flex items-center gap-2 min-w-0 shrink-0 order-1">
                     <!-- Filter menu dropdown -->
                     <div class="relative flex items-center filter-menu-wrap">
@@ -3676,6 +3751,26 @@
                       </button>
                     </div>
                   </div>
+                {/if}
+                <SelectionPill
+                  inline
+                  count={checkedPaths.size}
+                  {section}
+                  {busy}
+                  activeSingle={checkedPaths.size === 1 ? checkedItems[0] : null}
+                  publicShare={Boolean(publicShareToken)}
+                  canEdit={canEditCurrent}
+                  editDisabled={isReadOnlyIncomingShare || (checkedItems.length > 0 && checkedItems.every((i) => !canDeleteItem(i)))}
+                  onClear={() => { checkedPaths = new Set(); selectedItem = null; selMenuOpen = false; }}
+                  onRestore={() => restoreTrashItems(checkedItems)}
+                  onDownload={() => downloadSelectedItems()}
+                  onCut={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    cutItems([...checkedPaths], { fromCounter: false, origin: { x: r.left + r.width / 2, y: r.top + r.height / 2 } });
+                  }}
+                  onShare={() => { if (checkedPaths.size === 1 && checkedItems[0]) openShareModal(checkedItems[0]); }}
+                  onOpenMenu={openSelectionMenu}
+                />
                 <div class="flex-1 min-w-0 order-3" aria-hidden="true"></div>
 
                 <div class="flex items-center gap-2 shrink-0 ml-auto order-4" data-testid="view-switch">
@@ -3997,9 +4092,10 @@
                 scrollContainer={scrollContainerEl}
               />
             {/if}
-            {#if checkedPaths.size > 0 && previewIndex < 0}
-              <div class="h-20 shrink-0" aria-hidden="true"></div>
-            {/if}
+
+        {#if uploadBanner.open && previewIndex < 0}
+          <div class="h-20 shrink-0" data-testid="bottom-pill-spacer" aria-hidden="true"></div>
+        {/if}
             {#if section === 'search' && searchListItems.length > 0 && (searchListLoadingMore || searchListError || searchListHasMore)}
               <div class="flex items-center justify-center gap-3 py-4 text-[12.5px] text-[var(--text-secondary)]">
                 {#if searchListLoadingMore}
@@ -4038,7 +4134,15 @@
         </div>
         <AutoScrollbar scrollContainer={scrollContainerEl} trackContainer={mainEl} active={isScrolling} zIndex={30} />
 
-        {#if checkedPaths.size > 0 && previewIndex < 0}
+        <BottomStatusPill
+          open={uploadBanner.open && previewIndex < 0}
+          status={uploadBanner.status}
+          text={uploadBanner.text}
+          percent={uploadBanner.percent}
+          onClose={cancelOrCloseUpload}
+        />
+
+        {#if false && checkedPaths.size > 0 && previewIndex < 0}
           <SelectionPill
             count={checkedPaths.size}
             {section}
@@ -4295,30 +4399,6 @@
     onOpenShare={openShareModal}
     onClose={() => (detailsModalOpen = false)}
   />
-
-  {#if uploadQueue.length > 0}
-    <div class="fixed bottom-4 left-4 z-[60] w-80 max-h-64 overflow-y-auto bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-xl shadow-xl p-3 flex flex-col gap-2">
-      <div class="flex items-center justify-between text-[11.5px] font-semibold text-[var(--text-secondary)]">
-        <span>Uploads ({uploadQueue.filter((q) => q.status === 'done').length}/{uploadQueue.length})</span>
-      </div>
-      {#each uploadQueue as q (q.id)}
-        <div class="flex flex-col gap-1">
-          <div class="flex items-center justify-between gap-2 text-[12px]">
-            <span class="truncate text-[var(--text-primary)]">{q.name}</span>
-            <span class="text-[11px] tabular-nums shrink-0 {q.status === 'error' ? 'text-[var(--danger)]' : q.status === 'done' ? 'text-emerald-500' : 'text-[var(--text-secondary)]'}">
-              {q.status === 'error' ? 'Error' : q.status === 'done' ? 'Done' : q.status === 'pending' ? 'Queued' : `${q.percent}%`}
-            </span>
-          </div>
-          <div class="h-1 w-full rounded-full bg-[var(--bg-active)] overflow-hidden">
-            <div
-              class="h-full rounded-full {q.status === 'error' ? 'bg-[var(--danger)]' : q.status === 'done' ? 'bg-emerald-500' : 'bg-[var(--accent)]'} transition-[width] duration-150"
-              style="width: {q.percent}%"
-            ></div>
-          </div>
-        </div>
-      {/each}
-    </div>
-  {/if}
 {/if}
 
 <Tooltip />

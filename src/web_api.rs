@@ -177,6 +177,105 @@ pub(crate) struct ZipRequest {
     pub paths: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ZipTicketQuery {
+    pub ticket: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ZipTicketResponse {
+    pub ticket: String,
+}
+
+fn zip_tickets() -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, Vec<String>, std::time::Instant)>> {
+    static TICKETS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, Vec<String>, std::time::Instant)>>> = std::sync::OnceLock::new();
+    TICKETS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn resolve_zip_items(state: &AppState, user: &str, paths: &[String]) -> Result<Vec<(std::path::PathBuf, String)>, StatusCode> {
+    if paths.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let root = state.user_root(user);
+    let mut items = Vec::with_capacity(paths.len());
+    for rel in paths {
+        let clean = rel.trim_start_matches('/');
+        let full = if let Some(own) = safe_join(&root, clean).filter(|p| p.exists()) {
+            if !crate::security::authorize_read_path(state, user, &own) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            own
+        } else if let Some((_, _, phys)) = crate::dav::resolve_shared(state, user, &format!("/remote.php/dav/files/{user}/{clean}")) {
+            if !phys.exists() {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            phys
+        } else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let name = clean
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "item".into());
+        items.push((full, name));
+    }
+    Ok(items)
+}
+
+fn zip_stream_response(items: Vec<(std::path::PathBuf, String)>) -> Response {
+    let mut resp = Response::new(crate::streaming::zip_stream_body(items));
+    resp.headers_mut()
+        .insert("Content-Type", "application/zip".parse().unwrap());
+    resp.headers_mut().insert(
+        "Content-Disposition",
+        "attachment; filename=\"rustcloud-download.zip\"".parse().unwrap(),
+    );
+    resp
+}
+
+pub(crate) async fn download_zip_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ZipRequest>,
+) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if let Err(code) = resolve_zip_items(&state, &user, &req.paths) {
+        return code.into_response();
+    }
+    let ticket = format!("{:032x}", rand::random::<u128>());
+    let now = std::time::Instant::now();
+    {
+        let mut map = zip_tickets().lock().unwrap();
+        map.retain(|_, (_, _, created)| now.duration_since(*created).as_secs() < 60);
+        map.insert(ticket.clone(), (user, req.paths, now));
+    }
+    Json(ZipTicketResponse { ticket }).into_response()
+}
+
+pub(crate) async fn download_zip_by_ticket(
+    State(state): State<AppState>,
+    Query(q): Query<ZipTicketQuery>,
+) -> Response {
+    let entry = {
+        let mut map = zip_tickets().lock().unwrap();
+        map.remove(&q.ticket)
+    };
+    let Some((user, paths, created)) = entry else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if created.elapsed().as_secs() >= 60 {
+        return StatusCode::GONE.into_response();
+    }
+    match resolve_zip_items(&state, &user, &paths) {
+        Ok(items) => zip_stream_response(items),
+        Err(code) => code.into_response(),
+    }
+}
+
 pub(crate) async fn download_zip(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -185,49 +284,9 @@ pub(crate) async fn download_zip(
     let Some(user) = check_basic_auth(&headers, &state) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if req.paths.is_empty() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let root = state.user_root(&user);
-    let mut items = Vec::new();
-    for rel in &req.paths {
-        let Some(full) = safe_join(&root, rel) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        if !full.exists() {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        if !crate::security::authorize_read_path(&state, &user, &full) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        let name = full
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "item".into());
-        items.push((full, name));
-    }
-    match crate::streaming::zip_body(items, "download").await {
-        Ok((body, length)) => {
-            let mut resp = Response::new(body);
-            resp.headers_mut()
-                .insert("Content-Type", "application/zip".parse().unwrap());
-            resp.headers_mut().insert(
-                "Content-Length",
-                length.to_string().parse().unwrap(),
-            );
-            resp.headers_mut().insert(
-                "Content-Disposition",
-                "attachment; filename=\"rustcloud-download.zip\"".parse().unwrap(),
-            );
-            resp
-        }
-        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
-            StatusCode::BAD_REQUEST.into_response()
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            StatusCode::NOT_FOUND.into_response()
-        }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    match resolve_zip_items(&state, &user, &req.paths) {
+        Ok(items) => zip_stream_response(items),
+        Err(code) => code.into_response(),
     }
 }
 

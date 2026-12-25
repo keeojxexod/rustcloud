@@ -9,6 +9,7 @@
     publicShare = false,
     canEdit = true,
     editDisabled = false,
+    inline = false,
     onClear,
     onRestore,
     onDownload,
@@ -19,6 +20,97 @@
 </script>
 
 {#if count > 0}
+  {#if inline}
+    <div
+      class="flex items-center gap-1.5 min-w-0 bg-[var(--bg-surface)] order-2 shrink-0"
+      data-testid="selection-panel"
+    >
+      <div
+        class="h-[26px] box-border inline-flex items-center gap-1 pl-2 pr-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] shrink-0"
+        data-testid="selection-count-pill"
+      >
+        <button
+          type="button"
+          onclick={onClear}
+          title="Clear selection"
+          aria-label="Clear selection"
+          class="rc-sel-clear-btn h-[20px] w-[20px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
+        >
+          <X size={12} strokeWidth={2.25} />
+        </button>
+        <span class="text-[12px] leading-none whitespace-nowrap">
+          <strong class="font-semibold">{count}</strong> selected
+        </span>
+      </div>
+      {#if section === 'trash'}
+        <button
+          type="button"
+          onclick={onRestore}
+          disabled={busy}
+          title="Restore"
+          class="rc-ctrl-hover h-[26px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-md border border-[var(--border-color)] bg-transparent text-[12px] font-medium text-[var(--text-primary)] active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50"
+        >
+          <RotateCcw size={13} strokeWidth={1.75} />
+          <span class="hidden md:inline">Restore</span>
+        </button>
+        <div class="relative sel-menu-wrap">
+          <button
+            type="button"
+            onclick={onOpenMenu}
+            title="More actions"
+            class="rc-ctrl-hover h-[26px] w-[26px] justify-center inline-flex items-center rounded-md border border-[var(--border-color)] bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-[0.97] transition-all cursor-pointer"
+          >
+            <MoreVertical size={13} strokeWidth={2} />
+          </button>
+        </div>
+      {:else}
+        <button
+          type="button"
+          onclick={onDownload}
+          title="Download"
+          class="rc-ctrl-hover h-[26px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-md border border-[var(--border-color)] bg-transparent text-[12px] font-medium text-[var(--text-primary)] active:scale-[0.97] transition-all cursor-pointer"
+        >
+          <Download size={13} strokeWidth={1.75} />
+          <span class="hidden md:inline">Download</span>
+        </button>
+        {#if canEdit}
+          <button
+            type="button"
+            disabled={editDisabled}
+            onclick={onCut}
+            title={editDisabled ? 'Read-only shared folder' : 'Add to buffer'}
+            class="h-[26px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-md border border-[var(--border-color)] bg-transparent text-[12px] font-medium text-[var(--text-primary)] transition-all {editDisabled ? 'opacity-45 cursor-not-allowed' : 'rc-ctrl-hover active:scale-[0.97] cursor-pointer'}"
+          >
+            <ClipboardList size={13} strokeWidth={1.75} />
+            <span class="hidden lg:inline">Add to buffer</span>
+          </button>
+        {/if}
+        {#if activeSingle && !publicShare}
+          <button
+            type="button"
+            onclick={onShare}
+            title="Share"
+            class="rc-ctrl-hover h-[26px] justify-center inline-flex items-center gap-1.5 px-2.5 rounded-md border border-[var(--border-color)] bg-transparent text-[12px] font-medium text-[var(--text-primary)] active:scale-[0.97] transition-all cursor-pointer"
+          >
+            <Share2 size={13} strokeWidth={1.75} />
+            <span class="hidden lg:inline">Share</span>
+          </button>
+        {/if}
+        {#if canEdit}
+          <div class="relative sel-menu-wrap">
+            <button
+              type="button"
+              onclick={onOpenMenu}
+              title="More actions"
+              class="rc-ctrl-hover h-[26px] w-[26px] justify-center inline-flex items-center rounded-md border border-[var(--border-color)] bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-[0.97] transition-all cursor-pointer"
+            >
+              <MoreVertical size={13} strokeWidth={2} />
+            </button>
+          </div>
+        {/if}
+      {/if}
+    </div>
+  {:else}
   <div class="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-40 px-3">
     <div
       class="rc-sel-bar pointer-events-auto flex items-center gap-4 py-1.5 px-4 whitespace-nowrap"
@@ -106,4 +198,18 @@
       </div>
     </div>
   </div>
+  {/if}
 {/if}
+
+<style>
+  button.rc-sel-clear-btn {
+    transition: background-color 120ms ease, color 120ms ease, scale 100ms ease;
+  }
+  button.rc-sel-clear-btn:hover {
+    background-color: var(--accent);
+    color: var(--accent-on-solid);
+  }
+  button.rc-sel-clear-btn:not(:disabled):active {
+    scale: 0.9;
+  }
+</style>

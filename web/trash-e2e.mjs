@@ -39,7 +39,9 @@ function trashRow(name) {
 
 async function openTrash() {
   await page.evaluate(() => { window.location.hash = '#/trash'; });
-  await page.locator('main').getByText('Trash', { exact: true }).first().waitFor({ timeout: 15000 });
+  // The section title is in the Topbar, not inside main. Wait for the Trash
+  // toolbar instead of looking for a non-existent main > Trash element.
+  await page.locator('main').getByRole('button', { name: 'Empty trash', exact: true }).waitFor({ timeout: 15000 });
 }
 
 async function deleteToTrash(path) {

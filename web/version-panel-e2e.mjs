@@ -140,7 +140,7 @@ async function main() {
     });
     assert.ok(linkDragPrevented, 'links cannot start native drag behavior');
 
-    const moveButton = page.locator('aside.rc-inspector').last().getByRole('button', { name: 'Move', exact: true });
+    const moveButton = page.locator('aside.rc-inspector').last().getByTestId('inspector-add-to-buffer');
     await moveButton.scrollIntoViewIfNeeded();
     const moveBox = await moveButton.boundingBox();
     await page.mouse.move(moveBox.x + moveBox.width / 2, moveBox.y + moveBox.height / 2);
@@ -240,7 +240,7 @@ async function main() {
 
     const openMenu = async (row) => {
       await row.click();
-      await page.getByTestId('menu-popup').waitFor();
+      await page.getByTestId('menu-popup').waitFor({ timeout: 5000 });
     };
     const positionedRow = versions.nth(1);
     await positionedRow.evaluate((element) => element.scrollIntoView({ block: 'center' }));
@@ -285,7 +285,7 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
     assert.equal(await page.getByTestId('menu-popup').count(), 0, 'Escape closes version menu');
-    assert.ok(await page.locator('.rc-preview-close').isVisible(), 'Escape does not close viewer');
+    assert.ok(await page.locator('button[data-tooltip="Close (Esc)"]').isVisible(), 'Escape does not close viewer');
 
     const lastRow = versions.last();
     await lastRow.scrollIntoViewIfNeeded();
@@ -318,7 +318,7 @@ async function main() {
     await page.waitForTimeout(150);
     assert.equal(await confirm.count(), 0, 'Escape closes delete confirmation');
     assert.equal(await versions.count(), countBeforeDelete, 'cancel does not delete');
-    assert.ok(await page.locator('.rc-preview-close').isVisible(), 'delete confirmation does not close viewer');
+    assert.ok(await page.locator('button[data-tooltip="Close (Esc)"]').isVisible(), 'delete confirmation does not close viewer');
 
     await openMenu(deleteRow);
     await page.getByTestId('menu-popup').getByText('Delete version', { exact: true }).click();
@@ -326,7 +326,9 @@ async function main() {
     await page.waitForFunction((count) => document.querySelectorAll('[data-version-current]').length === count - 1, countBeforeDelete);
     assert.ok(!(await page.getByTestId('file-versions').innerText()).includes('Loading versions...'), 'delete refreshes versions');
 
-    const restoreRow = versions.nth(1);
+    // The current version is first and has no Restore action. Select a
+    // non-current row explicitly instead of relying on its index after delete.
+    const restoreRow = page.locator('[data-version-current="false"]').first();
     const restoreTimestamp = await restoreRow.getAttribute('data-version-timestamp');
     const expectedContent = await versionContent(id, restoreTimestamp);
     const countBeforeRestore = await versions.count();
@@ -365,7 +367,7 @@ async function main() {
     assert.ok(Math.abs(beforeTag.y - afterTag.y) < 1, 'tag editor does not move lower content');
     await page.getByTestId('tag-input').press('Escape');
 
-    await page.locator('.rc-preview-close').click();
+    await page.locator('button[data-tooltip="Close (Esc)"]').click();
     const renameRow = page.locator(`[data-path="${filePath}"]`);
     await renameRow.click();
     await page.keyboard.press('F2');

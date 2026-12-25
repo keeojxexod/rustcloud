@@ -376,7 +376,8 @@ async fn main() {
         .route("/ocs/v1.php/apps/activity/api/v2/activity", any(activity::handler))
         .route("/ocs/v2.php/apps/activity/api/v2/activity", any(activity::handler))
         // Web UI endpoints (ZIP download, server-wide Recent, SQLite-backed Tags).
-        .route("/api/download/zip", post(web_api::download_zip))
+        .route("/api/download/zip", post(web_api::download_zip).get(web_api::download_zip_by_ticket))
+        .route("/api/download/zip/ticket", post(web_api::download_zip_ticket))
         .route("/api/recent", get(web_api::recent_files))
         .route("/api/tags", get(web_api::tags_get).post(web_api::tags_add).delete(web_api::tags_remove))
         // Root /api/* aliases for Memories (clients with cached baseUrl=<server>).

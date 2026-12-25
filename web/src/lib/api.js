@@ -144,24 +144,38 @@ export async function createFolder(user, auth, folderPath) {
   if (!res.ok && res.status !== 201) throw new Error(`MKCOL failed: ${res.status}`);
 }
 
-export function uploadFile(user, auth, targetPath, file, onProgress) {
+export function uploadFile(user, auth, targetPath, file, onProgress, signal) {
   const clean = targetPath.replace(/^\/+|\/+$/g, '').split('/').map(encodeURIComponent).join('/');
   const url = `/remote.php/dav/files/${encodeURIComponent(user)}/${clean}`;
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Upload cancelled', 'AbortError'));
+      return;
+    }
     const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
     xhr.open('PUT', url, true);
     xhr.setRequestHeader('Authorization', auth);
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) {
-        onProgress(Math.round((e.loaded / e.total) * 100));
+        onProgress(Math.round((e.loaded / e.total) * 100), e.loaded, e.total);
       }
     };
     xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
       if (xhr.status >= 200 && xhr.status < 300) resolve();
       else reject(new Error(`Upload failed: ${xhr.status}`));
     };
-    xhr.onerror = () => reject(new Error('Network error during upload'));
+    xhr.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new Error('Network error during upload'));
+    };
+    xhr.onabort = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new DOMException('Upload cancelled', 'AbortError'));
+    };
     xhr.send(file);
   });
 }
@@ -354,7 +368,7 @@ export async function fetchRecentFiles(auth, limit = 50) {
 }
 
 export async function downloadZip(auth, paths) {
-  const res = await fetch('/api/download/zip', {
+  const res = await fetch('/api/download/zip/ticket', {
     method: 'POST',
     headers: {
       Authorization: auth,
@@ -363,15 +377,13 @@ export async function downloadZip(auth, paths) {
     body: JSON.stringify({ paths }),
   });
   if (!res.ok) throw new Error(`ZIP download failed: ${res.status}`);
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
+  const { ticket } = await res.json();
   const a = document.createElement('a');
-  a.href = url;
+  a.href = `/api/download/zip?ticket=${encodeURIComponent(ticket)}`;
   a.download = 'rustcloud-download.zip';
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 export async function fetchServerTags(auth) {

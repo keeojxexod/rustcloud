@@ -33,7 +33,7 @@ async function main() {
     await page.fill('input[type="text"]', USER);
     await page.fill('input[type="password"]', PASS);
     await page.click('button[type="submit"]');
-    await page.waitForSelector('button[title="Create or upload"]', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="new-button"]', { timeout: 10000 });
     const count1 = await page.locator('[data-path]').count();
     record('1. Login and load root directory', true, `${count1} items`);
 
@@ -76,7 +76,7 @@ async function main() {
 
     // 6. Browser history Back & Forward
     await page.goBack();
-    await page.waitForFunction(() => window.location.hash === '#/files', { timeout: 5000 });
+    await page.waitForFunction(() => window.location.hash.split('?')[0] === '#/files', { timeout: 5000 });
     await page.goForward();
     await page.waitForFunction((n) => window.location.hash.includes(n), renamedName, { timeout: 5000 });
     record('6. Browser Back/Forward navigation', true);
@@ -90,13 +90,13 @@ async function main() {
     });
     const uploadedRow = page.locator(`[data-path="${renamedName}/${fileName}"]`);
     await uploadedRow.waitFor({ state: 'visible', timeout: 10000 });
-    await uploadedRow.click();
+    await uploadedRow.dblclick();
     const inspectorText = await page.locator('aside').last().innerText();
     const expectedInspectorName = fileName.replace(/\.[^.]+$/, '');
     record('7. Upload file and inspect in right panel', inspectorText.includes(expectedInspectorName));
 
     // 8. Toggle Favorite and verify in Favorites section
-    const favBtn = page.locator('aside').last().locator('button[title="Toggle favorite"]').first();
+    const favBtn = page.locator('aside').last().locator('button[data-tooltip="Toggle favorite"]').first();
     await favBtn.click();
     await page.waitForTimeout(400);
     record('8. Toggle Favorite on uploaded file', true);
@@ -112,8 +112,9 @@ async function main() {
     const resp = await page.request.get(`${BASE_URL}/index.php/f/${fileId}`, { headers: { Authorization: AUTH } });
     record('9. Standard Nextcloud /index.php/f/<id> route', Boolean(fileId) && resp.status() === 200, `HTTP ${resp.status()}`);
 
-    // 10. Cleanup: delete test folder
-    await page.goBack();
+    // 10. Cleanup: delete test folder. Back from the file preview returns to
+    // the folder itself, not to its parent; navigate to the parent explicitly.
+    await page.evaluate(() => { window.location.hash = '#/files'; });
     await page.locator(`[data-path="${renamedName}"]`).waitFor({ state: 'visible', timeout: 5000 });
     await page.locator(`[data-path="${renamedName}"]`).click({ button: 'right' });
     await page.click('button:has-text("Delete")');

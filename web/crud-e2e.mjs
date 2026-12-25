@@ -97,7 +97,7 @@ async function login(page, { silentWs = true, failWs = false } = {}) {
   await page.locator('#login-user').fill(USER);
   await page.locator('#login-pass').fill(PASS);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.locator('button[title="Create or upload"]').waitFor({ timeout: 15000 });
+  await page.locator('[data-testid="new-button"]').waitFor({ timeout: 15000 });
 }
 
 async function request(page, method, path, options = {}) {
@@ -125,7 +125,7 @@ async function putFile(page, path, content = 'test content') {
 
 async function refresh(page) {
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
-  await page.locator('button[title="Create or upload"]').waitFor({ timeout: 60000 });
+  await page.locator('[data-testid="new-button"]').waitFor({ timeout: 60000 });
 }
 
 function row(page, path) {
@@ -133,7 +133,7 @@ function row(page, path) {
 }
 
 async function openNewFolderEditor(page) {
-  await page.locator('button[title="Create or upload"]').click();
+  await page.locator('[data-testid="new-button"]').click();
   await page.getByRole('button', { name: 'New folder', exact: true }).first().click();
   const input = page.locator('input:focus');
   await input.waitFor({ state: 'visible', timeout: 5000 });
@@ -146,8 +146,8 @@ async function makeTestRoot(page, id) {
   assert.equal(response.status(), 201, `Could not create test root ${root}: ${response.status()}`);
   await refresh(page);
   await page.evaluate((name) => { window.location.hash = `#/files/${name}`; }, root);
-  await page.waitForFunction((name) => window.location.hash === `#/files/${name}`, root, { timeout: 10000 });
-  await page.locator('button[title="Create or upload"]').waitFor({ timeout: 10000 });
+  await page.waitForFunction((name) => window.location.hash.split('?')[0] === `#/files/${name}`, root, { timeout: 10000 });
+  await page.locator('[data-testid="new-button"]').waitFor({ timeout: 10000 });
   return root;
 }
 
@@ -456,9 +456,9 @@ const cases = [
       await putFile(page, oldArchive, 'archive-content');
       await refresh(page);
 
-      await row(page, oldFile).click();
+      await row(page, oldFile).dblclick();
       const inspector = page.locator('aside').last();
-      const renameButton = inspector.locator('button[title$="Click to rename"]');
+      const renameButton = inspector.locator('button[data-tooltip$="Click to rename"]');
       await renameButton.waitFor({ state: 'visible', timeout: 5000 });
       await renameButton.click();
       const input = inspector.locator('input[type="text"]');
@@ -466,14 +466,19 @@ const cases = [
       await input.fill(`note_renamed_${RUN_ID}`);
       const fileSince = requests.length;
       await input.press('Enter');
-      await row(page, newFile).waitFor({ state: 'visible', timeout: 10000 });
+      // Opening a file also opens the inline Lightbox, which hides the list.
+      // Wait for the server MOVE first, then close the preview before checking
+      // that the renamed row is visible again.
       await assertSingleMove(page, requests, fileSince, newFile);
+      await page.keyboard.press('Escape');
+      await row(page, newFile).waitFor({ state: 'visible', timeout: 10000 });
       assert.equal(await (await request(page, 'GET', newFile)).text(), 'note-content');
 
+      await page.evaluate((name) => { window.location.hash = `#/files/${name}`; }, root);
       await refresh(page);
-      await row(page, oldArchive).click();
+      await row(page, oldArchive).dblclick();
       const archiveInspector = page.locator('aside').last();
-      const archiveButton = archiveInspector.locator('button[title$="Click to rename"]');
+      const archiveButton = archiveInspector.locator('button[data-tooltip$="Click to rename"]');
       await archiveButton.waitFor({ state: 'visible', timeout: 5000 });
       await archiveButton.click();
       const archiveInput = archiveInspector.locator('input[type="text"]');
@@ -482,8 +487,9 @@ const cases = [
       await archiveInput.fill(`archive_renamed_${RUN_ID}.tar`);
       const archiveSince = requests.length;
       await archiveInput.press('Enter');
-      await row(page, newArchive).waitFor({ state: 'visible', timeout: 10000 });
       await assertSingleMove(page, requests, archiveSince, newArchive);
+      await page.keyboard.press('Escape');
+      await row(page, newArchive).waitFor({ state: 'visible', timeout: 10000 });
       assert.equal(await (await request(page, 'GET', newArchive)).text(), 'archive-content');
     },
   },
