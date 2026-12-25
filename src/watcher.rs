@@ -43,6 +43,13 @@ fn file_path_event(state: &AppState, path: &Path) -> Option<FilePathEvent> {
     })
 }
 
+/// Only actual filesystem changes may trigger index updates and client
+/// notifications. In particular, reading a directory produces Access events;
+/// forwarding those to clients causes a read -> WebSocket -> read feedback loop.
+fn is_change_event(event: &notify::Event) -> bool {
+    !matches!(event.kind, notify::EventKind::Access(_))
+}
+
 /// Storage watcher: once a second compares the file tree snapshot
 /// Event-driven storage watcher: native FS events (notify crate),
 /// no periodic walks. The index lives in SQLite on disk:
@@ -98,6 +105,9 @@ pub(crate) async fn storage_watcher(state: AppState) {
         };
         match ev {
             Some(Ok(event)) => {
+                if !is_change_event(&event) {
+                    continue;
+                }
                 apply_event(&state, &event);
                 for p in &event.paths {
                     if let Some(path_event) = file_path_event(&state, p) {
@@ -131,6 +141,37 @@ pub(crate) async fn storage_watcher(state: AppState) {
                 }
                 deadline = None;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_change_event;
+    use notify::event::{
+        AccessKind, AccessMode, CreateKind, DataChange, Event, EventKind, ModifyKind, RemoveKind,
+    };
+
+    #[test]
+    fn access_events_do_not_trigger_client_notifications() {
+        for kind in [
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Open(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        ] {
+            assert!(!is_change_event(&Event::new(kind)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn filesystem_mutations_still_trigger_client_notifications() {
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            EventKind::Remove(RemoveKind::File),
+        ] {
+            assert!(is_change_event(&Event::new(kind)), "{kind:?}");
         }
     }
 }
