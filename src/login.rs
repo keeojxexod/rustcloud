@@ -24,8 +24,122 @@ pub(crate) fn new_flow_token() -> String {
     format!("{:016x}", h.finish())
 }
 
-/// POST /index.php/login/v2 — issues a token and URLs for the browser and polling.
+fn render_flow_page(title: &str, inner_html: &str, script_html: &str) -> String {
+    format!(
+        r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{ height: 100%; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    background: #f3f4f6;
+    color: #111827;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px 16px;
+  }}
+  .card {{
+    width: 100%; max-width: 360px;
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+    padding: 28px 24px;
+    text-align: center;
+  }}
+  .logo {{ width: 42px; height: 42px; margin: 0 auto 12px; display: block; color: #2563eb; }}
+  h1 {{ font-size: 18px; color: #111827; font-weight: 600; margin-bottom: 6px; letter-spacing: -0.01em; }}
+  .sub {{ font-size: 13px; color: #6b7280; margin-bottom: 20px; line-height: 1.45; }}
+  .field {{ position: relative; margin-bottom: 12px; text-align: left; }}
+  .field label {{ display: block; font-size: 11.5px; font-weight: 500; color: #4b5563; margin-bottom: 4px; }}
+  .field input {{
+    width: 100%; height: 38px; padding: 0 38px 0 12px;
+    border: 1px solid #d1d5db; border-radius: 8px;
+    font-size: 13.5px; background: #fff; color: #111827; outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }}
+  .field input:focus {{ border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14); }}
+  .eye {{
+    position: absolute; right: 8px; bottom: 7px;
+    background: none; border: none; cursor: pointer; padding: 4px; line-height: 0;
+    color: #6b7280;
+  }}
+  .btn {{
+    width: 100%; height: 38px; margin-top: 6px;
+    background: #2563eb; color: #fff; border: none; border-radius: 8px;
+    font-size: 13.5px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    text-decoration: none;
+    transition: background .15s;
+  }}
+  .btn:hover {{ background: #1d4ed8; }}
+  .btn-secondary {{
+    width: 100%; height: 36px; margin-top: 8px;
+    background: #f9fafb; color: #374151; border: 1px solid #e5e7eb; border-radius: 8px;
+    font-size: 13px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    text-decoration: none;
+  }}
+  .btn-secondary:hover {{ background: #f3f4f6; }}
+  .error {{
+    background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; border-radius: 8px;
+    padding: 9px 12px; margin-bottom: 14px; font-size: 12.5px; text-align: left;
+  }}
+  .success-badge {{
+    width: 48px; height: 48px; border-radius: 999px;
+    background: #ecfdf5; color: #059669; border: 1px solid #a7f3d0;
+    display: flex; align-items: center; justify-content: center;
+    margin: 0 auto 14px;
+  }}
+  .user-pill {{
+    display: inline-block; padding: 4px 10px; border-radius: 999px;
+    background: #f3f4f6; border: 1px solid #e5e7eb;
+    font-size: 12.5px; font-weight: 600; color: #111827; margin-bottom: 14px;
+  }}
+  .hidden {{ display: none; }}
+</style>
+</head>
+<body>
+<div class="card">
+  <svg class="logo" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect width="36" height="36" rx="9" fill="currentColor"/>
+    <path d="M11 23h14a4.5 4.5 0 0 0 .8-8.93A6 6 0 0 0 14.3 12.4 4.8 4.8 0 0 0 11 23Z" fill="#fff"/>
+  </svg>
+  {inner_html}
+</div>
+{script_html}
+</body>
+</html>"##
+    )
+}
 
+fn render_connected_page(user: &str, base: &str) -> String {
+    let user_esc = xml_escape(user);
+    let base_esc = xml_escape(base);
+    let inner = format!(
+        r##"
+  <div class="success-badge">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="20 6 9 17 4 12"/>
+    </svg>
+  </div>
+  <h1>Account connected</h1>
+  <div class="user-pill">{user_esc}</div>
+  <p class="sub">
+    Your client is now connected to <strong>{base_esc}</strong>.<br>
+    You can close this page and return to the app.
+  </p>
+  <a href="/" class="btn">Open Rustcloud</a>
+"##
+    );
+    render_flow_page("Account connected — Rustcloud", &inner, "")
+}
+
+/// POST /index.php/login/v2 — issues a token and URLs for the browser and polling.
 pub(crate) async fn login_v2_start(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     let token = new_flow_token();
     state.login_flow.lock().unwrap().insert(token.clone(), None);
@@ -46,8 +160,7 @@ pub(crate) async fn login_v2_start(State(state): State<AppState>, headers: Heade
     .into_response()
 }
 
-/// GET/POST /index.php/login/v2/flow/{token} — login page in the browser.
-
+/// GET/POST /index.php/login/v2/flow/{token} — login / grant access page in the browser.
 pub(crate) async fn login_flow_page(
     State(state): State<AppState>,
     AxumPath(token): AxumPath<String>,
@@ -61,6 +174,23 @@ pub(crate) async fn login_flow_page(
         return (StatusCode::NOT_FOUND, "unknown login flow token").into_response();
     }
     if method == Method::POST {
+        let base = public_base_url(&state, &headers, &uri);
+        // One-click Grant Access when already signed in on the web app (Authorization header sent).
+        if let Some(auth_user) = crate::auth::check_basic_auth(&headers, &state) {
+            let (_, app_token) = crate::auth::create_app_password(&state, &auth_user, "Nextcloud client");
+            state
+                .login_flow
+                .lock()
+                .unwrap()
+                .insert(token, Some((auth_user.clone(), app_token)));
+            return (
+                StatusCode::OK,
+                [("Content-Type", "text/html; charset=utf-8")],
+                render_connected_page(&auth_user, &base),
+            )
+                .into_response();
+        }
+
         // Parse application/x-www-form-urlencoded: user, password.
         let mut user = String::new();
         let mut password = String::new();
@@ -72,168 +202,126 @@ pub(crate) async fn login_flow_page(
                 _ => {}
             }
         }
-        let ok = state
-            .users
-            .get(&user)
-            .is_some_and(|h| crate::users::verify_password(&password, h));
+        let ok = crate::auth::user_pass_hash(&state, &user)
+            .is_some_and(|h| crate::users::verify_password(&password, &h));
         if ok {
+            let (_, app_token) = crate::auth::create_app_password(&state, &user, "Nextcloud client");
             state
                 .login_flow
                 .lock()
                 .unwrap()
-                .insert(token, Some((user.clone(), password)));
+                .insert(token, Some((user.clone(), app_token)));
             return (
                 StatusCode::OK,
                 [("Content-Type", "text/html; charset=utf-8")],
-                format!(
-                    "<html><body><h2>Account connected</h2>\
-                     <p>{user} — login successful on {}.</p></body></html>",
-                    public_base_url(&state, &headers, &uri)
-                ),
+                render_connected_page(&user, &base),
             )
                 .into_response();
         }
+        let err_inner = r##"
+  <h1>Sign in to Rustcloud</h1>
+  <p class="sub">Connect your desktop or mobile client</p>
+  <div class="error">Wrong username or password.</div>
+  <a href="javascript:history.back()" class="btn">Try again</a>
+"##;
         return (
             StatusCode::UNAUTHORIZED,
             [("Content-Type", "text/html; charset=utf-8")],
-            r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in to Rustcloud</title>
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-    background: linear-gradient(180deg, #17a3dd 0%, #0e79b8 100%);
-    min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
-  .card { width: 100%; max-width: 360px; background: #d7e7f4; border-radius: 14px;
-    padding: 28px 24px; text-align: center; }
-  h1 { font-size: 22px; color: #222; margin-bottom: 14px; }
-  p { color: #8f1f1f; background: #f9d6d6; border-radius: 8px; padding: 10px 12px; font-size: 14px; }
-  a { color: #0e6199; font-weight: 600; text-decoration: none; display: inline-block; margin-top: 16px; }
-</style></head>
-<body><div class="card">
-  <h1>Sign in to Rustcloud</h1>
-  <p>Wrong username or password.</p>
-  <a href="javascript:history.back()">Try again</a>
-</div></body></html>"#,
+            render_flow_page("Sign in to Rustcloud", err_inner, ""),
         )
             .into_response();
     }
-    // Nextcloud-style login page: gradient background, centered card,
-    // "Rust cloud" logo (gear in a central circle), mobile layout.
-    let error_html = String::new();
-    let page = format!(
-        r##"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in to Rustcloud</title>
-<style>
-  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  html, body {{ height: 100%; }}
-  body {{
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-    background: linear-gradient(180deg, #17a3dd 0%, #0e79b8 100%);
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    padding: 24px 16px;
-  }}
-  .logo {{ width: 120px; height: 78px; margin-bottom: 28px; }}
-  .card {{
-    width: 100%; max-width: 360px;
-    background: #d7e7f4; border-radius: 14px;
-    padding: 28px 24px; text-align: center;
-  }}
-  h1 {{ font-size: 22px; color: #222; margin-bottom: 22px; font-weight: 700; }}
-  .field {{ position: relative; margin-bottom: 14px; }}
-  .field input {{
-    width: 100%; padding: 13px 42px 13px 14px;
-    border: 1px solid #cdd6e0; border-radius: 8px;
-    font-size: 15px; background: #fff; color: #222; outline: none;
-  }}
-  .field input:focus {{ border-color: #0e79b8; }}
-  .field input::placeholder {{ color: #8a949e; }}
-  .eye {{
-    position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
-    background: none; border: none; cursor: pointer; padding: 4px; line-height: 0;
-    color: #333;
-  }}
-  button.submit {{
-    width: 100%; margin-top: 10px; padding: 13px;
-    background: #0e6199; color: #fff; border: none; border-radius: 8px;
-    font-size: 16px; font-weight: 600; cursor: pointer;
-    display: flex; align-items: center; justify-content: center; gap: 10px;
-  }}
-  button.submit:hover {{ background: #0b5280; }}
-  .error {{
-    background: #f9d6d6; color: #8f1f1f; border-radius: 8px;
-    padding: 10px 12px; margin-bottom: 14px; font-size: 14px;
-  }}
-  @media (max-width: 420px) {{
-    .card {{ padding: 22px 16px; border-radius: 12px; }}
-    .logo {{ width: 96px; height: 62px; margin-bottom: 20px; }}
-    h1 {{ font-size: 19px; }}
-  }}
-</style>
-</head>
-<body>
-<svg class="logo" viewBox="0 0 240 156" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <circle cx="52" cy="104" r="30" stroke="#fff" stroke-width="20"/>
-  <circle cx="188" cy="104" r="30" stroke="#fff" stroke-width="20"/>
-  <circle cx="120" cy="78" r="42" fill="#0e79b8"/>
-  <circle cx="120" cy="78" r="42" stroke="#fff" stroke-width="20"/>
-  <g fill="#fff">
-    <circle cx="120" cy="78" r="26"/>
-    <path d="M120 46 l4 10 h-8 z M120 110 l4 -10 h-8 z M88 78 l10 4 v-8 z M152 78 l-10 4 v-8 z
-             M98 56 l10 6 l-6 6 z M142 100 l-10 -6 l6 -6 z M142 56 l-10 6 l6 6 z M98 100 l10 -6 l-6 -6 z"/>
-  </g>
-  <path d="M112 92 V64 h12 a8 8 0 0 1 0 16 h-12 m12 0 l8 12" stroke="#0e6199" stroke-width="5"
-        fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
-<div class="card">
-  <h1>Sign in to Rustcloud</h1>
-  {error}
-  <form method="POST" action="/index.php/login/v2/flow/{token}">
-    <div class="field">
-      <input name="user" placeholder="Username or email" autocomplete="username" autofocus>
-    </div>
-    <div class="field">
-      <input name="password" type="password" placeholder="Password" autocomplete="current-password" id="pw">
-      <button type="button" class="eye" onclick="togglePw()" aria-label="Show password">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>
-        </svg>
-      </button>
-    </div>
-    <button type="submit" class="submit">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-        <path d="M5 12h14M13 6l6 6-6 6"/>
-      </svg>
-      Log in
-    </button>
-  </form>
-</div>
-<script>
+
+    let token_esc = xml_escape(&token);
+    let inner = format!(
+        r##"
+  <div id="grant-box" class="hidden">
+    <h1>Grant access</h1>
+    <p class="sub">Authorize the client to access your Rustcloud account</p>
+    <div class="user-pill" id="grant-user"></div>
+    <div id="grant-err" class="error hidden"></div>
+    <button type="button" id="grant-btn" class="btn" onclick="grantAccess()">Grant access</button>
+    <button type="button" class="btn-secondary" onclick="showPasswordForm()">Use another account</button>
+  </div>
+
+  <div id="login-box">
+    <h1>Sign in to Rustcloud</h1>
+    <p class="sub">Connect your desktop or mobile client</p>
+    <form method="POST" action="/index.php/login/v2/flow/{token_esc}">
+      <div class="field">
+        <label for="user">Username</label>
+        <input id="user" name="user" placeholder="e.g. demo" autocomplete="username" autofocus>
+      </div>
+      <div class="field">
+        <label for="pw">Password</label>
+        <input name="password" type="password" placeholder="••••••••" autocomplete="current-password" id="pw">
+        <button type="button" class="eye" onclick="togglePw()" aria-label="Show password">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+      </div>
+      <button type="submit" class="btn">Log in</button>
+    </form>
+  </div>
+"##
+    );
+    let script = format!(
+        r##"<script>
 function togglePw() {{
   var pw = document.getElementById('pw');
   pw.type = pw.type === 'password' ? 'text' : 'password';
 }}
-</script>
-</body>
-</html>"##,
-        error = if error_html.is_empty() { "" } else { error_html.as_str() },
-        token = token,
+function showPasswordForm() {{
+  document.getElementById('grant-box').classList.add('hidden');
+  document.getElementById('login-box').classList.remove('hidden');
+}}
+(function() {{
+  try {{
+    var u = localStorage.getItem('rc_user');
+    var a = localStorage.getItem('rc_auth');
+    if (u && a) {{
+      document.getElementById('grant-user').textContent = u;
+      document.getElementById('grant-box').classList.remove('hidden');
+      document.getElementById('login-box').classList.add('hidden');
+    }}
+  }} catch (e) {{}}
+}})();
+async function grantAccess() {{
+  var btn = document.getElementById('grant-btn');
+  var err = document.getElementById('grant-err');
+  btn.disabled = true;
+  btn.textContent = 'Authorizing...';
+  err.classList.add('hidden');
+  try {{
+    var a = localStorage.getItem('rc_auth');
+    var res = await fetch('/index.php/login/v2/flow/{token_esc}', {{
+      method: 'POST',
+      headers: {{ 'Authorization': a }}
+    }});
+    if (!res.ok) throw new Error('Session expired, please sign in with password');
+    var html = await res.text();
+    document.open();
+    document.write(html);
+    document.close();
+  }} catch (e) {{
+    err.textContent = e.message || 'Authorization failed';
+    err.classList.remove('hidden');
+    btn.disabled = false;
+    btn.textContent = 'Grant access';
+  }}
+}}
+</script>"##
     );
     (
         StatusCode::OK,
         [("Content-Type", "text/html; charset=utf-8")],
-        page,
+        render_flow_page("Sign in to Rustcloud", &inner, &script),
     )
         .into_response()
 }
 
 /// POST /index.php/login/v2/poll — the client waits for confirmation.
-
 pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> Response {
     // Clients send the token differently: the standard NC client uses form
     // (token=...), Yaga/Neon use JSON ({"token":"..."}). Parse both.
@@ -268,6 +356,3 @@ pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: Header
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
-
-// ---------------------------------------------------------------- utilities
-

@@ -14,6 +14,8 @@
     ExternalLink,
     RefreshCw,
     ArrowUpRight,
+    ArrowLeft,
+    ChevronRight,
   } from 'lucide-svelte';
   import QrCodeSvg from './ui/QrCode.svelte';
 
@@ -136,6 +138,7 @@
   ];
 
   let activeTab = $state('general');
+  let mobileDetailOpen = $state(false);
   let dialogEl = $state(null);
   let wasOpen = false;
 
@@ -390,6 +393,7 @@
   $effect(() => {
     if (open && !wasOpen) {
       activeTab = 'general';
+      mobileDetailOpen = false;
       loadServerInfo();
       checkLatestRelease(false);
     }
@@ -424,7 +428,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     onclick={onClose}
-    class="rc-modal-overlay fixed inset-0 z-[80] flex items-center justify-center p-4"
+    class="rc-modal-overlay fixed inset-0 z-[80] flex items-center justify-center p-0 sm:p-4"
   >
     <div
       bind:this={dialogEl}
@@ -432,59 +436,89 @@
       onkeydown={(e) => {
         if (e.key === 'Escape') {
           e.stopPropagation();
-          onClose?.();
+          if (typeof window !== 'undefined' && window.innerWidth < 640 && mobileDetailOpen) {
+            mobileDetailOpen = false;
+          } else {
+            onClose?.();
+          }
         } else e.stopPropagation();
       }}
       role="dialog"
       tabindex="-1"
       aria-modal="true"
       aria-label="Settings"
-      class="rc-modal-panel w-full max-w-[840px] h-[560px] max-h-[90vh] bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-2xl overflow-hidden flex flex-col sm:flex-row select-none"
+      class="rc-modal-panel w-full h-full max-w-none max-h-none !rounded-none sm:!rounded-[8px] sm:max-w-[840px] sm:h-[560px] sm:max-h-[90vh] bg-[var(--bg-surface)] border-0 sm:border border-[var(--border-color)] shadow-2xl overflow-hidden flex flex-col sm:flex-row select-none"
     >
-      <!-- Sidebar on desktop, horizontal tab bar on mobile -->
-      <nav class="w-full sm:w-[210px] shrink-0 bg-[var(--bg-sidebar)] border-b sm:border-b-0 sm:border-r border-[var(--border-color)] p-2 sm:p-3 flex flex-row sm:flex-col gap-1 sm:gap-0.5 overflow-x-auto sm:overflow-x-visible">
-        <div class="hidden sm:block px-2.5 pt-1 pb-2 text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">
-          Preferences
-        </div>
-        {#each navItems as item}
-          {@const Icon = item.icon}
-          <button
-            onclick={() => (activeTab = item.id)}
-            class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] sm:text-[13px] text-left cursor-pointer transition-colors whitespace-nowrap shrink-0 {activeTab === item.id
-              ? 'bg-[var(--bg-active)] text-[var(--text-active)] font-medium'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'}"
-          >
-            <span class="flex items-center gap-2 sm:gap-2.5 min-w-0">
-              <Icon size={15} class="shrink-0" />
-              <span>{item.label}</span>
-            </span>
-            {#if item.id === 'about' && hasUpdate}
-              <span class="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0" title="New release available"></span>
-            {/if}
-          </button>
-        {/each}
-      </nav>
-
-      <!-- Right content pane -->
-      <div class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        <div class="rc-modal-header justify-between px-5 sm:px-6 shrink-0">
-          <h2 class="text-[16px] sm:text-[17px] font-semibold text-[var(--text-primary)] tracking-tight">
-            {#if activeTab === 'general'}
-              General
-            {:else if activeTab === 'devices'}
-              Devices & QR
-            {:else if activeTab === 'appearance'}
-              Interface and theme
-            {:else if activeTab === 'files'}
-              Files
-            {:else}
-              About Rustcloud
-            {/if}
-          </h2>
+      <!-- Sidebar on desktop; full-screen vertical category list on mobile -->
+      <nav class="{mobileDetailOpen ? 'hidden sm:flex' : 'flex'} w-full sm:w-[210px] flex-1 sm:flex-initial shrink-0 bg-[var(--bg-sidebar)] sm:border-r border-[var(--border-color)] flex-col overflow-y-auto">
+        <div class="rc-modal-header justify-between px-5 sm:hidden shrink-0">
+          <h2 class="text-[17px] font-semibold text-[var(--text-primary)] tracking-tight">Settings</h2>
           <button
             onclick={onClose}
             title="Close"
             class="rc-dialog-close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div class="hidden sm:block px-5 pt-4 pb-2 text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">
+          Preferences
+        </div>
+        <div class="p-3 sm:px-3 sm:pt-0 sm:pb-3 flex flex-col gap-1 sm:gap-0.5">
+          {#each navItems as item}
+            {@const Icon = item.icon}
+            <button
+              onclick={() => { activeTab = item.id; mobileDetailOpen = true; }}
+              class="flex items-center justify-between gap-2 px-3.5 py-3 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-md text-[14.5px] sm:text-[13px] text-left cursor-pointer transition-colors whitespace-nowrap shrink-0 {activeTab === item.id
+                ? 'bg-[var(--bg-surface)] sm:bg-[var(--bg-active)] text-[var(--text-primary)] sm:text-[var(--text-active)] font-medium shadow-xs sm:shadow-none border border-[var(--border-color)] sm:border-0'
+                : 'bg-[var(--bg-surface)] sm:bg-transparent text-[var(--text-primary)] sm:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] border border-[var(--border-color)] sm:border-0'}"
+            >
+              <span class="flex items-center gap-3 sm:gap-2.5 min-w-0">
+                <Icon size={17} class="shrink-0 sm:w-[15px] sm:h-[15px] text-[var(--accent)] sm:text-current" />
+                <span>{item.label}</span>
+              </span>
+              <span class="flex items-center gap-2 shrink-0">
+                {#if item.id === 'about' && hasUpdate}
+                  <span class="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0" title="New release available"></span>
+                {/if}
+                <ChevronRight size={16} class="text-[var(--text-tertiary)] sm:hidden" />
+              </span>
+            </button>
+          {/each}
+        </div>
+      </nav>
+
+      <!-- Right content pane (desktop always visible; mobile shown when a category is selected) -->
+      <div class="{mobileDetailOpen ? 'flex' : 'hidden sm:flex'} flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
+        <div class="rc-modal-header justify-between px-4 sm:px-6 shrink-0">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onclick={() => (mobileDetailOpen = false)}
+              aria-label="Back to settings"
+              title="Back"
+              class="sm:hidden w-8 h-8 -ml-1 rounded-md flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:scale-[0.95] cursor-pointer shrink-0"
+            >
+              <ArrowLeft size={18} />
+            </button>
+            <h2 class="text-[16px] sm:text-[17px] font-semibold text-[var(--text-primary)] tracking-tight truncate">
+              {#if activeTab === 'general'}
+                General
+              {:else if activeTab === 'devices'}
+                Devices & QR
+              {:else if activeTab === 'appearance'}
+                Interface and theme
+              {:else if activeTab === 'files'}
+                Files
+              {:else}
+                About Rustcloud
+              {/if}
+            </h2>
+          </div>
+          <button
+            onclick={onClose}
+            title="Close"
+            class="rc-dialog-close shrink-0"
           >
             <X size={16} />
           </button>
