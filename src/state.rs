@@ -27,6 +27,9 @@ pub(crate) enum PushPayload {
         path: String,
         recipient: Option<String>,
     },
+    Notification {
+        users: Vec<String>,
+    },
 }
 
 #[derive(Clone)]

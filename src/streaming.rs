@@ -113,44 +113,77 @@ async fn finish_temporary(
 /// Stream an HTTP request body to `target` without collecting it in memory.
 /// The destination is replaced only after the complete body was written.
 pub(crate) async fn store_body(body: Body, target: &Path) -> io::Result<u64> {
-    let (temporary, mut file) = create_temporary_file(target, "upload").await?;
+    let (temporary, file) = create_temporary_file(target, "upload").await?;
+    let mut writer = tokio::io::BufWriter::with_capacity(256 * 1024, file);
     let mut stream = body.into_data_stream();
     let mut written = 0u64;
     let result = async {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|error| io::Error::new(io::ErrorKind::Other, error))?;
-            file.write_all(&chunk).await?;
+            writer.write_all(&chunk).await?;
             written += chunk.len() as u64;
         }
-        file.flush().await?;
+        writer.flush().await?;
         Ok(written)
     }
     .await;
+    let file = writer.into_inner();
     finish_temporary(result, &temporary, target, file).await
 }
 
 /// Concatenate files into `target` using bounded buffers. The destination is
 /// replaced only after every input file has been copied successfully.
 pub(crate) async fn assemble_files(chunks: &[PathBuf], target: &Path) -> io::Result<u64> {
-    let (temporary, mut output) = create_temporary_file(target, "assemble").await?;
-    let result = async {
+    let (temporary, file) = create_temporary_file(target, "assemble").await?;
+    drop(file);
+    let chunks_owned = chunks.to_vec();
+    let temp_clone = temporary.clone();
+    let copy_res = tokio::task::spawn_blocking(move || -> io::Result<u64> {
+        use std::io::{Read, Write};
+        let out_file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&temp_clone)?;
+        let mut writer = std::io::BufWriter::with_capacity(1024 * 1024, out_file);
+        let mut buf = vec![0u8; 1024 * 1024];
         let mut total = 0u64;
-        for chunk in chunks {
-            let metadata = tokio::fs::symlink_metadata(chunk).await?;
-            if !metadata.is_file() {
+        for chunk in &chunks_owned {
+            let meta = std::fs::symlink_metadata(chunk)?;
+            if !meta.is_file() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "chunk is not a regular file",
                 ));
             }
-            let mut input = tokio::fs::File::open(chunk).await?;
-            total += tokio::io::copy(&mut input, &mut output).await?;
+            let mut input = std::fs::File::open(chunk)?;
+            loop {
+                let n = input.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..n])?;
+                total += n as u64;
+            }
         }
-        output.flush().await?;
+        writer.flush()?;
         Ok(total)
+    })
+    .await
+    .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+
+    match copy_res {
+        Ok(total) => match replace_file(&temporary, target).await {
+            Ok(()) => Ok(total),
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temporary).await;
+                Err(error)
+            }
+        },
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            Err(error)
+        }
     }
-    .await;
-    finish_temporary(result, &temporary, target, output).await
 }
 
 /// A response stream which removes its temporary archive when the response is

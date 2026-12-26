@@ -27,12 +27,15 @@ mod memories;
 mod notes;
 mod ocs;
 mod push;
+mod push_proxy;
 mod setup;
 mod security;
 mod streaming;
 mod state;
 mod systemtags;
+mod talk;
 mod trash;
+mod user_status;
 mod users;
 mod util;
 mod versions;
@@ -53,7 +56,7 @@ use tokio::sync::broadcast;
 use config::Config;
 use dav::{dav_favorites_root, dav_handler, share_write_guard};
 use dav::uploads::uploads_handler;
-use login::{login_flow_page, login_v2_poll, login_v2_start};
+use login::{login_flow_page, login_v1_flow, login_v2_poll, login_v2_start};
 use ocs::{capabilities, navigation_apps, notifications_empty, ocs_user, predefined_statuses,
           search_files, search_providers, sharees_empty, shares_empty, user_status, apppassword_delete, push_register};
 use push::ws_handler;
@@ -528,7 +531,9 @@ async fn main() {
         .route("/apps/memories/api/clusters/{*rest}", get(memories::clusters))
         .route("/index.php/apps/memories/api/folders/sub", get(memories::folders_sub))
         .route("/apps/memories/api/folders/sub", get(memories::folders_sub))
-        // Login Flow v2
+        // Login Flow v1 & v2
+        .route("/index.php/login/flow", any(login_v1_flow))
+        .route("/login/flow", any(login_v1_flow))
         .route("/index.php/login/v2", post(login_v2_start))
         .route("/index.php/login/v2/poll", any(login_v2_poll))
         .route("/index.php/login/v2/flow/{token}", any(login_flow_page))
@@ -565,20 +570,99 @@ async fn main() {
         .route("/ocs/v2.php/cloud/users/{id}", get(ocs_user))
         .route(
             "/ocs/v1.php/apps/notifications/api/v2/notifications",
-            get(notifications_empty),
+            get(talk::notifications_list).delete(talk::notifications_delete_all),
         )
         .route(
             "/ocs/v2.php/apps/notifications/api/v2/notifications",
-            get(notifications_empty),
+            get(talk::notifications_list).delete(talk::notifications_delete_all),
+        )
+        .route(
+            "/ocs/v1.php/apps/notifications/api/v2/notifications/{id}",
+            delete(talk::notifications_delete_one),
+        )
+        .route(
+            "/ocs/v2.php/apps/notifications/api/v2/notifications/{id}",
+            delete(talk::notifications_delete_one),
         )
         .route(
             "/ocs/v2.php/apps/user_status/api/v1/predefined_statuses",
             get(predefined_statuses),
         )
-        .route("/ocs/v2.php/apps/user_status/api/v1/user_status", get(user_status))
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/predefined_statuses",
+            get(predefined_statuses),
+        )
+        .route(
+            "/ocs/v2.php/apps/user_status/api/v1/user_status",
+            get(user_status::user_status_get).delete(user_status::user_status_reset),
+        )
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/user_status",
+            get(user_status::user_status_get).delete(user_status::user_status_reset),
+        )
+        .route(
+            "/ocs/v2.php/apps/user_status/api/v1/user_status/status",
+            put(user_status::user_status_set_status),
+        )
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/user_status/status",
+            put(user_status::user_status_set_status),
+        )
+        .route(
+            "/ocs/v2.php/apps/user_status/api/v1/user_status/message/custom",
+            put(user_status::user_status_set_custom_message),
+        )
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/user_status/message/custom",
+            put(user_status::user_status_set_custom_message),
+        )
+        .route(
+            "/ocs/v2.php/apps/user_status/api/v1/user_status/message/predefined",
+            put(user_status::user_status_set_predefined_message),
+        )
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/user_status/message/predefined",
+            put(user_status::user_status_set_predefined_message),
+        )
+        .route(
+            "/ocs/v2.php/apps/user_status/api/v1/user_status/message",
+            delete(user_status::user_status_clear_message),
+        )
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/user_status/message",
+            delete(user_status::user_status_clear_message),
+        )
+        .route(
+            "/ocs/v2.php/apps/user_status/api/v1/heartbeat",
+            any(user_status::user_status_heartbeat),
+        )
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/heartbeat",
+            any(user_status::user_status_heartbeat),
+        )
+        .route(
+            "/ocs/v2.php/apps/user_status/api/v1/statuses",
+            get(user_status::user_status_list),
+        )
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/statuses",
+            get(user_status::user_status_list),
+        )
+        .route(
+            "/ocs/v2.php/apps/user_status/api/v1/statuses/{user_id}",
+            get(user_status::user_status_get_other),
+        )
+        .route(
+            "/ocs/v1.php/apps/user_status/api/v1/statuses/{user_id}",
+            get(user_status::user_status_get_other),
+        )
         .route(
             "/ocs/v2.php/apps/notifications/api/v2/push",
-            post(push_register).delete(push_register),
+            post(push_proxy::push_register).delete(push_proxy::push_delete),
+        )
+        .route(
+            "/ocs/v1.php/apps/notifications/api/v2/push",
+            post(push_proxy::push_register).delete(push_proxy::push_delete),
         )
         .route("/ocs/v2.php/core/apppassword", delete(apppassword_delete))
         .route(
@@ -605,6 +689,94 @@ async fn main() {
             "/ocs/v2.php/apps/files_sharing/api/v1/sharees",
             get(shares::sharees),
         )
+        // Nextcloud Talk (spreed) text-only messaging OCS API
+        .route("/ocs/v2.php/core/autocomplete/get", get(talk::core_autocomplete))
+        .route("/ocs/v1.php/core/autocomplete/get", get(talk::core_autocomplete))
+        .route("/ocs/v2.php/apps/files/api/v1/templates", get(talk::files_templates_empty))
+        .route("/ocs/v1.php/apps/files/api/v1/templates", get(talk::files_templates_empty))
+        .route("/ocs/v2.php/profile/{user_id}", get(talk::profile_ok))
+        .route("/ocs/v2.php/references/resolve", get(talk::references_resolve_ok))
+        .route("/ocs/v2.php/apps/dav/api/v1/events/upcoming", get(talk::upcoming_events_empty))
+        .route("/ocs/v1.php/apps/dav/api/v1/events/upcoming", get(talk::upcoming_events_empty))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/signaling/settings", get(talk::signaling_settings))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/signaling/settings", get(talk::signaling_settings))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/signaling/{token}", any(talk::signaling_room))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/signaling/{token}", any(talk::signaling_room))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/listed-room", get(talk::listed_rooms))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/listed-room", get(talk::listed_rooms))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/federation/invitation", get(talk::federation_invitations_empty))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/federation/invitation", get(talk::federation_invitations_empty))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/reaction/{token}/{message_id}", get(talk::reaction_list).post(talk::reaction_add).delete(talk::reaction_delete))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/reaction/{token}/{message_id}", get(talk::reaction_list).post(talk::reaction_add).delete(talk::reaction_delete))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/breakout-rooms", get(talk::room_breakout_rooms))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/breakout-rooms", get(talk::room_breakout_rooms))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/breakout-rooms/participants", get(talk::room_breakout_rooms))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/breakout-rooms/participants", get(talk::room_breakout_rooms))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/avatar", get(talk::room_avatar).post(talk::room_avatar_upload).delete(talk::room_avatar_delete))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/avatar", get(talk::room_avatar).post(talk::room_avatar_upload).delete(talk::room_avatar_delete))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/avatar/dark", get(talk::room_avatar))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/avatar/dark", get(talk::room_avatar))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/avatar/emoji", post(talk::room_avatar_emoji))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/avatar/emoji", post(talk::room_avatar_emoji))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/archive", post(talk::room_archive_set).delete(talk::room_archive_unset))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/archive", post(talk::room_archive_set).delete(talk::room_archive_unset))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/listable", axum::routing::put(talk::room_set_listable))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/listable", axum::routing::put(talk::room_set_listable))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/participants/state", axum::routing::put(talk::participants_state_ok))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/participants/state", axum::routing::put(talk::participants_state_ok))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/share/overview", get(talk::chat_share_overview))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/share/overview", get(talk::chat_share_overview))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/context", get(talk::chat_message_context))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/context", get(talk::chat_message_context))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/schedule", get(talk::chat_schedule_empty))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/schedule", get(talk::chat_schedule_empty))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room", get(talk::rooms_list).post(talk::room_create))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room", get(talk::rooms_list).post(talk::room_create))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/note-to-self", get(talk::room_note_to_self))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/note-to-self", get(talk::room_note_to_self))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}", get(talk::room_get).put(talk::room_rename).delete(talk::room_delete))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}", get(talk::room_get).put(talk::room_rename).delete(talk::room_delete))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/description", axum::routing::put(talk::room_set_description))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/description", axum::routing::put(talk::room_set_description))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/read-only", axum::routing::put(talk::room_set_read_only))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/read-only", axum::routing::put(talk::room_set_read_only))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/attendees/permissions", axum::routing::put(talk::room_set_attendee_permissions))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/attendees/permissions", axum::routing::put(talk::room_set_attendee_permissions))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/permissions/all", axum::routing::put(talk::room_set_default_permissions))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/permissions/all", axum::routing::put(talk::room_set_default_permissions))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/mention-permissions", axum::routing::put(talk::room_set_mention_permissions))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/mention-permissions", axum::routing::put(talk::room_set_mention_permissions))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/notify", post(talk::room_set_notify))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/notify", post(talk::room_set_notify))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/notify-calls", post(talk::room_set_notify_calls))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/notify-calls", post(talk::room_set_notify_calls))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/public", post(talk::room_make_public).delete(talk::room_make_private))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/public", post(talk::room_make_public).delete(talk::room_make_private))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/participants", get(talk::room_participants).post(talk::room_add_participant).delete(talk::room_remove_participant))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/participants", get(talk::room_participants).post(talk::room_add_participant).delete(talk::room_remove_participant))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/participants/self", delete(talk::room_leave_self))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/participants/self", delete(talk::room_leave_self))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/moderators", post(talk::room_promote_moderator).delete(talk::room_demote_moderator))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/moderators", post(talk::room_promote_moderator).delete(talk::room_demote_moderator))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/participants/active", post(talk::room_join_active).delete(talk::room_leave_active))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/participants/active", post(talk::room_join_active).delete(talk::room_leave_active))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/favorite", post(talk::room_favorite_set).delete(talk::room_favorite_unset))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/favorite", post(talk::room_favorite_set).delete(talk::room_favorite_unset))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/favorites", post(talk::room_favorite_set).delete(talk::room_favorite_unset))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/favorites", post(talk::room_favorite_set).delete(talk::room_favorite_unset))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}", get(talk::chat_receive).post(talk::chat_send))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}", get(talk::chat_receive).post(talk::chat_send))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/read", post(talk::chat_read).delete(talk::chat_unread))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/read", post(talk::chat_read).delete(talk::chat_unread))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/attachment", post(talk::chat_attachment_post))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/attachment", post(talk::chat_attachment_post))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/mentions", get(talk::chat_mentions))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/mentions", get(talk::chat_mentions))
+        .route("/core/img/filetypes/link.svg", get(talk::filetype_link_svg))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/attachment/folder", post(talk::chat_attachment_folder))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/attachment/folder", post(talk::chat_attachment_folder))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/{message_id}", axum::routing::put(talk::chat_edit).delete(talk::chat_delete))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/{message_id}", axum::routing::put(talk::chat_edit).delete(talk::chat_delete))
         // Public links: page + download + WebDAV proxy by token.
         .route("/s/{*rest}", any(shares::public_page))
         .route("/s/", any(shares::public_page))
@@ -655,6 +827,7 @@ async fn main() {
         println!("  {u} -> {}", r.display());
     }
     caldav::db_init(&state);
+    talk::db_init(&state);
     init_etag_salt(&state);
     println!("Users: {}", state.users.keys().cloned().collect::<Vec<_>>().join(", "));
 

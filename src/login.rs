@@ -323,24 +323,41 @@ async function grantAccess() {{
 
 /// POST /index.php/login/v2/poll — the client waits for confirmation.
 pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> Response {
-    // Clients send the token differently: the standard NC client uses form
-    // (token=...), Yaga/Neon use JSON ({"token":"..."}). Parse both.
+    // Clients send the token differently: query string (?token=...), form (token=...),
+    // JSON ({"token":"..."}), or multipart/form-data. Parse all of them.
     let raw = String::from_utf8_lossy(&body);
-    let token = if raw.trim_start().starts_with('{') {
-        serde_json::from_str::<serde_json::Value>(&raw)
-            .ok()
-            .and_then(|v| v.get("token")?.as_str().map(String::from))
-            .unwrap_or_default()
-    } else {
-        let mut token = String::new();
-        for pair in raw.split('&') {
+    let mut token = String::new();
+    if let Some(q) = uri.query() {
+        for pair in q.split('&') {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            if k == "token" {
+            if k == "token" && !v.is_empty() {
                 token = url_decode(v);
             }
         }
-        token
-    };
+    }
+    if token.is_empty() && raw.trim_start().starts_with('{') {
+        token = serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| v.get("token")?.as_str().map(String::from))
+            .unwrap_or_default();
+    }
+    if token.is_empty() && raw.contains("name=\"token\"") {
+        if let Some(pos) = raw.find("name=\"token\"") {
+            let after = &raw[pos + "name=\"token\"".len()..];
+            if let Some(sep) = after.find("\r\n\r\n").or_else(|| after.find("\n\n")) {
+                let val_start = &after[sep..].trim_start_matches(&['\r', '\n'][..]);
+                token = val_start.lines().next().unwrap_or("").trim().to_string();
+            }
+        }
+    }
+    if token.is_empty() {
+        for pair in raw.split('&') {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            if k == "token" && !v.is_empty() {
+                token = url_decode(v);
+            }
+        }
+    }
     let flows = state.login_flow.lock().unwrap();
     match flows.get(&token) {
         Some(Some((login, password))) => {
@@ -355,4 +372,141 @@ pub(crate) async fn login_v2_poll(State(state): State<AppState>, headers: Header
         // Not confirmed yet: 404, the client keeps polling.
         _ => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// Login Flow v1 (GET/POST /index.php/login/flow) used by Nextcloud Talk Desktop (Electron).
+/// Redirects to `nc://login/server:<url>&user:<user>&password:<app_password>`.
+pub(crate) async fn login_v1_flow(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if method == Method::POST {
+        let base = public_base_url(&state, &headers, &uri);
+        let authed_user = if let Some(u) = crate::auth::check_basic_auth(&headers, &state) {
+            Some(u)
+        } else {
+            let mut user = String::new();
+            let mut password = String::new();
+            for pair in String::from_utf8_lossy(&body).split('&') {
+                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                match k {
+                    "user" => user = url_decode(v),
+                    "password" => password = url_decode(v),
+                    _ => {}
+                }
+            }
+            let ok = crate::auth::user_pass_hash(&state, &user)
+                .is_some_and(|h| crate::users::verify_password(&password, &h));
+            if ok { Some(user) } else { None }
+        };
+
+        if let Some(user) = authed_user {
+            let (_, app_token) = crate::auth::create_app_password(&state, &user, "Nextcloud Talk Desktop");
+            let nc_url = format!("nc://login/server:{base}&user:{user}&password:{app_token}");
+            if headers.get(axum::http::header::AUTHORIZATION).is_some() {
+                return axum::Json(serde_json::json!({ "redirect": nc_url })).into_response();
+            }
+            return (
+                StatusCode::SEE_OTHER,
+                [(axum::http::header::LOCATION, nc_url)],
+                "",
+            )
+                .into_response();
+        }
+
+        let err_inner = r##"
+  <h1>Sign in to Rustcloud</h1>
+  <p class="sub">Connect Nextcloud Talk</p>
+  <div class="error">Wrong username or password.</div>
+  <a href="/index.php/login/flow" class="btn">Try again</a>
+"##;
+        return (
+            StatusCode::UNAUTHORIZED,
+            [("Content-Type", "text/html; charset=utf-8")],
+            render_flow_page("Sign in to Rustcloud", err_inner, ""),
+        )
+            .into_response();
+    }
+
+    let inner = r##"
+  <div id="grant-box" class="hidden">
+    <h1>Grant access</h1>
+    <p class="sub">Authorize Nextcloud Talk to access your Rustcloud account</p>
+    <div class="user-pill" id="grant-user"></div>
+    <div id="grant-err" class="error hidden"></div>
+    <button type="button" id="grant-btn" class="btn" onclick="grantAccess()">Grant access</button>
+    <button type="button" class="btn-secondary" onclick="showPasswordForm()">Use another account</button>
+  </div>
+
+  <div id="login-box">
+    <h1>Sign in to Rustcloud</h1>
+    <p class="sub">Connect Nextcloud Talk</p>
+    <form method="POST" action="/index.php/login/flow">
+      <div class="field">
+        <label for="user">Username</label>
+        <input id="user" name="user" placeholder="e.g. demo" autocomplete="username" autofocus>
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" placeholder="Password" autocomplete="current-password">
+        <button type="button" class="eye" aria-label="Show password" onclick="var p=document.getElementById('password');p.type=p.type==='password'?'text':'password'">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+      <button type="submit" class="btn">Sign in</button>
+    </form>
+  </div>
+"##;
+    let script = r##"
+<script>
+(function(){
+  try {
+    var a = localStorage.getItem('rc_auth');
+    var u = localStorage.getItem('rc_user');
+    if (a && u && a.indexOf('Basic ') === 0) {
+      document.getElementById('grant-user').textContent = u;
+      document.getElementById('grant-box').classList.remove('hidden');
+      document.getElementById('login-box').classList.add('hidden');
+    }
+  } catch (e) {}
+})();
+function showPasswordForm() {
+  document.getElementById('grant-box').classList.add('hidden');
+  document.getElementById('login-box').classList.remove('hidden');
+  document.getElementById('user').focus();
+}
+async function grantAccess() {
+  var btn = document.getElementById('grant-btn');
+  var err = document.getElementById('grant-err');
+  btn.disabled = true;
+  btn.textContent = 'Authorizing...';
+  err.classList.add('hidden');
+  try {
+    var a = localStorage.getItem('rc_auth');
+    var res = await fetch('/index.php/login/flow', {
+      method: 'POST',
+      headers: { 'Authorization': a }
+    });
+    if (!res.ok) throw new Error('Session expired, please sign in with password');
+    var data = await res.json();
+    if (data && data.redirect) {
+      window.location.href = data.redirect;
+    }
+  } catch (e) {
+    err.textContent = e.message || 'Authorization failed';
+    err.classList.remove('hidden');
+    btn.disabled = false;
+    btn.textContent = 'Grant access';
+  }
+}
+</script>"##;
+    (
+        StatusCode::OK,
+        [("Content-Type", "text/html; charset=utf-8")],
+        render_flow_page("Sign in to Rustcloud", inner, script),
+    )
+        .into_response()
 }

@@ -161,12 +161,79 @@ pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderM
                 "supports_public_sharing": false
             },
             "tasks": {"version": "0.16.0"},
+            "spreed": {
+                "version": "20.1.0",
+                "features": [
+                    "chat-v2",
+                    "conversation-v4",
+                    "chat-read-status",
+                    "chat-read-marker",
+                    "chat-reference-id",
+                    "chat-replies",
+                    "edit-messages",
+                    "delete-messages",
+                    "last-room-activity",
+                    "favorites",
+                    "note-to-self",
+                    "listable-rooms",
+                    "notification-levels",
+                    "notification-calls",
+                    "room-description",
+                    "read-only-rooms",
+                    "attachments",
+                    "rich-object-sharing",
+                    "rich-object-list-media",
+                    "rich-object-delete",
+                    "conversation-permissions",
+                    "chat-permission",
+                    "react-permission",
+                    "publishing-permissions",
+                    "single-conversation-status",
+                    "chat-unread",
+                    "chat-read-last",
+                    "chat-get-context",
+                    "markdown-messages",
+                    "no-ping",
+                    "system-messages",
+                    "reactions",
+                    "avatar",
+                    "archived-conversations-v2",
+                    "unified-search"
+                ],
+                "config": {
+                    "attachments": {
+                        "allowed": true,
+                        "folder": "/Talk",
+                        "conversation-subfolders": true
+                    },
+                    "chat": {
+                        "max-length": 32000,
+                        "read-privacy": 0,
+                        "has-translation-providers": false
+                    },
+                    "conversations": {
+                        "can-create": true,
+                        "description-length": 2000,
+                        "list-style": "two-lines",
+                        "sort-order": "activity"
+                    },
+                    "permissions": {
+                        "max-default": 510,
+                        "max-custom": 511,
+                        "default": 502
+                    },
+                    "signaling": {
+                        "mode": "internal",
+                        "session-ping-limit": 200
+                    }
+                }
+            },
             "notifications": {"ocs-endpoints": ["list", "get", "delete"]},
             "notify_push": {
                 // Scheme from X-Forwarded-Proto (behind a reverse proxy) or from the request scheme;
                 // otherwise https clients would get ws:// and hit the proxy's 301 redirect.
                 "endpoints": {"websocket": format!("{}/ws", websocket_base.trim_end_matches('/'))},
-                "type": ["files"]
+                "type": ["files", "notifications"]
             }
         }
     }), &headers, &uri)
@@ -292,6 +359,36 @@ pub(crate) async fn search_providers(headers: HeaderMap, uri: Uri) -> Response {
             "isExternalProvider": false,
             "triggersOptionalSearchParameters": [],
             "inAppSearch": false
+        },
+        {
+            "id": "talk-message",
+            "appId": "spreed",
+            "name": "Messages",
+            "icon": "",
+            "order": 2,
+            "isExternalProvider": false,
+            "triggersOptionalSearchParameters": [],
+            "inAppSearch": true
+        },
+        {
+            "id": "talk-message-current",
+            "appId": "spreed",
+            "name": "Messages in current conversation",
+            "icon": "",
+            "order": 3,
+            "isExternalProvider": false,
+            "triggersOptionalSearchParameters": [],
+            "inAppSearch": true
+        },
+        {
+            "id": "talk-conversations",
+            "appId": "spreed",
+            "name": "Conversations",
+            "icon": "",
+            "order": 4,
+            "isExternalProvider": false,
+            "triggersOptionalSearchParameters": [],
+            "inAppSearch": true
         }
     ]), &headers, &uri)
 }
@@ -575,7 +672,12 @@ fn search_index_roots_page(
 }
 
 /// GET /ocs/v2.php/search/providers/files/search?term=...&limit=30&cursor=0 — turbo SQLite search.
-pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+pub(crate) async fn search_files(
+    State(state): State<AppState>,
+    axum::extract::Path(provider): axum::extract::Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
@@ -606,6 +708,21 @@ pub(crate) async fn search_files(State(state): State<AppState>, headers: HeaderM
     let offset = get_param("cursor")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
+    if provider.starts_with("talk-") {
+        let base_url = public_base_url(&state, &headers, &uri);
+        let from_param = get_param("from").unwrap_or_default();
+        let data = crate::talk::unified_search_messages(
+            &state,
+            &user,
+            &provider,
+            &term_lc,
+            &from_param,
+            limit,
+            offset,
+            &base_url,
+        );
+        return ocs_response(data, &headers, &uri);
+    }
     let order = parse_search_order(
         get_param("sortOrder").and_then(|v| v.parse::<i64>().ok()),
         get_param("sort"),

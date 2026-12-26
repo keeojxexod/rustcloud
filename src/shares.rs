@@ -476,6 +476,67 @@ pub(crate) async fn shares_create(
         return ocs_json(share_json(&state, &s, &base_url), &headers, &uri);
     }
 
+    if share_type == 10 {
+        let Some(room_token) = get("shareWith").filter(|v| !v.is_empty()) else {
+            return crate::ocs::ocs_error("please specify a valid conversation", StatusCode::BAD_REQUEST, &headers, &uri);
+        };
+        let fid = crate::util::file_id_of(&state, &target) as i64;
+        let mime = if md.is_dir() {
+            "httpd/unix-directory"
+        } else {
+            crate::util::guess_mime(&name)
+        };
+        let mut ref_id = get("referenceId").unwrap_or_default();
+        if ref_id.is_empty() {
+            if let Some(meta_raw) = get("talkMetaData") {
+                if let Ok(mv) = serde_json::from_str::<serde_json::Value>(&meta_raw) {
+                    if let Some(rid_s) = mv.get("referenceId").and_then(|v| v.as_str()) {
+                        ref_id = rid_s.to_string();
+                    }
+                }
+            }
+        }
+        if let Err(err) = crate::talk::post_shared_file_message(
+            &state,
+            &user,
+            &room_token,
+            fid,
+            &name,
+            rel.as_str(),
+            md.len(),
+            mime,
+            &base_url,
+            &ref_id,
+        ) {
+            return crate::ocs::ocs_error(&err, StatusCode::FORBIDDEN, &headers, &uri);
+        }
+        return ocs_json(
+            serde_json::json!({
+                "id": fid.to_string(),
+                "share_type": 10,
+                "uid_owner": user,
+                "displayname_owner": user,
+                "permissions": permissions,
+                "stime": now_secs(),
+                "parent": serde_json::Value::Null,
+                "expiration": serde_json::Value::Null,
+                "token": serde_json::Value::Null,
+                "uid_file_owner": user,
+                "displayname_file_owner": user,
+                "path": format!("/{rel}"),
+                "item_type": item_type,
+                "mimetype": mime,
+                "item_source": fid.to_string(),
+                "file_source": fid,
+                "file_target": format!("/{name}"),
+                "share_with": room_token,
+                "share_with_displayname": room_token,
+            }),
+            &headers,
+            &uri,
+        );
+    }
+
     if share_type != 3 {
         return crate::ocs::ocs_error("unknown share type", StatusCode::BAD_REQUEST, &headers, &uri);
     }
@@ -814,8 +875,31 @@ pub(crate) async fn sharees(
 
 fn parse_form(body: &Bytes, query: Option<&str>) -> Vec<(String, String)> {
     let mut out = vec![];
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            out.push((url_decode(k), url_decode(v)));
+        }
+    }
     let text = String::from_utf8_lossy(body);
-    for pair in text.split('&').chain(query.unwrap_or_default().split('&')) {
+    if text.trim_start().starts_with('{') {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text) {
+            for (k, v) in map {
+                let s = match v {
+                    serde_json::Value::String(s) => s,
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::Bool(b) => b.to_string(),
+                    _ => continue,
+                };
+                out.push((k, s));
+            }
+            return out;
+        }
+    }
+    for pair in text.split('&') {
         if pair.is_empty() {
             continue;
         }

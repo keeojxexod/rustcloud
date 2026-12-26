@@ -474,7 +474,7 @@ pub(crate) async fn dav_handler(
     // themselves — either their own files, or an incoming share mounted at
     // the root level (physically under the share owner's root).
     let mut shared: Option<(crate::shares::Share, String)> = None;
-    let target = {
+    let mut target = {
         let p = path_of(&uri);
         if path_user != user {
             // Someone else's root without a share — 404, like real Nextcloud.
@@ -737,6 +737,16 @@ pub(crate) async fn dav_handler(
             h.insert("Content-Length", HeaderValue::from_static("0"));
             h.insert("Last-Modified", http_date(&target).parse().unwrap());
             return resp;
+        }
+        if !target.is_file() {
+            if let Ok(rel) = target.strip_prefix(state.user_root(&auth_user)) {
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                if let Some(shared_file) = crate::talk::resolve_room_file_for_user(&state, &auth_user, &rel_s) {
+                    if shared_file.is_file() {
+                        target = shared_file;
+                    }
+                }
+            }
         }
         if !target.is_file() {
             return StatusCode::NOT_FOUND.into_response();

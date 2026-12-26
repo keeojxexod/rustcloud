@@ -67,6 +67,10 @@ pub(crate) fn preview_allowed(state: &crate::state::AppState, user: &str, path: 
         return crate::security::authorize_read_path(state, user, path);
     }
 
+    if crate::talk::user_can_access_path(state, user, path) {
+        return true;
+    }
+
     // A file ID can also refer to an incoming share. Check the physical path
     // against every active share instead of trusting the global file ID index.
     crate::shares::shares_for_user(state, user).iter().any(|share| {
@@ -231,8 +235,15 @@ pub(crate) async fn preview(
             image_response(bytes)
         }
         // Unsupported or damaged images must not turn a thumbnail request into
-        // a full-file download. The client keeps its generic file icon instead.
-        Ok(None) => StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),
+        // a full-file download. If forceIcon=1 is requested, return a generic PNG file icon.
+        Ok(None) => {
+            let force_icon = q.split('&').any(|kv| kv == "forceIcon=1" || kv == "forceIcon=true");
+            if force_icon {
+                image_response(generate_file_icon_png(bucket))
+            } else {
+                StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response()
+            }
+        }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -296,6 +307,41 @@ pub(crate) fn generate_thumbnail(path: &std::path::Path, bucket: u64) -> Option<
         .write_to(&mut out, image::ImageFormat::Jpeg)
         .ok()?;
     Some(out.into_inner())
+}
+
+pub(crate) fn generate_file_icon_png(bucket: u64) -> Vec<u8> {
+    let sz = (bucket.clamp(64, 512)) as u32;
+    let mut img = image::RgbaImage::from_pixel(sz, sz, image::Rgba([241, 245, 249, 255]));
+    let pad_x = sz / 5;
+    let pad_y = sz / 7;
+    let x1 = pad_x;
+    let x2 = sz - pad_x;
+    let y1 = pad_y;
+    let y2 = sz - pad_y;
+    for y in y1..y2 {
+        for x in x1..x2 {
+            let border = x <= x1 + 2 || x >= x2 - 3 || y <= y1 + 2 || y >= y2 - 3;
+            let px = if border {
+                image::Rgba([148, 163, 184, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+    let line_x1 = x1 + sz / 10;
+    let line_x2 = x2 - sz / 10;
+    for row in 0..3 {
+        let ly = y1 + sz / 5 + row * (sz / 10);
+        for y in ly..(ly + (sz / 32).max(2)).min(y2 - 4) {
+            for x in line_x1..line_x2 {
+                img.put_pixel(x, y, image::Rgba([100, 116, 139, 255]));
+            }
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png);
+    out.into_inner()
 }
 
 pub(crate) async fn index() -> Response {

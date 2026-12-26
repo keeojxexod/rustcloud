@@ -46,6 +46,7 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
     // send it targeted id lists; everyone else gets "notify_file" (full rescan).
     let mut opted_in = false;
     let mut path_opted_in = false;
+    let mut notif_opted_in = false;
     let mut rx = state.push_tx.subscribe();
     loop {
         tokio::select! {
@@ -97,6 +98,12 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
                                 serde_json::json!({"path": path})
                             )
                         }
+                        PushPayload::Notification { users } => {
+                            if !notif_opted_in || !users.iter().any(|u| u.as_str() == creds[0].as_str()) {
+                                continue;
+                            }
+                            "notify_notification".to_string()
+                        }
                     };
                     if socket.send(WsMessage::Text(text.clone().into())).await.is_err() {
                         return;
@@ -113,6 +120,8 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
                         opted_in = true;
                     } else if t.as_str() == "listen notify_file_paths" {
                         path_opted_in = true;
+                    } else if t.as_str() == "listen notify_notification" {
+                        notif_opted_in = true;
                     }
                 }
                 Some(Ok(_)) => {} // ping/pong/close handled by axum
