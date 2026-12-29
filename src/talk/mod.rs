@@ -62,10 +62,10 @@ const PERM_CHAT: i64 = 128;
 
 const PERM_REACT: i64 = 256;
 
-// Default attendee permissions: CHAT (128) | REACT (256) (no audio/video calls, no lobby)
+// Default attendee permissions: CALL (2 | 4 | 16 | 32 | 64) | CHAT (128) | REACT (256) = 502
 
 
-const DEFAULT_PERMISSIONS: i64 = PERM_CHAT | PERM_REACT;
+const DEFAULT_PERMISSIONS: i64 = 2 | 4 | 16 | 32 | 64 | PERM_CHAT | PERM_REACT;
 
 
 fn resolve_room_perms(
@@ -80,7 +80,7 @@ fn resolve_room_perms(
 
 ) -> rusqlite::Result<(i64, i64, i64, i64, i64, i64)> {
     let (read_only, def_p): (i64, i64) = conn.query_row(
-        "SELECT read_only, COALESCE(default_permissions, 384)
+        "SELECT read_only, COALESCE(default_permissions, 502)
          FROM talk_rooms WHERE id = ?1",
         params![rid],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -208,9 +208,13 @@ pub fn ensure_talk_schema(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN listable INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN avatar_version TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN mention_permissions INTEGER NOT NULL DEFAULT 0", []);
-    let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN default_permissions INTEGER NOT NULL DEFAULT 392", []);
+    let _ = conn.execute("ALTER TABLE talk_participants ADD COLUMN in_call INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN default_permissions INTEGER NOT NULL DEFAULT 502", []);
+    let _ = conn.execute("UPDATE talk_rooms SET default_permissions = 502 WHERE default_permissions IN (384, 392)", []);
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN lobby_state INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN lobby_timer INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN call_started_ts INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN call_joined_count INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE talk_participants ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE talk_participants ADD COLUMN permissions INTEGER NOT NULL DEFAULT -1", []);
     let _ = conn.execute("ALTER TABLE talk_messages ADD COLUMN message_parameters TEXT NOT NULL DEFAULT '{}'", []);
@@ -414,7 +418,20 @@ fn format_message_for(conn: &Connection, m: &MsgRow, include_parent: bool, viewe
     obj.insert("actorId".into(), json!(m.actor_id));
     obj.insert("actorDisplayName".into(), json!(m.actor_display_name));
     obj.insert("timestamp".into(), json!(m.timestamp));
-    obj.insert("message".into(), json!(m.message));
+    let display_msg = if m.system_message == "call_started" && m.message == "Исходящий вызов" {
+        if let Some(v) = viewer {
+            if v != m.actor_id {
+                "Входящий вызов".to_string()
+            } else {
+                m.message.clone()
+            }
+        } else {
+            m.message.clone()
+        }
+    } else {
+        m.message.clone()
+    };
+    obj.insert("message".into(), json!(display_msg));
     let mparams: Value = serde_json::from_str(&m.message_parameters).unwrap_or_else(|_| json!({}));
     obj.insert("messageParameters".into(), mparams);
     obj.insert("messageType".into(), json!(m.message_type));
@@ -622,10 +639,30 @@ fn build_room_json(
     obj.insert("objectId".into(), json!(object_id));
     obj.insert("participantType".into(), json!(participant_type));
     obj.insert("participantFlags".into(), json!(0));
+    let my_in_call: i64 = conn
+        .query_row(
+            "SELECT in_call FROM talk_participants WHERE room_id = ?1 AND user_id = ?2",
+            rusqlite::params![room_id, user],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let has_call: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM talk_participants WHERE room_id = ?1 AND in_call > 0)",
+            rusqlite::params![room_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
+    let active_session_id = crate::signaling::room_user_sessions(&token, user)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| session_id.to_string());
+
     obj.insert("readOnly".into(), json!(read_only));
     obj.insert("hasPassword".into(), json!(false));
-    obj.insert("hasCall".into(), json!(false));
-    obj.insert("canStartCall".into(), json!(false));
+    obj.insert("hasCall".into(), json!(has_call));
+    obj.insert("canStartCall".into(), json!(true));
     obj.insert("lastActivity".into(), json!(last_activity));
     obj.insert("isFavorite".into(), json!(is_favorite != 0));
     obj.insert("notificationLevel".into(), json!(notification_level));
@@ -642,7 +679,7 @@ fn build_room_json(
     obj.insert("attendeePin".into(), Value::Null);
     obj.insert("attendeePermissions".into(), json!(att_perms));
     obj.insert("defaultPermissions".into(), json!(def_perms));
-    obj.insert("callPermissions".into(), json!(0));
+    obj.insert("callPermissions".into(), json!(eff_perms));
     obj.insert("permissions".into(), json!(eff_perms));
     if room_type == ROOM_TYPE_ONE_TO_ONE {
         obj.insert("status".into(), json!("online"));
@@ -650,7 +687,7 @@ fn build_room_json(
         obj.insert("statusMessage".into(), Value::Null);
         obj.insert("statusClearAt".into(), Value::Null);
     }
-    obj.insert("sessionId".into(), json!(session_id));
+    obj.insert("sessionId".into(), json!(active_session_id));
     obj.insert("lastPing".into(), json!(last_ping));
     obj.insert("lastReadMessage".into(), json!(last_read_message));
     obj.insert("lastCommonReadMessage".into(), json!(last_common_read));
@@ -662,7 +699,7 @@ fn build_room_json(
     obj.insert("description".into(), json!(description));
     obj.insert("avatarVersion".into(), json!(avatar_version));
     obj.insert("isCustomAvatar".into(), json!(!avatar_version.is_empty()));
-    obj.insert("callFlag".into(), json!(0));
+    obj.insert("callFlag".into(), json!(my_in_call));
     obj.insert("callRecording".into(), json!(0));
     obj.insert("callStartTime".into(), json!(0));
     obj.insert("recordingConsent".into(), json!(0));

@@ -30,6 +30,7 @@ mod push;
 mod push_proxy;
 mod setup;
 mod security;
+mod signaling;
 mod streaming;
 mod state;
 mod systemtags;
@@ -546,6 +547,10 @@ async fn main() {
         .route("/apps/files/img/app.svg", get(app_icon_svg))
         // notify_push websocket
         .route("/ws", any(ws_handler))
+        // Nextcloud Talk HPB signaling websocket
+        .route("/standalone-signaling/spreed", any(signaling::ws_spreed_handler))
+        .route("/standalone-signaling/spreed/", any(signaling::ws_spreed_handler))
+        .route("/standalone-signaling/spreed/spreed", any(signaling::ws_spreed_handler))
         // search (the client uses v2)
         .route("/ocs/v1.php/search/providers", get(search_providers))
         .route("/ocs/v2.php/search/providers", get(search_providers))
@@ -578,11 +583,11 @@ async fn main() {
         )
         .route(
             "/ocs/v1.php/apps/notifications/api/v2/notifications/{id}",
-            delete(talk::notifications_delete_one),
+            get(talk::notifications_get_one).delete(talk::notifications_delete_one),
         )
         .route(
             "/ocs/v2.php/apps/notifications/api/v2/notifications/{id}",
-            delete(talk::notifications_delete_one),
+            get(talk::notifications_get_one).delete(talk::notifications_delete_one),
         )
         .route(
             "/ocs/v2.php/apps/user_status/api/v1/predefined_statuses",
@@ -692,6 +697,8 @@ async fn main() {
         // Nextcloud Talk (spreed) text-only messaging OCS API
         .route("/ocs/v2.php/core/autocomplete/get", get(talk::core_autocomplete))
         .route("/ocs/v1.php/core/autocomplete/get", get(talk::core_autocomplete))
+        .route("/index.php/contactsmenu/findOne", post(|| async { axum::Json(serde_json::json!({})) }))
+        .route("/contactsmenu/findOne", post(|| async { axum::Json(serde_json::json!({})) }))
         .route("/ocs/v2.php/apps/files/api/v1/templates", get(talk::files_templates_empty))
         .route("/ocs/v1.php/apps/files/api/v1/templates", get(talk::files_templates_empty))
         .route("/ocs/v2.php/profile/{user_id}", get(talk::profile_ok))
@@ -702,6 +709,10 @@ async fn main() {
         .route("/ocs/v1.php/apps/spreed/api/{ver}/signaling/settings", get(talk::signaling_settings))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/signaling/{token}", any(talk::signaling_room))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/signaling/{token}", any(talk::signaling_room))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/call/{token}", get(talk::call_get_peers).post(talk::call_join).put(talk::call_update_flags).delete(talk::call_leave))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/call/{token}", get(talk::call_get_peers).post(talk::call_join).put(talk::call_update_flags).delete(talk::call_leave))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/call/{token}/ring/{attendee_id}", post(talk::call_ring))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/call/{token}/ring/{attendee_id}", post(talk::call_ring))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/listed-room", get(talk::listed_rooms))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/listed-room", get(talk::listed_rooms))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/federation/invitation", get(talk::federation_invitations_empty))

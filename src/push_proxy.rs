@@ -246,69 +246,101 @@ pub fn dispatch_talk_push(
     room_token: &str,
     subject_text: &str,
 ) {
-    if users.is_empty() {
+    let pairs: Vec<(String, i64)> = users.iter().map(|u| (u.clone(), nid)).collect();
+    dispatch_talk_push_inner(state, &pairs, room_token, subject_text, "chat");
+}
+
+pub fn dispatch_talk_call_push(
+    state: &AppState,
+    user_nids: &[(String, i64)],
+    room_token: &str,
+    subject_text: &str,
+) {
+    dispatch_talk_push_inner(state, user_nids, room_token, subject_text, "call");
+}
+
+fn build_push_jobs(
+    conn: &Connection,
+    user_nids: &[(String, i64)],
+    room_token: &str,
+    subject_text: &str,
+    notif_type: &str,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut jobs: Vec<(String, String)> = Vec::new();
+    let wrapper_type = if notif_type == "call" { "voip" } else { "alert" };
+    let b64 = base64::engine::general_purpose::STANDARD;
+    for (u, nid) in user_nids {
+        let Some((priv_pem, _)) = conn
+            .query_row(
+                "SELECT private_pem, public_pem FROM push_user_keys WHERE user_id = ?1",
+                params![u],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        else {
+            continue;
+        };
+        let Ok(priv_key) = RsaPrivateKey::from_pkcs8_pem(&priv_pem) else {
+            continue;
+        };
+        let signing_key = SigningKey::<Sha512>::new(priv_key);
+        let mut stmt = conn.prepare(
+            "SELECT device_identifier, device_public_key, push_token_hash, proxy_server
+             FROM push_devices WHERE user_id = ?1",
+        )?;
+        let devs: Vec<(String, String, String, String)> = stmt
+            .query_map(params![u], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        for (dev_id, dev_pub_pem, tok_hash, proxy) in devs {
+            let Ok(dev_pub) = RsaPublicKey::from_public_key_pem(&dev_pub_pem) else {
+                continue;
+            };
+            let mut payload_obj = json!({
+                "nid": nid,
+                "app": "spreed",
+                "subject": "",
+                "type": notif_type,
+                "id": room_token
+            });
+            let base_len = payload_obj.to_string().len();
+            let budget = 195usize.saturating_sub(base_len);
+            payload_obj["subject"] = json!(shorten_subject(subject_text, budget));
+            let json_bytes = payload_obj.to_string().into_bytes();
+            let mut rng = OsRng;
+            let Ok(encrypted) = dev_pub.encrypt(&mut rng, Oaep::new::<Sha1>(), &json_bytes) else {
+                continue;
+            };
+            let sig = signing_key.sign_with_rng(&mut rng, &encrypted);
+            let wrapper = json!({
+                "deviceIdentifier": dev_id,
+                "pushTokenHash": tok_hash,
+                "subject": b64.encode(&encrypted),
+                "signature": b64.encode(sig.to_bytes()),
+                "priority": "high",
+                "type": wrapper_type
+            })
+            .to_string();
+            jobs.push((format!("{proxy}/notifications"), wrapper));
+        }
+    }
+    Ok(jobs)
+}
+
+fn dispatch_talk_push_inner(
+    state: &AppState,
+    user_nids: &[(String, i64)],
+    room_token: &str,
+    subject_text: &str,
+    notif_type: &str,
+) {
+    if user_nids.is_empty() {
         return;
     }
-    let mut jobs: Vec<(String, String)> = Vec::new(); // (proxy_url, json_payload)
-    let _ = with_db(state, |conn| {
-        let b64 = base64::engine::general_purpose::STANDARD;
-        for u in users {
-            let Some((priv_pem, _)) = conn
-                .query_row(
-                    "SELECT private_pem, public_pem FROM push_user_keys WHERE user_id = ?1",
-                    params![u],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?
-            else {
-                continue;
-            };
-            let Ok(priv_key) = RsaPrivateKey::from_pkcs8_pem(&priv_pem) else {
-                continue;
-            };
-            let signing_key = SigningKey::<Sha512>::new(priv_key);
-            let mut stmt = conn.prepare(
-                "SELECT device_identifier, device_public_key, push_token_hash, proxy_server
-                 FROM push_devices WHERE user_id = ?1",
-            )?;
-            let devs: Vec<(String, String, String, String)> = stmt
-                .query_map(params![u], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .filter_map(Result::ok)
-                .collect();
-            for (dev_id, dev_pub_pem, tok_hash, proxy) in devs {
-                let Ok(dev_pub) = RsaPublicKey::from_public_key_pem(&dev_pub_pem) else {
-                    continue;
-                };
-                let mut payload_obj = json!({
-                    "nid": nid,
-                    "app": "spreed",
-                    "subject": "",
-                    "type": "chat",
-                    "id": room_token
-                });
-                let base_len = payload_obj.to_string().len();
-                let budget = 195usize.saturating_sub(base_len);
-                payload_obj["subject"] = json!(shorten_subject(subject_text, budget));
-                let json_bytes = payload_obj.to_string().into_bytes();
-                let mut rng = OsRng;
-                let Ok(encrypted) = dev_pub.encrypt(&mut rng, Oaep::new::<Sha1>(), &json_bytes) else {
-                    continue;
-                };
-                let sig = signing_key.sign_with_rng(&mut rng, &encrypted);
-                let wrapper = json!({
-                    "deviceIdentifier": dev_id,
-                    "pushTokenHash": tok_hash,
-                    "subject": b64.encode(&encrypted),
-                    "signature": b64.encode(sig.to_bytes()),
-                    "priority": "high",
-                    "type": "chat"
-                })
-                .to_string();
-                jobs.push((format!("{proxy}/notifications"), wrapper));
-            }
-        }
-        Ok(())
-    });
+    let jobs = with_db(state, |conn| {
+        build_push_jobs(conn, user_nids, room_token, subject_text, notif_type)
+    })
+    .unwrap_or_default();
 
     if jobs.is_empty() {
         return;
@@ -322,11 +354,22 @@ pub fn dispatch_talk_push(
             return;
         };
         for (url, body_str) in jobs {
-            let _ = client
+            match client
                 .post(&url)
                 .form(&[("notifications[]", body_str)])
                 .send()
-                .await;
+                .await
+            {
+                Ok(r) if !r.status().is_success() => {
+                    let st = r.status();
+                    let txt = r.text().await.unwrap_or_default();
+                    eprintln!("PUSH PROXY ERR {url} -> {st}: {txt}");
+                }
+                Err(e) => {
+                    eprintln!("PUSH PROXY REQ ERR {url}: {e}");
+                }
+                _ => {}
+            }
         }
     });
 }
@@ -385,6 +428,20 @@ mod tests {
         assert!(v["ocs"]["data"]["publicKey"].as_str().unwrap().contains("BEGIN PUBLIC KEY"));
         assert!(!v["ocs"]["data"]["deviceIdentifier"].as_str().unwrap().is_empty());
         assert!(!v["ocs"]["data"]["signature"].as_str().unwrap().is_empty());
+
+        let conn = state.db.lock().unwrap();
+        let jobs = build_push_jobs(&conn, &[("alice".into(), 77)], "room1", "anna started a call", "call").unwrap();
+        assert_eq!(jobs.len(), 1);
+        let wrapper: serde_json::Value = serde_json::from_str(&jobs[0].1).unwrap();
+        assert_eq!(wrapper["type"], "voip");
+        assert_eq!(wrapper["priority"], "high");
+        let enc = base64::engine::general_purpose::STANDARD.decode(wrapper["subject"].as_str().unwrap()).unwrap();
+        let dec = dev_priv.decrypt(Oaep::new::<Sha1>(), &enc).unwrap();
+        let inner: serde_json::Value = serde_json::from_slice(&dec).unwrap();
+        assert_eq!(inner["type"], "call");
+        assert_eq!(inner["nid"], 77);
+        assert_eq!(inner["app"], "spreed");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

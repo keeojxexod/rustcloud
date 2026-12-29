@@ -251,7 +251,17 @@ pub async fn room_avatar(
             let dx = x - 64;
             let dy = y - 64;
             if dx * dx + dy * dy <= 62 * 62 {
-                img.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, 255]));
+                // Draw a clean white person/group silhouette inside the colored circle
+                let in_head = (x - 64) * (x - 64) + (y - 46) * (y - 46) <= 15 * 15;
+                let bx = x - 64;
+                let by = y - 92;
+                let in_body = by <= 0 && (bx * bx) * 196 + (by * by) * 676 <= 26 * 26 * 14 * 14 && y >= 68;
+                let is_fg = in_head || in_body;
+                if is_fg {
+                    img.put_pixel(x as u32, y as u32, image::Rgba([255, 255, 255, 255]));
+                } else {
+                    img.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, 255]));
+                }
             } else {
                 img.put_pixel(x as u32, y as u32, image::Rgba([0, 0, 0, 0]));
             }
@@ -290,9 +300,20 @@ pub async fn core_autocomplete(
         return unauthorized();
     };
     let needle = q.search.trim().to_ascii_lowercase();
+    let mut all_users: std::collections::BTreeSet<String> =
+        state.users.keys().cloned().collect();
+    if let Ok(conn) = state.db.lock() {
+        if let Ok(mut stmt) = conn.prepare("SELECT username FROM users") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for u in rows.filter_map(Result::ok) {
+                    all_users.insert(u);
+                }
+            }
+        }
+    }
     let mut items = Vec::new();
-    for u in state.users.keys() {
-        if u == &user {
+    for u in all_users {
+        if u == user {
             continue;
         }
         if !needle.is_empty() && !u.to_ascii_lowercase().contains(&needle) {

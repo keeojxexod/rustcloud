@@ -743,4 +743,86 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn test_signaling_settings_and_call_lifecycle() {
+        let (state, dir) = test_state("signaling_call");
+        let h_alice = auth_headers("alice");
+        let h_bob = auth_headers("bob");
+
+        let sig_resp = signaling_settings(
+            State(state.clone()),
+            h_alice.clone(),
+            Uri::from_static("/ocs/v2.php/apps/spreed/api/v3/signaling/settings?format=json"),
+        )
+        .await;
+        let (st, _hdrs, sv) = resp_json(sig_resp).await;
+        assert_eq!(st, StatusCode::OK);
+        let sdata = &sv["ocs"]["data"];
+        assert_eq!(sdata["signalingMode"], "external");
+        assert!(sdata["server"].as_str().unwrap().ends_with("/standalone-signaling"));
+        assert!(!sdata["ticket"].as_str().unwrap().is_empty());
+
+        let resp = room_create(
+            State(state.clone()),
+            h_alice.clone(),
+            Uri::from_static("/ocs/v2.php/apps/spreed/api/v4/room?format=json"),
+            Bytes::from(r#"{"roomType":1,"invite":"bob"}"#),
+        )
+        .await;
+        let (_st, _hdrs, rv) = resp_json(resp).await;
+        let tok = rv["ocs"]["data"]["token"].as_str().unwrap().to_string();
+        assert_eq!(rv["ocs"]["data"]["canStartCall"], true);
+
+        // Alice joins call
+        let join_resp = call_join(
+            State(state.clone()),
+            h_alice.clone(),
+            format!("/ocs/v2.php/apps/spreed/api/v4/call/{tok}?format=json").parse().unwrap(),
+            Path(("v4".into(), tok.clone())),
+            Bytes::from(r#"{"flags":3,"silent":true}"#),
+        )
+        .await;
+        let (jst, _hdrs, jv) = resp_json(join_resp).await;
+        assert_eq!(jst, StatusCode::OK);
+        assert_eq!(jv["ocs"]["data"]["hasCall"], true);
+        assert_eq!(jv["ocs"]["data"]["callFlag"], 3);
+
+        // Bob queries peers in call
+        let peers_resp = call_get_peers(
+            State(state.clone()),
+            h_bob,
+            format!("/ocs/v2.php/apps/spreed/api/v4/call/{tok}?format=json").parse().unwrap(),
+            Path(("v4".into(), tok.clone())),
+        )
+        .await;
+        let (pst, _hdrs, pv) = resp_json(peers_resp).await;
+        assert_eq!(pst, StatusCode::OK);
+        let peers = pv["ocs"]["data"].as_array().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0]["actorId"], "alice");
+        assert_eq!(peers[0]["inCall"], 3);
+
+        // Alice leaves call
+        let leave_resp = call_leave(
+            State(state.clone()),
+            h_alice.clone(),
+            format!("/ocs/v2.php/apps/spreed/api/v4/call/{tok}?format=json").parse().unwrap(),
+            Path(("v4".into(), tok.clone())),
+        )
+        .await;
+        assert_eq!(leave_resp.status(), StatusCode::OK);
+
+        let peers_after = call_get_peers(
+            State(state.clone()),
+            h_alice,
+            format!("/ocs/v2.php/apps/spreed/api/v4/call/{tok}?format=json").parse().unwrap(),
+            Path(("v4".into(), tok)),
+        )
+        .await;
+        let (_st2, _hdrs2, pv2) = resp_json(peers_after).await;
+        assert_eq!(pv2["ocs"]["data"].as_array().unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -124,6 +124,9 @@ pub async fn room_create(
         });
         return match res {
             Ok((created, Some(data))) => {
+                if created {
+                    crate::signaling::broadcast_user_conversations_refresh(&invite);
+                }
                 let mut resp = ocs_response(data, &headers, &uri);
                 if created {
                     *resp.status_mut() = StatusCode::CREATED;
@@ -177,6 +180,9 @@ pub async fn room_create(
 
     match res {
         Ok(Some(data)) => {
+            for u in &extra_users {
+                crate::signaling::broadcast_user_conversations_refresh(u);
+            }
             let mut resp = ocs_response(data, &headers, &uri);
             *resp.status_mut() = StatusCode::CREATED;
             resp
@@ -796,7 +802,7 @@ pub async fn room_set_attendee_permissions(
         }
         let def_p: i64 = conn
             .query_row(
-                "SELECT COALESCE(default_permissions, 392) FROM talk_rooms WHERE id = ?1",
+                "SELECT COALESCE(default_permissions, 502) FROM talk_rooms WHERE id = ?1",
                 params![rid],
                 |r| r.get(0),
             )
@@ -843,7 +849,7 @@ pub async fn room_set_default_permissions(
         }
         let cur: i64 = conn
             .query_row(
-                "SELECT COALESCE(default_permissions, 392) FROM talk_rooms WHERE id = ?1",
+                "SELECT COALESCE(default_permissions, 502) FROM talk_rooms WHERE id = ?1",
                 params![rid],
                 |r| r.get(0),
             )

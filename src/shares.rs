@@ -848,10 +848,20 @@ pub(crate) async fn sharees(
         .map(url_decode)
         .unwrap_or_default()
         .to_lowercase();
-    let users: Vec<serde_json::Value> = state
-        .users
-        .keys()
-        .filter(|u| u.as_str() != me && (search.is_empty() || u.to_lowercase().contains(&search)))
+    let mut all_users: std::collections::BTreeSet<String> =
+        state.users.keys().cloned().collect();
+    if let Ok(conn) = state.db.lock() {
+        if let Ok(mut stmt) = conn.prepare("SELECT username FROM users") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for u in rows.filter_map(Result::ok) {
+                    all_users.insert(u);
+                }
+            }
+        }
+    }
+    let users: Vec<serde_json::Value> = all_users
+        .into_iter()
+        .filter(|u| u != &me && (search.is_empty() || u.to_lowercase().contains(&search)))
         .map(|u| {
             serde_json::json!({
                 "label": u, "subline": "", "icon": "icon-user",

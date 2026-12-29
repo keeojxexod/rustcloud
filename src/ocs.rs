@@ -211,6 +211,14 @@ pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderM
                         "read-privacy": 0,
                         "has-translation-providers": false
                     },
+                    "call": {
+                        "enabled": true,
+                        "breakout-rooms": false,
+                        "recording": false,
+                        "recording-consent": 0,
+                        "supported-reactions": ["❤️", "🎉", "👏", "👋", "👍", "👎", "🔥", "😂", "🤩", "🤔", "😲", "😥"],
+                        "start-without-media": false
+                    },
                     "conversations": {
                         "can-create": true,
                         "description-length": 2000,
@@ -223,7 +231,7 @@ pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderM
                         "default": 502
                     },
                     "signaling": {
-                        "mode": "internal",
+                        "mode": "external",
                         "session-ping-limit": 200
                     }
                 }

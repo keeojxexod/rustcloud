@@ -106,6 +106,27 @@ fn query_messages_page(
 }
 
 
+fn recent_reaction_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, (i64, std::time::Instant)>> {
+    static MAP: OnceLock<std::sync::Mutex<std::collections::HashMap<String, (i64, std::time::Instant)>>> = OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn record_recent_reaction(token: &str, msg_id: i64) {
+    if let Ok(mut m) = recent_reaction_map().lock() {
+        m.insert(token.to_string(), (msg_id, std::time::Instant::now()));
+    }
+}
+
+fn take_recent_reaction(token: &str) -> Option<i64> {
+    let m = recent_reaction_map().lock().ok()?;
+    let (mid, at) = m.get(token)?;
+    if at.elapsed() <= Duration::from_secs(5) {
+        Some(*mid)
+    } else {
+        None
+    }
+}
+
 fn attach_chat_headers(resp: &mut Response, last_given: Option<i64>, common_read: i64) {
     if let Some(lg) = last_given {
         if let Ok(hv) = HeaderValue::from_str(&lg.to_string()) {
@@ -173,6 +194,23 @@ pub async fn chat_receive(
         let mut resp = ocs_response(Value::Array(msgs), &headers, &uri);
         attach_chat_headers(&mut resp, last_given, common_read);
         return resp;
+    }
+
+    if q.timeout == 0 {
+        if let Some(rmid) = take_recent_reaction(&token) {
+            let one = with_db(&state, |conn| {
+                let cr = last_common_read_for_room(conn, rid);
+                let m = load_message_by_id(conn, &token, rmid)?
+                    .map(|m| format_message_for(conn, &m, true, Some(&user)));
+                Ok((m, cr))
+            });
+            if let Ok((Some(mj), cr)) = one {
+                let mut resp = ocs_response(Value::Array(vec![mj]), &headers, &uri);
+                attach_chat_headers(&mut resp, Some(q.last_known_message_id), cr);
+                return resp;
+            }
+        }
+        return StatusCode::NOT_MODIFIED.into_response();
     }
 
     // Long-poll wait for new message in this room
@@ -480,7 +518,11 @@ pub async fn chat_send(
     match res {
         Ok(Ok(Some((msg_id, mj, common_read, recipients)))) => {
             let _ = chat_notify_tx().send((token.clone(), msg_id));
+            crate::signaling::broadcast_room_chat_refresh(&token);
             if !recipients.is_empty() {
+                for rec in &recipients {
+                    crate::signaling::broadcast_user_conversations_refresh(rec);
+                }
                 let push_subj = format!("{user}: {message}");
                 crate::push_proxy::dispatch_talk_push(&state, &recipients, msg_id, &token, &push_subj);
                 let _ = state.push_tx.send(std::sync::Arc::new(crate::state::PushPayload::Notification {
@@ -561,7 +603,8 @@ pub async fn chat_edit(
 
     match res {
         Ok(Ok((mj, common_read))) => {
-            let _ = chat_notify_tx().send((token, msg_id));
+            let _ = chat_notify_tx().send((token.clone(), msg_id));
+            crate::signaling::broadcast_room_chat_refresh(&token);
             let mut resp = ocs_response(mj, &headers, &uri);
             attach_chat_headers(&mut resp, None, common_read);
             resp
@@ -632,7 +675,8 @@ pub async fn chat_delete(
 
     match res {
         Ok(Ok((mj, common_read, sys_id))) => {
-            let _ = chat_notify_tx().send((token, sys_id));
+            let _ = chat_notify_tx().send((token.clone(), sys_id));
+            crate::signaling::broadcast_room_chat_refresh(&token);
             let mut resp = ocs_response(mj, &headers, &uri);
             attach_chat_headers(&mut resp, None, common_read);
             resp
@@ -870,6 +914,7 @@ pub(crate) fn post_shared_file_message(
         return Err("Not a participant of this conversation".to_string());
     };
     let _ = chat_notify_tx().send((token.to_string(), mid));
+    crate::signaling::broadcast_room_chat_refresh(token);
     if !recipients.is_empty() {
         let push_subj = format!("{user} shared {name}");
         crate::push_proxy::dispatch_talk_push(&state, &recipients, mid, token, &push_subj);
@@ -1155,11 +1200,39 @@ pub async fn reaction_add(
             "INSERT OR IGNORE INTO talk_reactions (message_id, user_id, reaction, timestamp) VALUES (?1, ?2, ?3, ?4)",
             params![msg_id, user, reaction, ts],
         )?;
-        Ok(Ok(load_reactions_map(conn, msg_id)?))
+        let mj = load_message_by_id(conn, &token, msg_id)?
+            .map(|m| {
+                let parent = format_message_for(conn, &m, true, None);
+                json!({
+                    "id": -msg_id,
+                    "token": token,
+                    "actorType": "users",
+                    "actorId": user,
+                    "actorDisplayName": user,
+                    "timestamp": ts,
+                    "message": reaction,
+                    "messageParameters": {},
+                    "systemMessage": "reaction",
+                    "messageType": "system",
+                    "isReplyable": false,
+                    "referenceId": "",
+                    "reactions": {},
+                    "markdown": false,
+                    "parent": parent
+                })
+            });
+        let cr = last_common_read_for_room(conn, rid);
+        Ok(Ok((load_reactions_map(conn, msg_id)?, mj, cr)))
     });
     match res {
-        Ok(Ok(data)) => {
-            let _ = chat_notify_tx().send((token, -msg_id));
+        Ok(Ok((data, mj, cr))) => {
+            record_recent_reaction(&token, msg_id);
+            let _ = chat_notify_tx().send((token.clone(), -msg_id));
+            if let Some(m) = mj {
+                crate::signaling::broadcast_room_chat_comment(&token, m, cr);
+            } else {
+                crate::signaling::broadcast_room_chat_refresh(&token);
+            }
             let mut resp = ocs_response(data, &headers, &uri);
             *resp.status_mut() = StatusCode::CREATED;
             resp
@@ -1196,11 +1269,40 @@ pub async fn reaction_delete(
             "DELETE FROM talk_reactions WHERE message_id = ?1 AND user_id = ?2 AND reaction = ?3",
             params![msg_id, user, reaction],
         )?;
-        Ok(Ok(load_reactions_map(conn, msg_id)?))
+        let ts = now_ts();
+        let mj = load_message_by_id(conn, &token, msg_id)?
+            .map(|m| {
+                let parent = format_message_for(conn, &m, true, None);
+                json!({
+                    "id": -msg_id,
+                    "token": token,
+                    "actorType": "users",
+                    "actorId": user,
+                    "actorDisplayName": user,
+                    "timestamp": ts,
+                    "message": reaction,
+                    "messageParameters": {},
+                    "systemMessage": "reaction_revoked",
+                    "messageType": "system",
+                    "isReplyable": false,
+                    "referenceId": "",
+                    "reactions": {},
+                    "markdown": false,
+                    "parent": parent
+                })
+            });
+        let cr = last_common_read_for_room(conn, rid);
+        Ok(Ok((load_reactions_map(conn, msg_id)?, mj, cr)))
     });
     match res {
-        Ok(Ok(data)) => {
-            let _ = chat_notify_tx().send((token, -msg_id));
+        Ok(Ok((data, mj, cr))) => {
+            record_recent_reaction(&token, msg_id);
+            let _ = chat_notify_tx().send((token.clone(), -msg_id));
+            if let Some(m) = mj {
+                crate::signaling::broadcast_room_chat_comment(&token, m, cr);
+            } else {
+                crate::signaling::broadcast_room_chat_refresh(&token);
+            }
             ocs_response(data, &headers, &uri)
         }
         Ok(Err(StatusCode::FORBIDDEN)) => ocs_error("Forbidden", StatusCode::FORBIDDEN, &headers, &uri),
