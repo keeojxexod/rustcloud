@@ -14,34 +14,34 @@ pub(crate) async fn ws_handler(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    eprintln!("ws: попытка подключения с {}", peer.ip());
+    eprintln!("ws: connection attempt from {}", peer.ip());
     upgrade.on_upgrade(move |socket| ws_connection(state, socket, peer.ip()))
 }
 
 pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: std::net::IpAddr) {
-    eprintln!("ws: клиент подключился с {peer}");
+    eprintln!("ws: client connected from {peer}");
     // Authentication: two text messages — username, then password.
     let mut creds: Vec<String> = Vec::new();
     for _ in 0..2 {
         match tokio::time::timeout(std::time::Duration::from_secs(30), socket.recv()).await {
             Ok(Some(Ok(WsMessage::Text(t)))) => creds.push(t.to_string()),
             other => {
-                eprintln!("ws: клиент оборвал соединение до аутентификации: {other:?}");
+                eprintln!("ws: client closed before auth: {other:?}");
                 return;
             }
         }
     }
     let ok = creds.len() == 2 && crate::auth::verify_user_secret(&state, &creds[0], &creds[1]);
     if !ok {
-        eprintln!("ws: неверные креды для пользователя {:?}", creds[0]);
+        eprintln!("ws: invalid credentials for user {:?}", creds[0]);
         let _ = socket.send(WsMessage::Text("err: Invalid credentials".into())).await;
         return;
     }
     if socket.send(WsMessage::Text("authenticated".into())).await.is_err() {
-        eprintln!("ws: не удалось отправить authenticated");
+        eprintln!("ws: failed to send authenticated");
         return;
     }
-    eprintln!("ws: аутентифицирован как {}", creds[0]);
+    eprintln!("ws: authenticated as {}", creds[0]);
     // After authentication the client sends "listen notify_file_id" — then we
     // send it targeted id lists; everyone else gets "notify_file" (full rescan).
     let mut opted_in = false;
@@ -126,11 +126,11 @@ pub(crate) async fn ws_connection(state: AppState, mut socket: WebSocket, peer: 
                 }
                 Some(Ok(_)) => {} // ping/pong/close handled by axum
                 Some(Err(e)) => {
-                    eprintln!("ws: ошибка соединения: {e}");
+                    eprintln!("ws: connection error: {e}");
                     return;
                 }
                 None => {
-                    eprintln!("ws: клиент закрыл соединение");
+                    eprintln!("ws: client closed connection");
                     return;
                 }
             },

@@ -39,7 +39,7 @@ pub(crate) fn db_init(state: &AppState) {
          CREATE INDEX IF NOT EXISTS shares_token ON shares(token);
          CREATE INDEX IF NOT EXISTS shares_init ON shares(uid_initiator, id DESC);",
     )
-    .expect("shares: схема");
+    .expect("shares: schema");
     // Soft migration: settings columns (may already exist).
     for stmt in [
         "ALTER TABLE shares ADD COLUMN note TEXT",

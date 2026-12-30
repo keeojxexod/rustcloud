@@ -79,7 +79,7 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
 pub(crate) fn db_init(state: &AppState) {
     let db_path = state.data_dir.join("index.db");
     let conn = open_with_defaults(rusqlite::Connection::open(&db_path)
-        .unwrap_or_else(|e| panic!("index: не удалось открыть {}: {e}", db_path.display())));
+        .unwrap_or_else(|e| panic!("index: failed to open {}: {e}", db_path.display())));
     // Page-cache memory is bounded, does not grow with the number of files.
     let _ = conn.pragma_update(None, "cache_size", -8192); // 8 MB
     conn.execute_batch(
@@ -115,7 +115,7 @@ pub(crate) fn db_init(state: &AppState) {
              ts          INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS activity_user ON activity(user, id DESC);",
     )
-    .expect("index: схема");
+    .expect("index: schema");
     ensure_trash_size_column(&conn);
     #[cfg(windows)]
     normalize_db_separators(&conn);
@@ -174,7 +174,7 @@ pub(crate) fn db_init(state: &AppState) {
         }
     }
     eprintln!(
-        "index: обход дерева {} файлов / {} папок за {}мс ({} потоков)",
+        "index: walked {} files / {} dirs in {}ms ({} threads)",
         files.len(),
         dirs.len(),
         t0.elapsed().as_millis(),
@@ -249,7 +249,7 @@ pub(crate) fn db_init(state: &AppState) {
         }
     }
     let _ = conn.execute("COMMIT", []);
-    eprintln!("index: перестройка завершена за {}мс", t0.elapsed().as_millis());
+    eprintln!("index: rebuild finished in {}ms", t0.elapsed().as_millis());
     *state.db.lock().unwrap() = conn;
     // Reader pool: read queries (PROPFIND/favorite/fileid) go through
     // separate connections and, in WAL mode, do not wait for the writer mutex.
@@ -916,7 +916,7 @@ mod tests {
         fs::write(&p, "x").unwrap();
         assert!(!favorite_get(&state, &p));
         favorite_set(&state, &p, true);
-        assert!(favorite_get(&state, &p), "читатель должен видеть коммит писателя");
+        assert!(favorite_get(&state, &p), "reader must see writer commit");
         favorite_set(&state, &p, false);
         assert!(!favorite_get(&state, &p));
         let _ = fs::remove_dir_all(&dir);
@@ -952,7 +952,7 @@ mod tests {
         let id1 = fileid_get_or_create(&state, &p, 12345);
         let id2 = file_id_of(&state, &p);
         assert_eq!(id1, 12345);
-        assert_eq!(id2, 12345, "повторное чтение (через пул) — тот же id");
+        assert_eq!(id2, 12345, "repeated read (via pool) must return same id");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -973,7 +973,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let t0 = Instant::now();
         let fav = favorite_get(&state, &p);
-        assert!(t0.elapsed() < Duration::from_millis(200), "читатель ждал мьютекс писателя: {:?}", t0.elapsed());
+        assert!(t0.elapsed() < Duration::from_millis(200), "reader waited on writer mutex: {:?}", t0.elapsed());
         assert!(!fav);
         writer.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
@@ -1024,7 +1024,7 @@ mod tests {
         let (state, dir) = test_state("pool");
         db_init(&state);
         let pool_len = state.db_read.lock().unwrap().len();
-        assert!(pool_len >= 1, "db_init должен наполнить пул читателей");
+        assert!(pool_len >= 1, "db_init must populate reader pool");
         // Parallel readers: the pool is drained, temporary connections are
         // opened, the pool is restored.
         std::thread::scope(|s| {

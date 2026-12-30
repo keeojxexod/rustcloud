@@ -14,7 +14,7 @@ pub(crate) fn read_line(prompt: &str) -> String {    print!("{prompt}");
     let _ = io::stdout().flush();
     let mut line = String::new();
     if io::stdin().lock().read_line(&mut line).unwrap_or(0) == 0 {
-        panic!("stdin закрыт — интерактивная настройка невозможна (используй config.json или --root/--user)");
+        panic!("stdin is closed — interactive setup is impossible (use config.json or --root/--user)");
     }
     line.trim().to_string()
 }
@@ -24,7 +24,7 @@ pub(crate) fn read_password(prompt: &str) -> String {    loop {
         if !p.is_empty() {
             return p;
         }
-        println!("Пароль не может быть пустым.");
+        println!("Password cannot be empty.");
     }
 }
 
@@ -39,36 +39,36 @@ fn canon_no_prefix(f: &Path) -> PathBuf {
 /// `existing` — names already taken, to warn about overwriting right away.
 pub(crate) fn prompt_new_user(existing: &[String]) -> Setup {
     println!();
-    println!("=== Новый пользователь Rustcloud ===");
+    println!("=== New Rustcloud User ===");
     let username = loop {
-        let u = read_line("Имя пользователя: ");
+        let u = read_line("Username: ");
         if u.is_empty() || u.contains('/') || u.contains('\\') {
-            println!("Имя не может быть пустым или содержать / \\");
+            println!("Username cannot be empty or contain / or \\");
             continue;
         }
         if existing.iter().any(|e| e.eq_ignore_ascii_case(&u)) {
-            println!("Пользователь {u} уже существует — пароль и папка будут перезаписаны.");
+            println!("User {u} already exists — password and folder will be overwritten.");
         }
         break u;
     };
     let password = loop {
-        let p = read_password("Пароль: ");
-        let p2 = read_password("Повтор пароля: ");
+        let p = read_password("Password: ");
+        let p2 = read_password("Repeat password: ");
         if p == p2 {
             break p;
         }
-        println!("Пароли не совпадают, попробуйте ещё раз.");
+        println!("Passwords do not match, please try again.");
     };
     let folder = loop {
-        let raw = read_line("Папка, которую будем раздавать: ");
+        let raw = read_line("Folder to serve: ");
         if raw.is_empty() {
-            println!("Папка обязательна: у каждого пользователя своя.");
+            println!("Folder is required: each user must have their own.");
             continue;
         }
         let f = PathBuf::from(raw);
         match std::fs::create_dir_all(&f) {
             Ok(_) => break canon_no_prefix(&f),
-            Err(e) => println!("Не удалось создать папку: {e}"),
+            Err(e) => println!("Failed to create folder: {e}"),
         }
     };
     Setup {
@@ -81,24 +81,24 @@ pub(crate) fn prompt_new_user(existing: &[String]) -> Setup {
 /// Terminal wizard for the first run.
 pub(crate) fn run_wizard(default_root: &Path) -> Setup {
     println!();
-    println!("=== Первый запуск Rustcloud ===");
+    println!("=== Rustcloud First-Time Setup ===");
     let username = loop {
-        let u = read_line("Имя администратора: ");
+        let u = read_line("Admin username: ");
         if !u.is_empty() && !u.contains('/') && !u.contains('\\') {
             break u;
         }
-        println!("Имя не может быть пустым или содержать / \\");
+        println!("Username cannot be empty or contain / or \\");
     };
     let password = loop {
-        let p = read_password("Пароль: ");
-        let p2 = read_password("Повтор пароля: ");
+        let p = read_password("Password: ");
+        let p2 = read_password("Repeat password: ");
         if p == p2 {
             break p;
         }
-        println!("Пароли не совпадают, попробуйте ещё раз.");
+        println!("Passwords do not match, please try again.");
     };
     let folder = loop {
-        let raw = read_line(&format!("Папка, которую будем раздавать [{}]: ", default_root.display()));
+        let raw = read_line(&format!("Folder to serve [{}]: ", default_root.display()));
         let f = if raw.is_empty() {
             default_root.to_path_buf()
         } else {
@@ -106,10 +106,10 @@ pub(crate) fn run_wizard(default_root: &Path) -> Setup {
         };
         match std::fs::create_dir_all(&f) {
             Ok(_) => break canon_no_prefix(&f),
-            Err(e) => println!("Не удалось создать папку: {e}"),
+            Err(e) => println!("Failed to create folder: {e}"),
         }
     };
-    println!("Сканирую папку {} ...", folder.display());
+    println!("Scanning folder {} ...", folder.display());
     Setup {
         username,
         pass_hash: crate::users::hash_password(&password),
@@ -134,7 +134,7 @@ pub(crate) fn print_addresses(port: u16) {
         }
     }
     println!();
-    println!("Теперь можно подключаться клиентами:");
+    println!("You can now connect with Nextcloud clients:");
     if ips.is_empty() {
         println!("  http://127.0.0.1:{port}/");
     } else {
@@ -148,8 +148,8 @@ pub(crate) fn print_addresses(port: u16) {
 /// Offer quiet mode after setup. true — relaunch without a window.
 pub(crate) fn offer_quiet() -> bool {
     matches!(
-        read_line("Запустить в тихом режиме (без окна консоли, логи в rustcloud.log)? [Y/n]: ").as_str(),
-        "" | "y" | "Y" | "д" | "Д"
+        read_line("Run in silent mode (no console window, logs in rustcloud.log)? [Y/n]: ").as_str(),
+        "" | "y" | "Y"
     )
 }
 
@@ -172,7 +172,7 @@ pub(crate) fn stop_server(data_dir: &Path) {
     let pid = match parsed.and_then(|s| s.parse::<u32>().ok()) {
         Some(p) => p,
         None => {
-            println!("PID-файл не найден ({}). Сервер не запущен или запущен без него.", pid_file.display());
+            println!("PID file not found ({}). Server is not running or was started without it.", pid_file.display());
             return;
         }
     };
@@ -182,13 +182,13 @@ pub(crate) fn stop_server(data_dir: &Path) {
             .args(["/PID", &pid.to_string()])
             .status();
         match status {
-            Ok(s) if s.success() => println!("Сигнал остановки отправлен (PID {pid})."),
+            Ok(s) if s.success() => println!("Stop signal sent (PID {pid})."),
             _ => {
                 // Without /F a console application may ignore WM_CLOSE.
                 let _ = std::process::Command::new("taskkill")
                     .args(["/F", "/PID", &pid.to_string()])
                     .status();
-                println!("Процесс PID {pid} остановлен.");
+                println!("Process PID {pid} stopped.");
             }
         }
     }
@@ -197,9 +197,9 @@ pub(crate) fn stop_server(data_dir: &Path) {
         // SIGTERM: the server shuts down gracefully (graceful shutdown).
         let r = unsafe { libc_kill(pid as i32, 15) };
         if r == 0 {
-            println!("SIGTERM отправлен (PID {pid}).");
+            println!("SIGTERM sent (PID {pid}).");
         } else {
-            println!("Не удалось отправить сигнал процессу {pid} (нет прав или уже завершён).");
+            println!("Failed to send signal to process {pid} (no permissions or already exited).");
         }
     }
     let _ = std::fs::remove_file(&pid_file);

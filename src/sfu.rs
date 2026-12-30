@@ -60,6 +60,7 @@ struct PublisherPeer {
     rtc: Rtc,
     tracks: Vec<(Mid, MediaKind)>,
     last_kf: Option<Instant>,
+    last_discontinuity_kf: Option<Instant>,
     seen_rids: Vec<String>,
     last_video_rid: Option<str0m::media::Rid>,
     logged_video: bool,
@@ -75,6 +76,49 @@ struct SubscriberPeer {
     pending: Option<SdpPendingOffer>,
     out_audio_mid: Option<Mid>,
     out_video_mid: Option<Mid>,
+}
+
+fn request_keyframe_with_fallback(
+    w: &mut str0m::media::Writer<'_>,
+    rid: Option<str0m::media::Rid>,
+    preferred: KeyframeRequestKind,
+) -> bool {
+    let fallback = match preferred {
+        KeyframeRequestKind::Pli => KeyframeRequestKind::Fir,
+        KeyframeRequestKind::Fir => KeyframeRequestKind::Pli,
+    };
+    let kind = if w.is_request_keyframe_possible(preferred) {
+        preferred
+    } else if w.is_request_keyframe_possible(fallback) {
+        fallback
+    } else {
+        return false;
+    };
+    w.request_keyframe(rid, kind).is_ok()
+}
+
+fn sdp_apply_max_bitrate(sdp: &str, max_kbps: u32) -> String {
+    if max_kbps == 0 {
+        return sdp.to_string();
+    }
+    let mut out = String::with_capacity(sdp.len() + 32);
+    let mut in_video = false;
+    let mut inserted = false;
+    for line in sdp.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.starts_with("m=video ") {
+            in_video = true;
+            inserted = false;
+        } else if trimmed.starts_with("m=") {
+            in_video = false;
+        }
+        out.push_str(line);
+        if in_video && !inserted && trimmed.starts_with("c=") {
+            out.push_str(&format!("b=AS:{}\r\n", max_kbps));
+            inserted = true;
+        }
+    }
+    out
 }
 
 fn discover_local_ips() -> Vec<IpAddr> {
@@ -250,11 +294,17 @@ async fn sfu_actor_loop(
         publishers.retain(|_, p| p.rtc.is_alive());
         subscribers.retain(|_, s| s.rtc.is_alive());
 
+        let mut room_pub_counts: HashMap<String, usize> = HashMap::new();
+        for p in publishers.values() {
+            *room_pub_counts.entry(p.room_token.clone()).or_insert(0) += 1;
+        }
+
         let mut next_timeout = Instant::now() + Duration::from_millis(50);
         let mut media_to_forward: Vec<(String, String, MediaData)> = Vec::new();
         let mut kf_requests: Vec<(String, String, MediaKind, KeyframeRequestKind)> = Vec::new();
 
         for ((pub_sid, rtype), pub_peer) in publishers.iter_mut() {
+            let room_pubs = room_pub_counts.get(&pub_peer.room_token).copied().unwrap_or(1);
             loop {
                 match pub_peer.rtc.poll_output() {
                     Ok(Output::Transmit(t)) => {
@@ -280,7 +330,17 @@ async fn sfu_actor_loop(
                                 if !pub_peer.seen_rids.contains(&r_str) {
                                     pub_peer.seen_rids.push(r_str.clone());
                                 }
-                                let want_rid = if pub_peer.seen_rids.iter().any(|r| r == "h") {
+                                let want_rid = if room_pubs >= 4 {
+                                    if pub_peer.seen_rids.iter().any(|r| r == "m") {
+                                        "m"
+                                    } else if pub_peer.seen_rids.iter().any(|r| r == "l") {
+                                        "l"
+                                    } else if pub_peer.seen_rids.iter().any(|r| r == "h") {
+                                        "h"
+                                    } else {
+                                        pub_peer.seen_rids.first().map(|s| s.as_str()).unwrap_or("")
+                                    }
+                                } else if pub_peer.seen_rids.iter().any(|r| r == "h") {
                                     "h"
                                 } else if pub_peer.seen_rids.iter().any(|r| r == "m") {
                                     "m"
@@ -306,13 +366,18 @@ async fn sfu_actor_loop(
                             }
                             if !data.contiguous {
                                 let should_req = pub_peer
-                                    .last_kf
+                                    .last_discontinuity_kf
                                     .map(|t| t.elapsed() >= Duration::from_millis(300))
                                     .unwrap_or(true);
                                 if should_req {
                                     if let Some(mut w) = pub_peer.rtc.writer(data.mid) {
-                                        let _ = w.request_keyframe(data.rid, KeyframeRequestKind::Pli);
-                                        pub_peer.last_kf = Some(Instant::now());
+                                        if request_keyframe_with_fallback(
+                                            &mut w,
+                                            data.rid,
+                                            KeyframeRequestKind::Pli,
+                                        ) {
+                                            pub_peer.last_discontinuity_kf = Some(Instant::now());
+                                        }
                                     }
                                 }
                             }
@@ -402,7 +467,7 @@ async fn sfu_actor_loop(
                 if let Some((mid, _)) = pub_peer.tracks.iter().find(|(_, k)| *k == kind).copied() {
                     let should_req = pub_peer
                         .last_kf
-                        .map(|t| t.elapsed() >= Duration::from_millis(300))
+                        .map(|t| t.elapsed() >= Duration::from_millis(100))
                         .unwrap_or(true);
                     if should_req {
                         if let Some(mut w) = pub_peer.rtc.writer(mid) {
@@ -411,8 +476,9 @@ async fn sfu_actor_loop(
                             } else {
                                 None
                             };
-                            let _ = w.request_keyframe(req_rid, kf_kind);
-                            pub_peer.last_kf = Some(Instant::now());
+                            if request_keyframe_with_fallback(&mut w, req_rid, kf_kind) {
+                                pub_peer.last_kf = Some(Instant::now());
+                            }
                         }
                     }
                 }
@@ -513,6 +579,7 @@ fn handle_cmd(
                         rtc,
                         tracks: Vec::new(),
                         last_kf: None,
+                        last_discontinuity_kf: None,
                         seen_rids: Vec::new(),
                         last_video_rid: None,
                         logged_video: false,
@@ -560,7 +627,11 @@ fn handle_cmd(
                 let (offer, pending) = change
                     .apply()
                     .ok_or_else(|| "failed to create subscriber offer".to_string())?;
-                let sdp = offer.to_sdp_string();
+                let max_kbps: u32 = std::env::var("RUSTCLOUD_SFU_MAX_BITRATE_KBPS")
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                let sdp = sdp_apply_max_bitrate(&offer.to_sdp_string(), max_kbps);
                 subscribers.insert(
                     key,
                     SubscriberPeer {

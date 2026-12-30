@@ -127,19 +127,19 @@ fn predefined_text(id: &str) -> (&'static str, &'static str) {
 
 pub fn load_status_for_conn(conn: &Connection, user_id: &str) -> Value {
     let _ = ensure_user_status_schema(conn);
-    let row: Option<(String, i64, Option<String>, i64, Option<String>, Option<i64>)> = conn
+    let row: Option<(String, i64, Option<String>, i64, Option<String>, Option<String>, Option<i64>)> = conn
         .query_row(
-            "SELECT status, status_is_user_defined, message, message_is_predefined, icon, clear_at
+            "SELECT status, status_is_user_defined, message, message_is_predefined, message_id, icon, clear_at
              FROM user_statuses WHERE user_id = ?1",
             params![user_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .optional()
         .unwrap_or(None);
 
     let now = now_ts();
-    let (status, user_def, mut message, mut is_pre, mut icon, mut clear_at) = row.unwrap_or_else(|| {
-        ("online".to_string(), 0, None, 0, None, None)
+    let (status, user_def, mut message, mut is_pre, mut message_id, mut icon, mut clear_at) = row.unwrap_or_else(|| {
+        ("online".to_string(), 0, None, 0, None, None, None)
     });
     if let Some(ca) = clear_at {
         if ca > 0 && now >= ca {
@@ -149,6 +149,7 @@ pub fn load_status_for_conn(conn: &Connection, user_id: &str) -> Value {
             );
             message = None;
             is_pre = 0;
+            message_id = None;
             icon = None;
             clear_at = None;
         }
@@ -156,6 +157,7 @@ pub fn load_status_for_conn(conn: &Connection, user_id: &str) -> Value {
     json!({
         "userId": user_id,
         "message": message,
+        "messageId": message_id,
         "messageIsPredefined": is_pre != 0,
         "icon": icon,
         "clearAt": clear_at,
@@ -231,7 +233,10 @@ pub async fn user_status_set_custom_message(
     };
     let params = parse_params(&headers, &uri, &body);
     let msg = val_str(&params, "message").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let icon = val_str(&params, "statusIcon").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let icon = val_str(&params, "statusIcon")
+        .or_else(|| val_str(&params, "icon"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let clear_at = val_i64(&params, "clearAt").filter(|&v| v > 0);
     let ts = now_ts();
     let res = with_db(&state, |conn| {

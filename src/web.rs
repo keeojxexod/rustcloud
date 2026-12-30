@@ -184,18 +184,18 @@ pub(crate) async fn preview(
                 file_id = crate::util::file_id_of(&state, &shared_path);
                 shared_path
             } else {
-                eprintln!("preview: file={} не найден", rel);
+                eprintln!("preview: file={} not found", rel);
                 return StatusCode::NOT_FOUND.into_response();
             }
         } else {
-            eprintln!("preview: file={} не найден", rel);
+            eprintln!("preview: file={} not found", rel);
             return StatusCode::NOT_FOUND.into_response();
         }
     } else {
         match path_by_fileid(&state, file_id) {
             Some(path) => path,
             None => {
-                eprintln!("preview: fileId {file_id} не найден в индексе");
+                eprintln!("preview: fileId {file_id} not found in index");
                 return StatusCode::NOT_FOUND.into_response();
             }
         }

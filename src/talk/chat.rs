@@ -757,6 +757,340 @@ pub async fn chat_schedule_empty(
 }
 
 
+pub async fn chat_subscribed_threads_empty(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if check_basic_auth(&headers, &state).is_none() {
+        return unauthorized();
+    }
+    ocs_response(json!([]), &headers, &uri)
+}
+
+
+fn room_user_ids(conn: &Connection, rid: i64) -> Vec<String> {
+    conn.prepare("SELECT user_id FROM talk_participants WHERE room_id = ?1")
+        .and_then(|mut s| {
+            let rows = s
+                .query_map(params![rid], |r| r.get(0))?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(rows)
+        })
+        .unwrap_or_default()
+}
+
+pub async fn chat_pin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_ver, token, msg_id)): Path<(String, String, i64)>,
+    body: Bytes,
+) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    let params_val = parse_request_params(&headers, &uri, &body);
+    let pin_until = val_i64(&params_val, "pinUntil").filter(|&v| v > 0);
+
+    enum PinErr {
+        NotFound,
+        Forbidden,
+    }
+
+    let res = with_db(&state, |conn| {
+        let Some((rid, rtype, ptype)) = find_room_for_user(conn, &token, &user)? else {
+            return Ok(Err(PinErr::NotFound));
+        };
+        if rtype != ROOM_TYPE_ONE_TO_ONE && rtype != ROOM_TYPE_NOTE_TO_SELF && !is_moderator(ptype) {
+            return Ok(Err(PinErr::Forbidden));
+        }
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM talk_messages WHERE id = ?1 AND room_id = ?2 AND deleted = 0",
+                params![msg_id, rid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(Err(PinErr::NotFound));
+        }
+        let ts = now_ts();
+        conn.execute(
+            "UPDATE talk_messages SET pinned_at = ?1, pinned_until = ?2, pinned_actor_id = ?3 WHERE id = ?4",
+            params![ts, pin_until, user, msg_id],
+        )?;
+        conn.execute(
+            "UPDATE talk_rooms SET last_pinned_id = ?1, last_activity = ?2 WHERE id = ?3",
+            params![msg_id, ts, rid],
+        )?;
+        let sys_params = json!({
+            "actor": { "type": "user", "id": user, "name": user }
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO talk_messages (room_id, actor_type, actor_id, actor_display_name, timestamp, message, message_type, system_message, parent_id, message_parameters)
+             VALUES (?1, 'users', ?2, ?2, ?3, '{actor} pinned a message', 'system', 'message_pinned', ?4, ?5)",
+            params![rid, user, ts, msg_id, sys_params],
+        )?;
+        let sys_id = conn.last_insert_rowid();
+        let sys_mj = load_message_by_id(conn, &token, sys_id)?
+            .map(|m| format_message(conn, &m, true))
+            .unwrap_or(Value::Null);
+        let mj = load_message_by_id(conn, &token, msg_id)?
+            .map(|m| format_message(conn, &m, true))
+            .unwrap_or(Value::Null);
+        let common_read = last_common_read_for_room(conn, rid);
+        let room_users = room_user_ids(conn, rid);
+        Ok(Ok((mj, sys_mj, common_read, sys_id, room_users)))
+    });
+
+    match res {
+        Ok(Ok((_mj, sys_mj, common_read, sys_id, room_users))) => {
+            let _ = chat_notify_tx().send((token.clone(), sys_id));
+            crate::signaling::broadcast_room_chat_comment(&token, sys_mj.clone(), common_read);
+            crate::signaling::broadcast_room_chat_refresh(&token);
+            for u in &room_users {
+                crate::signaling::broadcast_user_conversations_refresh(u);
+            }
+            let mut resp = ocs_response(sys_mj, &headers, &uri);
+            attach_chat_headers(&mut resp, None, common_read);
+            resp
+        }
+        Ok(Err(PinErr::NotFound)) => ocs_error("Message not found", StatusCode::NOT_FOUND, &headers, &uri),
+        Ok(Err(PinErr::Forbidden)) => ocs_error("Forbidden", StatusCode::FORBIDDEN, &headers, &uri),
+        Err(e) => ocs_error(&e, StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri),
+    }
+}
+
+
+pub async fn chat_unpin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_ver, token, msg_id)): Path<(String, String, i64)>,
+) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+
+    enum PinErr {
+        NotFound,
+        Forbidden,
+    }
+
+    let res = with_db(&state, |conn| {
+        let Some((rid, rtype, ptype)) = find_room_for_user(conn, &token, &user)? else {
+            return Ok(Err(PinErr::NotFound));
+        };
+        if rtype != ROOM_TYPE_ONE_TO_ONE && rtype != ROOM_TYPE_NOTE_TO_SELF && !is_moderator(ptype) {
+            return Ok(Err(PinErr::Forbidden));
+        }
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM talk_messages WHERE id = ?1 AND room_id = ?2",
+                params![msg_id, rid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(Err(PinErr::NotFound));
+        }
+        let ts = now_ts();
+        conn.execute(
+            "UPDATE talk_messages SET pinned_at = NULL, pinned_until = NULL, pinned_actor_id = NULL WHERE id = ?1",
+            params![msg_id],
+        )?;
+        let next_pinned: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM talk_messages WHERE room_id = ?1 AND pinned_at IS NOT NULL ORDER BY pinned_at DESC, id DESC LIMIT 1",
+                params![rid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        conn.execute(
+            "UPDATE talk_rooms SET last_pinned_id = ?1, last_activity = ?2 WHERE id = ?3",
+            params![next_pinned, ts, rid],
+        )?;
+        let sys_params = json!({
+            "actor": { "type": "user", "id": user, "name": user }
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO talk_messages (room_id, actor_type, actor_id, actor_display_name, timestamp, message, message_type, system_message, parent_id, message_parameters)
+             VALUES (?1, 'users', ?2, ?2, ?3, '{actor} unpinned a message', 'system', 'message_unpinned', ?4, ?5)",
+            params![rid, user, ts, msg_id, sys_params],
+        )?;
+        let sys_id = conn.last_insert_rowid();
+        let sys_mj = load_message_by_id(conn, &token, sys_id)?
+            .map(|m| format_message(conn, &m, true))
+            .unwrap_or(Value::Null);
+        let mj = load_message_by_id(conn, &token, msg_id)?
+            .map(|m| format_message(conn, &m, true))
+            .unwrap_or(Value::Null);
+        let common_read = last_common_read_for_room(conn, rid);
+        let room_users = room_user_ids(conn, rid);
+        Ok(Ok((mj, sys_mj, common_read, sys_id, room_users)))
+    });
+
+    match res {
+        Ok(Ok((_mj, sys_mj, common_read, sys_id, room_users))) => {
+            let _ = chat_notify_tx().send((token.clone(), sys_id));
+            crate::signaling::broadcast_room_chat_comment(&token, sys_mj.clone(), common_read);
+            crate::signaling::broadcast_room_chat_refresh(&token);
+            for u in &room_users {
+                crate::signaling::broadcast_user_conversations_refresh(u);
+            }
+            let mut resp = ocs_response(sys_mj, &headers, &uri);
+            attach_chat_headers(&mut resp, None, common_read);
+            resp
+        }
+        Ok(Err(PinErr::NotFound)) => ocs_error("Message not found", StatusCode::NOT_FOUND, &headers, &uri),
+        Ok(Err(PinErr::Forbidden)) => ocs_error("Forbidden", StatusCode::FORBIDDEN, &headers, &uri),
+        Err(e) => ocs_error(&e, StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri),
+    }
+}
+
+
+pub async fn chat_unpin_self(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_ver, token, msg_id)): Path<(String, String, i64)>,
+) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    let res = with_db(&state, |conn| {
+        let Some((rid, _, _)) = find_room_for_user(conn, &token, &user)? else {
+            return Ok(None);
+        };
+        let next_pinned: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM talk_messages WHERE room_id = ?1 AND id != ?2 AND pinned_at IS NOT NULL ORDER BY pinned_at DESC, id DESC LIMIT 1",
+                params![rid, msg_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let _ = conn.execute(
+            "UPDATE talk_rooms SET last_pinned_id = ?1 WHERE id = ?2 AND last_pinned_id = ?3",
+            params![next_pinned, rid, msg_id],
+        );
+        Ok(Some(load_message_by_id(conn, &token, msg_id)?.map(|m| format_message(conn, &m, true)).unwrap_or(Value::Null)))
+    });
+    match res {
+        Ok(Some(mj)) => {
+            crate::signaling::broadcast_user_conversations_refresh(&user);
+            ocs_response(mj, &headers, &uri)
+        }
+        Ok(None) => ocs_error("Room not found", StatusCode::NOT_FOUND, &headers, &uri),
+        Err(e) => ocs_error(&e, StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri),
+    }
+}
+
+
+pub async fn chat_reminder_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_ver, token, msg_id)): Path<(String, String, i64)>,
+) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    let res = with_db(&state, |conn| {
+        let Some((rid, _, _)) = find_room_for_user(conn, &token, &user)? else {
+            return Ok(None);
+        };
+        let ts: Option<i64> = conn
+            .query_row(
+                "SELECT timestamp FROM talk_reminders WHERE room_id = ?1 AND message_id = ?2 AND user_id = ?3",
+                params![rid, msg_id, user],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(ts.map(|t| json!({ "timestamp": t, "messageId": msg_id, "userId": user })))
+    });
+    match res {
+        Ok(Some(v)) => ocs_response(v, &headers, &uri),
+        Ok(None) => ocs_error("Reminder not found", StatusCode::NOT_FOUND, &headers, &uri),
+        Err(e) => ocs_error(&e, StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri),
+    }
+}
+
+
+pub async fn chat_reminder_set(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_ver, token, msg_id)): Path<(String, String, i64)>,
+    body: Bytes,
+) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    let params_val = parse_request_params(&headers, &uri, &body);
+    let Some(remind_ts) = val_i64(&params_val, "timestamp").filter(|&t| t > 0) else {
+        return ocs_error("Invalid timestamp", StatusCode::BAD_REQUEST, &headers, &uri);
+    };
+    let res = with_db(&state, |conn| {
+        let Some((rid, _, _)) = find_room_for_user(conn, &token, &user)? else {
+            return Ok(None);
+        };
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM talk_messages WHERE id = ?1 AND room_id = ?2 AND deleted = 0",
+                params![msg_id, rid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        conn.execute(
+            "INSERT INTO talk_reminders (room_id, message_id, user_id, timestamp)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(message_id, user_id) DO UPDATE SET timestamp = excluded.timestamp",
+            params![rid, msg_id, user, remind_ts],
+        )?;
+        Ok(Some(json!({ "timestamp": remind_ts, "messageId": msg_id, "userId": user })))
+    });
+    match res {
+        Ok(Some(v)) => ocs_response(v, &headers, &uri),
+        Ok(None) => ocs_error("Message not found", StatusCode::NOT_FOUND, &headers, &uri),
+        Err(e) => ocs_error(&e, StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri),
+    }
+}
+
+
+pub async fn chat_reminder_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_ver, token, msg_id)): Path<(String, String, i64)>,
+) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    let res = with_db(&state, |conn| {
+        let Some((rid, _, _)) = find_room_for_user(conn, &token, &user)? else {
+            return Ok(false);
+        };
+        conn.execute(
+            "DELETE FROM talk_reminders WHERE room_id = ?1 AND message_id = ?2 AND user_id = ?3",
+            params![rid, msg_id, user],
+        )?;
+        Ok(true)
+    });
+    match res {
+        Ok(true) => ocs_response(json!([]), &headers, &uri),
+        Ok(false) => ocs_error("Room not found", StatusCode::NOT_FOUND, &headers, &uri),
+        Err(e) => ocs_error(&e, StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri),
+    }
+}
+
+
 pub async fn chat_share_overview(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -765,7 +1099,136 @@ pub async fn chat_share_overview(
     if check_basic_auth(&headers, &state).is_none() {
         return unauthorized();
     }
-    ocs_response(json!({}), &headers, &uri)
+    ocs_response(
+        json!({
+            "audio": [],
+            "deckcard": [],
+            "file": [],
+            "location": [],
+            "media": [],
+            "pinned": []
+        }),
+        &headers,
+        &uri,
+    )
+}
+
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatShareQuery {
+    #[serde(default)]
+    pub object_type: String,
+    #[serde(default = "default_share_limit")]
+    pub limit: i64,
+}
+
+fn default_share_limit() -> i64 {
+    20
+}
+
+pub async fn chat_share_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_ver, token)): Path<(String, String)>,
+    Query(q): Query<ChatShareQuery>,
+) -> Response {
+    let Some(user) = check_basic_auth(&headers, &state) else {
+        return unauthorized();
+    };
+    let lim = q.limit.clamp(1, 100);
+    let res = with_db(&state, |conn| {
+        let Some((rid, _, _)) = find_room_for_user(conn, &token, &user)? else {
+            return Ok(None);
+        };
+        if q.object_type == "pinned" {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM talk_messages
+                 WHERE room_id = ?1 AND deleted = 0 AND pinned_at IS NOT NULL
+                 ORDER BY pinned_at DESC, id DESC
+                 LIMIT ?2",
+            )?;
+            let ids: Vec<i64> = stmt
+                .query_map(params![rid, lim], |r| r.get(0))?
+                .filter_map(Result::ok)
+                .collect();
+            let mut out = serde_json::Map::new();
+            for mid in &ids {
+                if let Some(m) = load_message_by_id(conn, &token, *mid)? {
+                    out.insert(
+                        mid.to_string(),
+                        format_message_for(conn, &m, true, Some(&user)),
+                    );
+                }
+            }
+            let last_given = ids.last().copied();
+            let common_read = last_common_read_for_room(conn, rid);
+            Ok(Some((Value::Object(out), last_given, common_read)))
+        } else {
+            let common_read = last_common_read_for_room(conn, rid);
+            Ok(Some((json!([]), None, common_read)))
+        }
+    });
+    match res {
+        Ok(Some((v, last_given, common_read))) => {
+            let mut resp = ocs_response(v, &headers, &uri);
+            attach_chat_headers(&mut resp, last_given, common_read);
+            resp
+        }
+        Ok(None) => ocs_error("Room not found", StatusCode::NOT_FOUND, &headers, &uri),
+        Err(e) => ocs_error(&e, StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri),
+    }
+}
+
+
+pub fn start_reminder_worker(state: AppState) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            let now = now_ts();
+            let due = with_db(&state, |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT r.message_id, r.user_id, rm.token, m.message
+                     FROM talk_reminders r
+                     JOIN talk_rooms rm ON rm.id = r.room_id
+                     JOIN talk_messages m ON m.id = r.message_id
+                     WHERE r.timestamp <= ?1",
+                )?;
+                let rows: Vec<(i64, String, String, String)> = stmt
+                    .query_map(params![now], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .filter_map(Result::ok)
+                    .collect();
+                for (mid, uid, tok, msg) in &rows {
+                    let link = format!("/index.php/call/{tok}#message_{mid}");
+                    let _ = conn.execute(
+                        "INSERT INTO talk_notifications (user_id, room_token, message_id, subject, message, ts, link)
+                         VALUES (?1, ?2, ?3, 'Reminder', ?4, ?5, ?6)",
+                        params![uid, tok, mid, msg, now, link],
+                    );
+                    let _ = conn.execute(
+                        "DELETE FROM talk_reminders WHERE message_id = ?1 AND user_id = ?2",
+                        params![mid, uid],
+                    );
+                }
+                Ok(rows)
+            });
+            if let Ok(rows) = due {
+                for (mid, uid, tok, msg) in rows {
+                    let push_subj = format!("Reminder: {msg}");
+                    let rec = vec![uid.clone()];
+                    crate::push_proxy::dispatch_talk_push(&state, &rec, mid, &tok, &push_subj);
+                    let _ = state.push_tx.send(std::sync::Arc::new(
+                        crate::state::PushPayload::Notification { users: rec },
+                    ));
+                    crate::signaling::broadcast_user_conversations_refresh(&uid);
+                }
+            }
+        }
+    });
 }
 
 

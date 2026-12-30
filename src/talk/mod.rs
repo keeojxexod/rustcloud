@@ -223,7 +223,14 @@ pub fn ensure_talk_schema(conn: &Connection) -> rusqlite::Result<()> {
             user_id TEXT NOT NULL,
             option_idx INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_talk_notifications_user ON talk_notifications(user_id);",
+        CREATE INDEX IF NOT EXISTS idx_talk_notifications_user ON talk_notifications(user_id);
+        CREATE TABLE IF NOT EXISTS talk_reminders (
+            room_id INTEGER NOT NULL REFERENCES talk_rooms(id) ON DELETE CASCADE,
+            message_id INTEGER NOT NULL REFERENCES talk_messages(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL,
+            timestamp INTEGER NOT NULL,
+            PRIMARY KEY (message_id, user_id)
+        );",
     )?;
     let _ = conn.execute("ALTER TABLE talk_participants ADD COLUMN notification_calls INTEGER NOT NULL DEFAULT 1", []);
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN description TEXT NOT NULL DEFAULT ''", []);
@@ -240,6 +247,14 @@ pub fn ensure_talk_schema(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.execute("ALTER TABLE talk_participants ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE talk_participants ADD COLUMN permissions INTEGER NOT NULL DEFAULT -1", []);
     let _ = conn.execute("ALTER TABLE talk_messages ADD COLUMN message_parameters TEXT NOT NULL DEFAULT '{}'", []);
+    let _ = conn.execute("ALTER TABLE talk_messages ADD COLUMN pinned_at INTEGER", []);
+    let _ = conn.execute("ALTER TABLE talk_messages ADD COLUMN pinned_until INTEGER", []);
+    let _ = conn.execute("ALTER TABLE talk_messages ADD COLUMN pinned_actor_id TEXT", []);
+    let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN last_pinned_id INTEGER", []);
+    let _ = conn.execute(
+        "UPDATE talk_messages SET message = 'Message pinned', message_parameters = '{}' WHERE system_message IN ('message_pinned', 'message_unpinned') AND message_parameters LIKE '%chat-message%'",
+        [],
+    );
     Ok(())
 }
 
@@ -390,6 +405,9 @@ struct MsgRow {
     last_edit_timestamp: Option<i64>,
     last_edit_actor_id: Option<String>,
     message_parameters: String,
+    pinned_at: Option<i64>,
+    pinned_until: Option<i64>,
+    pinned_actor_id: Option<String>,
 }
 
 
@@ -398,7 +416,8 @@ fn load_message_by_id(conn: &Connection, token: &str, msg_id: i64) -> rusqlite::
         "SELECT m.id, r.token, m.actor_type, m.actor_id, m.actor_display_name, m.timestamp,
                 m.message, m.message_type, m.system_message, m.reference_id, m.parent_id,
                 m.deleted, m.last_edit_timestamp, m.last_edit_actor_id,
-                COALESCE(m.message_parameters, '{}')
+                COALESCE(m.message_parameters, '{}'),
+                m.pinned_at, m.pinned_until, m.pinned_actor_id
          FROM talk_messages m
          JOIN talk_rooms r ON r.id = m.room_id
          WHERE m.id = ?1",
@@ -420,6 +439,9 @@ fn load_message_by_id(conn: &Connection, token: &str, msg_id: i64) -> rusqlite::
                 last_edit_timestamp: row.get(12)?,
                 last_edit_actor_id: row.get(13)?,
                 message_parameters: row.get(14)?,
+                pinned_at: row.get(15)?,
+                pinned_until: row.get(16)?,
+                pinned_actor_id: row.get(17)?,
             })
         },
     )
@@ -440,15 +462,17 @@ fn format_message_for(conn: &Connection, m: &MsgRow, include_parent: bool, viewe
     obj.insert("actorId".into(), json!(m.actor_id));
     obj.insert("actorDisplayName".into(), json!(m.actor_display_name));
     obj.insert("timestamp".into(), json!(m.timestamp));
-    let display_msg = if m.system_message == "call_started" && m.message == "Исходящий вызов" {
+    let display_msg = if m.system_message == "call_started"
+        && (m.message == "Outgoing call" || m.message == "\u{0418}\u{0441}\u{0445}\u{043e}\u{0434}\u{044f}\u{0449}\u{0438}\u{0439} \u{0432}\u{044b}\u{0437}\u{043e}\u{0432}")
+    {
         if let Some(v) = viewer {
             if v != m.actor_id {
-                "Входящий вызов".to_string()
+                "Incoming call".to_string()
             } else {
-                m.message.clone()
+                "Outgoing call".to_string()
             }
         } else {
-            m.message.clone()
+            "Outgoing call".to_string()
         }
     } else {
         m.message.clone()
@@ -505,6 +529,19 @@ fn format_message_for(conn: &Connection, m: &MsgRow, include_parent: bool, viewe
         obj.insert("lastEditActorType".into(), json!("users"));
         obj.insert("lastEditActorId".into(), json!(editor));
         obj.insert("lastEditActorDisplayName".into(), json!(editor));
+    }
+    if let Some(pat) = m.pinned_at {
+        let mut meta = serde_json::Map::new();
+        meta.insert("pinnedAt".into(), json!(pat));
+        if let Some(pu) = m.pinned_until {
+            meta.insert("pinnedUntil".into(), json!(pu));
+        }
+        if let Some(ref pactor) = m.pinned_actor_id {
+            meta.insert("pinnedActorType".into(), json!("users"));
+            meta.insert("pinnedActorId".into(), json!(pactor));
+            meta.insert("pinnedActorDisplayName".into(), json!(pactor));
+        }
+        obj.insert("metaData".into(), Value::Object(meta));
     }
     if include_parent {
         if let Some(pid) = m.parent_id {
@@ -732,6 +769,25 @@ fn build_room_json(
     obj.insert("lastPing".into(), json!(last_ping));
     obj.insert("lastReadMessage".into(), json!(last_read_message));
     obj.insert("lastCommonReadMessage".into(), json!(last_common_read));
+    let last_pinned_id: Option<i64> = conn
+        .query_row(
+            "SELECT last_pinned_id FROM talk_rooms WHERE id = ?1",
+            params![room_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap_or(None)
+        .flatten();
+    obj.insert("lastPinnedId".into(), json!(last_pinned_id.unwrap_or(0)));
+    obj.insert("hiddenPinnedId".into(), json!(0));
+    obj.insert("hasScheduledMessages".into(), json!(false));
+    obj.insert("isImportant".into(), json!(false));
+    obj.insert("isSensitive".into(), json!(false));
+    obj.insert("tagIds".into(), json!([]));
+    obj.insert("breakoutRoomMode".into(), json!(0));
+    obj.insert("breakoutRoomStatus".into(), json!(0));
+    obj.insert("liveTranscriptionLanguageId".into(), json!(""));
+    obj.insert("attributes".into(), json!([]));
     obj.insert("unreadMessages".into(), json!(unread_messages));
     obj.insert("unreadMention".into(), json!(false));
     obj.insert("unreadMentionDirect".into(), json!(false));

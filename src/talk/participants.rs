@@ -10,6 +10,7 @@ pub async fn room_join_active(
         return unauthorized();
     };
     let res = with_db(&state, |conn| {
+        let mut newly_joined = false;
         let rid = match find_room_for_user(conn, &token, &user)? {
             Some((rid, _, _)) => rid,
             None => {
@@ -24,10 +25,11 @@ pub async fn room_join_active(
                 let Some(rid) = pub_id else {
                     return Ok(None);
                 };
-                conn.execute(
+                let inserted = conn.execute(
                     "INSERT OR IGNORE INTO talk_participants (room_id, user_id, participant_type) VALUES (?1, ?2, ?3)",
                     params![rid, user, PARTICIPANT_USER],
                 )?;
+                newly_joined = inserted > 0;
                 rid
             }
         };
@@ -37,10 +39,15 @@ pub async fn room_join_active(
             params![ts, rid, user],
         )?;
         let sid = format!("sess-{}-{}", user, rid);
-        build_room_json(conn, rid, &user, true, &sid)
+        Ok(build_room_json(conn, rid, &user, true, &sid)?.map(|d| (d, newly_joined)))
     });
     match res {
-        Ok(Some(data)) => ocs_response(data, &headers, &uri),
+        Ok(Some((data, newly_joined))) => {
+            if newly_joined {
+                crate::signaling::broadcast_user_conversations_refresh(&user);
+            }
+            ocs_response(data, &headers, &uri)
+        }
         Ok(None) => ocs_error("Room not found", StatusCode::NOT_FOUND, &headers, &uri),
         Err(e) => ocs_error(&e, StatusCode::INTERNAL_SERVER_ERROR, &headers, &uri),
     }
@@ -559,9 +566,9 @@ pub async fn call_join(
                     params![ts, rid],
                 );
                 let text = if rtype == ROOM_TYPE_ONE_TO_ONE {
-                    "Исходящий вызов".to_string()
+                    "Outgoing call".to_string()
                 } else {
-                    format!("{user} начал(а) вызов")
+                    format!("{user} started a call")
                 };
                 Some(insert_call_sys_msg(conn, rid, &token, &user, ts, "call_started", &text, &actor_params)?)
             } else {
@@ -569,7 +576,7 @@ pub async fn call_join(
                     "UPDATE talk_rooms SET call_joined_count = COALESCE(call_joined_count, 0) + 1 WHERE id = ?1",
                     params![rid],
                 );
-                let text = format!("{user} присоединился(лась) к вызову");
+                let text = format!("{user} joined the call");
                 Some(insert_call_sys_msg(conn, rid, &token, &user, ts, "call_joined", &text, &actor_params)?)
             }
         } else {
@@ -718,14 +725,14 @@ pub async fn call_leave(
                         "actor": { "type": "user", "id": user, "name": user }
                     })
                     .to_string();
-                    Some(insert_call_sys_msg(conn, rid, &token, &user, ts, "call_missed", "Пропущенный вызов", &actor_params)?)
+                    Some(insert_call_sys_msg(conn, rid, &token, &user, ts, "call_missed", "Missed call", &actor_params)?)
                 } else {
                     let dur_str = if started_ts > 0 {
                         format_call_duration(ts - started_ts)
                     } else {
                         "0:00".to_string()
                     };
-                    let text = format!("Вызов завершён (продолжительность {dur_str})");
+                    let text = format!("Call ended (duration {dur_str})");
                     let params_j = json!({
                         "duration": { "type": "duration", "id": dur_str, "name": dur_str }
                     })
@@ -733,7 +740,7 @@ pub async fn call_leave(
                     Some(insert_call_sys_msg(conn, rid, &token, &user, ts, "call_ended", &text, &params_j)?)
                 }
             } else {
-                let text = format!("{user} покинул(а) вызов");
+                let text = format!("{user} left the call");
                 let actor_params = json!({
                     "actor": { "type": "user", "id": user, "name": user }
                 })

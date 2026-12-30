@@ -482,7 +482,7 @@ pub(crate) fn migrate_old_trash(state: &AppState) {
                 );
                 let _ = fs::remove_dir(&mid);
             }
-                Err(e) => eprintln!("trash: миграция {} не удалась: {e}", mid.display()),
+                Err(e) => eprintln!("trash: migration {} failed: {e}", mid.display()),
             }
         }
         let old = root.join(".trashbin");

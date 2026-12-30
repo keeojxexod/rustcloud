@@ -130,7 +130,7 @@ fn migrate_legacy_files(data_dir: &Path) {
                 }
             }
         }
-        println!("Настройки перенесены из {} в {}", dir.display(), data_dir.display());
+        println!("Config migrated from {} to {}", dir.display(), data_dir.display());
         return;
     }
 }
@@ -209,20 +209,20 @@ async fn main() {
                     .filter(|s| !s.is_empty())
                     .map(PathBuf::from)
                     .map(|f| {
-                        fs::create_dir_all(&f).expect("--adduser: не удалось создать папку");
+                        fs::create_dir_all(&f).expect("--adduser: failed to create folder");
                         let c = f.canonicalize().unwrap_or(f);
                         // Strip the \\?\ prefix Windows adds on canonicalize.
                         let s = c.display().to_string();
                         PathBuf::from(s.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(s))
                     });
                 if username.is_empty() || password.is_empty() {
-                    eprintln!("--adduser: формат RUSTCLOUD_ADDUSER=\"логин:пароль:папка\"");
+                    eprintln!("--adduser: format RUSTCLOUD_ADDUSER=\"login:password:folder\"");
                     std::process::exit(2);
                 }
                 let folder = match folder {
                     Some(f) => f,
                     None => {
-                        eprintln!("--adduser: папка обязательна (у каждого пользователя своя)");
+                        eprintln!("--adduser: folder is required (each user needs their own)");
                         std::process::exit(2);
                     }
                 };
@@ -243,11 +243,11 @@ async fn main() {
             .unwrap_or(cfg_default_quota);
         users::save_user_with_quota(&db_path, &s.username, &s.pass_hash, Some(&s.folder), Some(cli_quota));
         let _ = fs::create_dir_all(&s.folder);
-        println!("Папка пользователя: {}", s.folder.display());
-        println!("Квота (KB): {} (0/-1 = безлимит)", cli_quota);
-        println!("Пользователь {} добавлен.", s.username);
+        println!("User folder: {}", s.folder.display());
+        println!("Quota (KB): {} (0/-1 = unlimited)", cli_quota);
+        println!("User {} added.", s.username);
         if cfg!(windows) && !args.iter().any(|a| a == "--daemon") {
-            println!("Если сервер сейчас работает — перезапусти его, чтобы он увидел нового пользователя.");
+            println!("If the server is currently running, restart it to pick up the new user.");
         }
         return;
     }
@@ -266,7 +266,7 @@ async fn main() {
             let folder_str = it.next().unwrap_or_default().trim().to_string();
             let password_str = it.next().unwrap_or_default().to_string();
             if username.is_empty() || !users.contains_key(&username) {
-                eprintln!("--edituser: пользователь '{username}' не найден");
+                eprintln!("--edituser: user '{username}' not found");
                 std::process::exit(2);
             }
             let new_hash = if password_str.is_empty() {
@@ -287,18 +287,18 @@ async fn main() {
                 quota_str.parse::<i64>().ok()
             };
             users::save_user_with_quota(&db_path, &username, &new_hash, new_folder.as_deref(), new_quota);
-            println!("Пользователь {username} обновлён.");
+            println!("User {username} updated.");
             return;
         }
-        println!("\n=== Редактирование пользователя Rustcloud ===");
-        let username = setup::read_line("Имя пользователя: ");
+        println!("\n=== Edit Rustcloud User ===");
+        let username = setup::read_line("Username: ");
         if !users.contains_key(&username) {
-            eprintln!("Пользователь '{username}' не найден.");
+            eprintln!("User '{username}' not found.");
             std::process::exit(2);
         }
-        let q_raw = setup::read_line("Новая квота в KB (0/-1 = безлимит, Enter = оставить): ");
+        let q_raw = setup::read_line("New quota in KB (0/-1 = unlimited, Enter = keep): ");
         let new_quota = if q_raw.is_empty() { None } else { q_raw.parse::<i64>().ok() };
-        let f_raw = setup::read_line("Новая папка (Enter = оставить текущую): ");
+        let f_raw = setup::read_line("New folder (Enter = keep current): ");
         let new_folder = if f_raw.is_empty() {
             roots.get(&username).cloned()
         } else {
@@ -306,14 +306,14 @@ async fn main() {
             let _ = fs::create_dir_all(&f);
             Some(f.canonicalize().unwrap_or(f))
         };
-        let p_raw = setup::read_line("Новый пароль (Enter = не менять): ");
+        let p_raw = setup::read_line("New password (Enter = keep): ");
         let new_hash = if p_raw.is_empty() {
             users[&username].clone()
         } else {
             users::hash_password(&p_raw)
         };
         users::save_user_with_quota(&db_path, &username, &new_hash, new_folder.as_deref(), new_quota);
-        println!("Пользователь {username} обновлён.");
+        println!("User {username} updated.");
         return;
     }
 
@@ -342,7 +342,7 @@ async fn main() {
                 let p = cfg.as_ref().map(|c| c.port).unwrap_or(8080);
                 format!("http://127.0.0.1:{p}")
             });
-        println!("Одноразовая ссылка-приглашение (квота {} KB):", quota_kb);
+        println!("One-time invite link (quota {} KB):", quota_kb);
         println!("{base}/#/register?invite={token}");
         return;
     }
@@ -351,8 +351,8 @@ async fn main() {
         // config.json lives in the app data directory.
         let config_path = data_dir.join("config.json");
         let (cfg_host, cfg_port, cfg_users, cfg_root, public_config, cfg_max_versions) = if config_path.exists() {
-            let raw = fs::read_to_string(&config_path).expect("не удалось прочитать config.json");
-            let config: Config = serde_json::from_str(&raw).expect("config.json: неверный формат");
+            let raw = fs::read_to_string(&config_path).expect("failed to read config.json");
+            let config: Config = serde_json::from_str(&raw).expect("config.json: invalid format");
             let public_config = if config.public_host.is_some()
                 || config.public_port.is_some()
                 || config.public_scheme.is_some()
@@ -424,10 +424,10 @@ async fn main() {
             setup::print_addresses(cfg_port);
             if setup::offer_quiet() {
                 if setup::relaunch_quiet(&data_dir) {
-                    println!("Сервер запущен в тихом режиме, лог: {}", data_dir.join("rustcloud.log").display());
+                    println!("Server started in silent mode, log: {}", data_dir.join("rustcloud.log").display());
                     return;
                 }
-                println!("Не удалось перезапуститься в фоне — продолжаю в этом окне.");
+                println!("Failed to restart in background — continuing in this window.");
             }
         }
 
@@ -448,7 +448,7 @@ async fn main() {
         )
     };
     let host = cli_host.unwrap_or(cfg_host);
-    let port = cli_port.map(|p| p.parse().expect("--port: число")).unwrap_or(cfg_port);
+    let port = cli_port.map(|p| p.parse().expect("--port: number")).unwrap_or(cfg_port);
     let public_base_url = public_config.map(|(scheme, public_host, public_port)| {
         let public_port = public_port.unwrap_or(port);
         format!("{}://{}:{}", scheme, public_host, public_port)
@@ -465,7 +465,7 @@ async fn main() {
         login_flow: Arc::new(Mutex::new(HashMap::new())),
         push_tx: broadcast::channel::<Arc<PushPayload>>(64).0,
         db: Arc::new(Mutex::new(
-            rusqlite::Connection::open_in_memory().expect("index: временная БД"),
+            rusqlite::Connection::open_in_memory().expect("index: in-memory DB"),
         )),
         // Reader pool is populated in db_init (after the on-disk schema is ready).
         db_read: Arc::new(Mutex::new(Vec::new())),
@@ -736,12 +736,16 @@ async fn main() {
         .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/listable", axum::routing::put(talk::room_set_listable))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/room/{token}/participants/state", axum::routing::put(talk::participants_state_ok))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/room/{token}/participants/state", axum::routing::put(talk::participants_state_ok))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/share", get(talk::chat_share_list))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/share", get(talk::chat_share_list))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/share/overview", get(talk::chat_share_overview))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/share/overview", get(talk::chat_share_overview))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/context", get(talk::chat_message_context))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/context", get(talk::chat_message_context))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/schedule", get(talk::chat_schedule_empty))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/schedule", get(talk::chat_schedule_empty))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/subscribed-threads", get(talk::chat_subscribed_threads_empty))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/subscribed-threads", get(talk::chat_subscribed_threads_empty))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/room", get(talk::rooms_list).post(talk::room_create))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/room", get(talk::rooms_list).post(talk::room_create))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/room/note-to-self", get(talk::room_note_to_self))
@@ -789,6 +793,12 @@ async fn main() {
         .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/attachment/folder", post(talk::chat_attachment_folder))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/{message_id}", axum::routing::put(talk::chat_edit).delete(talk::chat_delete))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/{message_id}", axum::routing::put(talk::chat_edit).delete(talk::chat_delete))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/pin", post(talk::chat_pin).delete(talk::chat_unpin))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/pin", post(talk::chat_pin).delete(talk::chat_unpin))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/pin/self", axum::routing::delete(talk::chat_unpin_self))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/pin/self", axum::routing::delete(talk::chat_unpin_self))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/reminder", get(talk::chat_reminder_get).post(talk::chat_reminder_set).delete(talk::chat_reminder_delete))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/{message_id}/reminder", get(talk::chat_reminder_get).post(talk::chat_reminder_set).delete(talk::chat_reminder_delete))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/poll/{token}", post(talk::poll_create))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/poll/{token}", post(talk::poll_create))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/poll/{token}/drafts", get(talk::poll_drafts_empty))
@@ -840,14 +850,15 @@ async fn main() {
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
-        .unwrap_or_else(|e| panic!("не удалось занять порт {addr}: {e}"));
+        .unwrap_or_else(|e| panic!("failed to bind {addr}: {e}"));
     println!("Rustcloud on http://{addr}");
-    println!("Папки пользователей:");
+    println!("User folders:");
     for (u, r) in &state.user_roots {
         println!("  {u} -> {}", r.display());
     }
     caldav::db_init(&state);
     talk::db_init(&state);
+    talk::start_reminder_worker(state.clone());
     init_etag_salt(&state);
     println!("Users: {}", state.users.keys().cloned().collect::<Vec<_>>().join(", "));
 
@@ -885,5 +896,5 @@ async fn main() {
     .await
     .unwrap();
     setup::remove_pid_file(&state.data_dir);
-    println!("Сервер остановлен.");
+    println!("Server stopped.");
 }

@@ -169,8 +169,9 @@ mod tests {
         )
         .await;
         assert_eq!(st_recv, StatusCode::OK);
-        assert_eq!(vrecv["ocs"]["data"].as_array().unwrap().len(), 1);
+        assert_eq!(vrecv["ocs"]["data"].as_array().unwrap().len(), 2);
         assert_eq!(vrecv["ocs"]["data"][0]["message"], "Hello Bob (edited)");
+        assert_eq!(vrecv["ocs"]["data"][1]["systemMessage"], "conversation_created");
         assert!(hdrs.get("X-Chat-Last-Given").is_some());
 
         // Carol (non-participant) cannot read or send

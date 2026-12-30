@@ -1226,7 +1226,7 @@ mod tests {
         let root = dir.join("alex");
         std::fs::create_dir_all(&root).unwrap();
         roots.insert("alex".to_string(), root.clone());
-        let shared_dir = root.join("Новая папка (2)");
+        let shared_dir = root.join("\u{041d}\u{043e}\u{0432}\u{0430}\u{044f} \u{043f}\u{0430}\u{043f}\u{043a}\u{0430} (2)");
         std::fs::create_dir_all(&shared_dir).unwrap();
         std::fs::write(shared_dir.join("file 1.txt"), b"ok").unwrap();
 
@@ -1800,7 +1800,7 @@ fn entries_multistatus_xml_with_metadata(
     let ms = t_start.elapsed().as_millis();
     if ms > 300 {
         eprintln!(
-            "propfind: медленно: {}мс (n={}): stats={}мс quota={}мс fav={}мс fid={}мс",
+            "propfind: slow: {}ms (n={}): stats={}ms quota={}ms fav={}ms fid={}ms",
             ms, entries.len(), slow_stats, slow_quota, slow_fav, slow_fid
         );
     }

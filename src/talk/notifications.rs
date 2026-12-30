@@ -114,6 +114,7 @@ pub async fn notifications_list(
                     "messageRichParameters": {},
                     "link": link,
                     "icon": format!("{base}/apps/files/img/app.svg"),
+                    "shouldNotify": true,
                     "actions": actions
                 }))
             })?

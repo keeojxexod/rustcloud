@@ -199,7 +199,9 @@ pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderM
                     "avatar",
                     "archived-conversations-v2",
                     "unified-search",
-                    "talk-polls"
+                    "talk-polls",
+                    "pinned-messages",
+                    "remind-me-later"
                 ],
                 "config": {
                     "attachments": {
@@ -238,6 +240,11 @@ pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderM
                 }
             },
             "notifications": {"ocs-endpoints": ["list", "get", "delete"]},
+            "user_status": {
+                "enabled": true,
+                "supports_emoji": true,
+                "restore": true
+            },
             "notify_push": {
                 // Scheme from X-Forwarded-Proto (behind a reverse proxy) or from the request scheme;
                 // otherwise https clients would get ws:// and hit the proxy's 301 redirect.
@@ -829,7 +836,7 @@ mod search_tests {
         conn.execute("INSERT INTO files VALUES('/data/demo/report-1.txt', 10, 1)", []).unwrap();
         conn.execute("INSERT INTO files VALUES('/data/demo/docs/report-2.txt', 10, 2)", []).unwrap();
         conn.execute("INSERT INTO files VALUES('/data/demo/.rustcloud/report-secret.txt', 10, 3)", []).unwrap();
-        conn.execute("INSERT INTO files VALUES('/data/demo/Отчет.pdf', 10, 4)", []).unwrap();
+        conn.execute("INSERT INTO files VALUES('/data/demo/\u{041e}\u{0442}\u{0447}\u{0435}\u{0442}.pdf', 10, 4)", []).unwrap();
         conn.execute("INSERT INTO dirs VALUES('/data/demo/reports', 0, 1, 5)", []).unwrap();
 
         let (page1, more1, cur1) = search_index_db(&conn, "demo", root, "report", 2, 0, SearchOrder::default(), &MimeFilter::default());
@@ -857,9 +864,9 @@ mod search_tests {
         assert_eq!(page2[0]["title"], "report-2.txt");
 
         // Cyrillic case-insensitive match
-        let (cyr, _, _) = search_index_db(&conn, "demo", root, "отчет", 10, 0, SearchOrder::default(), &MimeFilter::default());
+        let (cyr, _, _) = search_index_db(&conn, "demo", root, "\u{043e}\u{0442}\u{0447}\u{0435}\u{0442}", 10, 0, SearchOrder::default(), &MimeFilter::default());
         assert_eq!(cyr.len(), 1);
-        assert_eq!(cyr[0]["title"], "Отчет.pdf");
+        assert_eq!(cyr[0]["title"], "\u{041e}\u{0442}\u{0447}\u{0435}\u{0442}.pdf");
     }
 
     #[test]
@@ -869,11 +876,11 @@ mod search_tests {
         assert!(wildcard_match("report-?.txt", "report-1.txt"));
         assert!(!wildcard_match("report-?.txt", "report-12.txt"));
         assert!(!wildcard_match("report-?.txt", "report-.txt"));
-        assert!(wildcard_match("*.pdf", "отчет.pdf"));
+        assert!(wildcard_match("*.pdf", "\u{043e}\u{0442}\u{0447}\u{0435}\u{0442}.pdf"));
         assert!(wildcard_match("re?orts", "reports"));
         assert!(wildcard_match("*", "anything.at.all"));
         assert!(!wildcard_match("?", "ab"));
-        assert!(wildcard_match("?", "я"));
+        assert!(wildcard_match("?", "\u{044f}"));
         // Mask matches the whole name, not a substring
         assert!(!wildcard_match("report", "my-report.txt"));
         assert!(wildcard_match("*report*", "my-report.txt"));
@@ -893,7 +900,7 @@ mod search_tests {
             "/data/demo/report-12.txt",
             "/data/demo/report.txt",
             "/data/demo/docs/report-2.txt",
-            "/data/demo/Отчет.pdf",
+            "/data/demo/\u{041e}\u{0442}\u{0447}\u{0435}\u{0442}.pdf",
             "/data/demo/notes.txt",
             "/data/demo/.rustcloud/report-secret.txt",
         ] {
@@ -912,13 +919,13 @@ mod search_tests {
 
         // Plain substring search still works and is case-insensitive
         assert_eq!(titles("report"), vec!["report-1.txt", "report-12.txt", "report-2.txt", "report.txt", "reports"]);
-        assert_eq!(titles("отчет"), vec!["Отчет.pdf"]);
+        assert_eq!(titles("\u{043e}\u{0442}\u{0447}\u{0435}\u{0442}"), vec!["\u{041e}\u{0442}\u{0447}\u{0435}\u{0442}.pdf"]);
 
         // Masks match the whole name
         assert_eq!(titles("report*.txt"), vec!["report-1.txt", "report-12.txt", "report-2.txt", "report.txt"]);
         assert_eq!(titles("report-?.txt"), vec!["report-1.txt", "report-2.txt"]);
         assert_eq!(titles("report-??.txt"), vec!["report-12.txt"]);
-        assert_eq!(titles("*.pdf"), vec!["Отчет.pdf"]);
+        assert_eq!(titles("*.pdf"), vec!["\u{041e}\u{0442}\u{0447}\u{0435}\u{0442}.pdf"]);
         assert_eq!(titles("re?orts"), vec!["reports"]);
         assert_eq!(titles("notes.?xt"), vec!["notes.txt"]);
         assert_eq!(titles("notes.??xt"), Vec::<String>::new());

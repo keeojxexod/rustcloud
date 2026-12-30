@@ -117,7 +117,27 @@ pub async fn profile_ok(
     if check_basic_auth(&headers, &state).is_none() {
         return unauthorized();
     }
-    ocs_response(json!({ "userId": uid, "displayName": uid }), &headers, &uri)
+    ocs_response(
+        json!({
+            "userId": uid,
+            "displayname": uid,
+            "displayName": uid,
+            "email": format!("{uid}@fake.local"),
+            "biography": "",
+            "headline": "",
+            "organisation": "",
+            "pronouns": "",
+            "role": "",
+            "website": "",
+            "address": "",
+            "timezone": "Europe/Moscow",
+            "timezoneOffset": 10800,
+            "isUserAvatarVisible": true,
+            "actions": []
+        }),
+        &headers,
+        &uri,
+    )
 }
 
 

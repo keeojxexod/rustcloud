@@ -75,7 +75,33 @@ fn insert_conversation_created_msg(
     .to_string();
     conn.execute(
         "INSERT INTO talk_messages (room_id, actor_type, actor_id, actor_display_name, timestamp, message, message_type, system_message, reference_id, message_parameters)
-         VALUES (?1, 'users', ?2, ?2, ?3, '{actor} создал(а) беседу', 'system', 'conversation_created', ?4, ?5)",
+         VALUES (?1, 'users', ?2, ?2, ?3, '{actor} created the conversation', 'system', 'conversation_created', ?4, ?5)",
+        params![room_id, user, ts, ref_id, params_j],
+    )?;
+    let msg_id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE talk_participants SET last_read_message = MAX(last_read_message, ?1) WHERE room_id = ?2 AND user_id = ?3",
+        params![msg_id, room_id, user],
+    )?;
+    Ok(())
+}
+
+fn insert_one_to_one_welcome_msg(
+    conn: &rusqlite::Connection,
+    room_id: i64,
+    user: &str,
+    invite: &str,
+    ts: i64,
+) -> rusqlite::Result<()> {
+    let ref_id = gen_token();
+    let params_j = json!({
+        "user1": { "type": "user", "id": user, "name": user },
+        "user2": { "type": "user", "id": invite, "name": invite }
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO talk_messages (room_id, actor_type, actor_id, actor_display_name, timestamp, message, message_type, system_message, reference_id, message_parameters)
+         VALUES (?1, 'users', ?2, ?2, ?3, 'Private chat between {user1} and {user2}', 'system', 'conversation_created', ?4, ?5)",
         params![room_id, user, ts, ref_id, params_j],
     )?;
     let msg_id = conn.last_insert_rowid();
@@ -143,6 +169,7 @@ pub async fn room_create(
                 "INSERT INTO talk_participants (room_id, user_id, participant_type) VALUES (?1, ?2, ?3)",
                 params![rid, invite, PARTICIPANT_OWNER],
             )?;
+            insert_one_to_one_welcome_msg(conn, rid, &user, &invite, ts)?;
             let rjson = build_room_json(conn, rid, &user, true, "0")?;
             Ok((true, rjson))
         });
@@ -701,7 +728,7 @@ pub async fn room_make_public(
     Path((_ver, _token)): Path<(String, String)>,
 ) -> Response {
     ocs_error(
-        "Гостевой доступ по ссылке отключён на сервере",
+        "Guest access via link is disabled on this server",
         StatusCode::FORBIDDEN,
         &headers,
         &uri,
@@ -715,11 +742,11 @@ pub async fn call_link_stub(Path(token): Path<String>) -> Response {
         .collect();
     let html = format!(
         r#"<!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nextcloud Talk — ссылка не поддерживается</title>
+<title>Nextcloud Talk — Link Not Supported</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f3f6f9; color: #1f2937; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }}
   .card {{ background: #fff; border-radius: 14px; box-shadow: 0 8px 30px rgba(0,0,0,0.08); max-width: 460px; width: 100%; padding: 28px; text-align: center; }}
@@ -730,9 +757,9 @@ pub async fn call_link_stub(Path(token): Path<String>) -> Response {
 </head>
 <body>
   <div class="card">
-    <h1>Веб-ссылка на обсуждение не работает</h1>
-    <p>Гостевой доступ и веб-интерфейс Nextcloud Talk на этом сервере отключены.</p>
-    <p>Пожалуйста, откройте обсуждение <code>{safe_token}</code> через приложение <b>Nextcloud Talk</b> на компьютере или телефоне.</p>
+    <h1>Conversation web link is not available</h1>
+    <p>Guest access and the Nextcloud Talk web interface are disabled on this server.</p>
+    <p>Please open conversation <code>{safe_token}</code> in the <b>Nextcloud Talk</b> desktop or mobile app.</p>
   </div>
 </body>
 </html>"#

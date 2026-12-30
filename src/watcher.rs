@@ -74,13 +74,13 @@ pub(crate) async fn storage_watcher(state: AppState) {
     }) {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("watcher: не удалось запустить наблюдение ФС: {e}");
+            eprintln!("watcher: failed to start FS watcher: {e}");
             return;
         }
     };
     for root in state.all_roots() {
         if let Err(e) = watcher.watch(&root, notify::RecursiveMode::Recursive) {
-            eprintln!("watcher: не удалось наблюдать {}: {e}", root.display());
+            eprintln!("watcher: failed to watch {}: {e}", root.display());
         }
     }
 
@@ -126,12 +126,12 @@ pub(crate) async fn storage_watcher(state: AppState) {
                         Some(tokio::time::Instant::now() + std::time::Duration::from_millis(300));
                 }
             }
-            Some(Err(e)) => eprintln!("watcher: ошибка события: {e}"),
+            Some(Err(e)) => eprintln!("watcher: event error: {e}"),
             None => {
                 if !pending_ids.is_empty() || !pending_paths.is_empty() {
                     let ids: Vec<u64> = pending_ids.drain().collect();
                     let paths: Vec<FilePathEvent> = pending_paths.drain().collect();
-                    eprintln!("watcher: push ({} id, {} paths) WS-клиентам", ids.len(), paths.len());
+                    eprintln!("watcher: push ({} id, {} paths) to WS clients", ids.len(), paths.len());
                     if !ids.is_empty() {
                         let _ = state.push_tx.send(Arc::new(PushPayload::Ids(ids)));
                     }

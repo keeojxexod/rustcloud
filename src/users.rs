@@ -141,7 +141,7 @@ pub(crate) fn ensure_users_schema(conn: &rusqlite::Connection) {
             used_by    TEXT
         );",
     )
-    .expect("users: схема");
+    .expect("users: schema");
     let _ = conn.execute("ALTER TABLE users ADD COLUMN folder TEXT;", []);
     let _ = conn.execute(
         "ALTER TABLE users ADD COLUMN quota_kb INTEGER NOT NULL DEFAULT 0;",
@@ -153,7 +153,7 @@ pub(crate) fn ensure_users_schema(conn: &rusqlite::Connection) {
 /// Returns (password hashes, individual root folders).
 pub(crate) fn load_users(db_path: &Path) -> (HashMap<String, String>, HashMap<String, PathBuf>) {
     let conn = rusqlite::Connection::open(db_path)
-        .unwrap_or_else(|e| panic!("users: не удалось открыть {}: {e}", db_path.display()));
+        .unwrap_or_else(|e| panic!("users: failed to open {}: {e}", db_path.display()));
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     ensure_users_schema(&conn);
     let mut users = HashMap::new();
@@ -192,7 +192,7 @@ pub(crate) fn save_user_with_quota(
     quota_kb: Option<i64>,
 ) {
     let conn = crate::index::open_with_defaults(
-        rusqlite::Connection::open(db_path).expect("users: открыть БД"),
+        rusqlite::Connection::open(db_path).expect("users: open DB"),
     );
     ensure_users_schema(&conn);
     let q = match quota_kb {
@@ -209,12 +209,12 @@ pub(crate) fn save_user_with_quota(
         "INSERT OR REPLACE INTO users(username, pass_hash, folder, quota_kb) VALUES (?1, ?2, ?3, ?4)",
         rusqlite::params![username, pass_hash, folder.map(|p| p.display().to_string()), q],
     )
-    .expect("users: запись пользователя");
+    .expect("users: write user");
 }
 
 pub(crate) fn create_invite(db_path: &Path, quota_kb: i64) -> String {
     let conn = crate::index::open_with_defaults(
-        rusqlite::Connection::open(db_path).expect("users: открыть БД"),
+        rusqlite::Connection::open(db_path).expect("users: open DB"),
     );
     ensure_users_schema(&conn);
     let token = format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>());
@@ -226,7 +226,7 @@ pub(crate) fn create_invite(db_path: &Path, quota_kb: i64) -> String {
         "INSERT INTO invites(token, quota_kb, created_at, used_by) VALUES (?1, ?2, ?3, NULL)",
         rusqlite::params![token, quota_kb, now],
     )
-    .expect("users: создание приглашения");
+    .expect("users: create invite");
     token
 }
 
@@ -235,11 +235,11 @@ pub(crate) fn migrate_config_users(db_path: &Path, config_users: &HashMap<String
     if config_users.is_empty() {
         return;
     }
-    let conn = crate::index::open_with_defaults(rusqlite::Connection::open(db_path).expect("users: открыть БД"));
+    let conn = crate::index::open_with_defaults(rusqlite::Connection::open(db_path).expect("users: open DB"));
     conn.execute_batch("CREATE TABLE IF NOT EXISTS users(
                            username  TEXT PRIMARY KEY,
                            pass_hash TEXT NOT NULL);")
-        .expect("users: схема");
+        .expect("users: schema");
     let n: i64 = conn
         .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
         .unwrap_or(0);
