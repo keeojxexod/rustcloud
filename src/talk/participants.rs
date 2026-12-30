@@ -726,7 +726,10 @@ pub async fn call_leave(
                         "0:00".to_string()
                     };
                     let text = format!("Вызов завершён (продолжительность {dur_str})");
-                    let params_j = json!({ "duration": dur_str }).to_string();
+                    let params_j = json!({
+                        "duration": { "type": "duration", "id": dur_str, "name": dur_str }
+                    })
+                    .to_string();
                     Some(insert_call_sys_msg(conn, rid, &token, &user, ts, "call_ended", &text, &params_j)?)
                 }
             } else {

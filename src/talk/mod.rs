@@ -21,6 +21,7 @@ pub mod avatars;
 pub mod chat;
 pub mod notifications;
 pub mod participants;
+pub mod polls;
 pub mod rooms;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,7 @@ pub use avatars::*;
 pub use chat::*;
 pub use notifications::*;
 pub use participants::*;
+pub use polls::*;
 pub use rooms::*;
 
 pub const ROOM_TYPE_ONE_TO_ONE: i64 = 1;
@@ -202,8 +204,28 @@ pub fn ensure_talk_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_talk_messages_room_id ON talk_messages(room_id, id);
         CREATE INDEX IF NOT EXISTS idx_talk_participants_user ON talk_participants(user_id);
+        CREATE TABLE IF NOT EXISTS talk_polls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            room_id INTEGER NOT NULL REFERENCES talk_rooms(id) ON DELETE CASCADE,
+            question TEXT NOT NULL,
+            options_json TEXT NOT NULL,
+            actor_type TEXT NOT NULL DEFAULT 'users',
+            actor_id TEXT NOT NULL,
+            actor_display_name TEXT NOT NULL,
+            status INTEGER NOT NULL DEFAULT 0,
+            result_mode INTEGER NOT NULL DEFAULT 0,
+            max_votes INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS talk_poll_votes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            poll_id INTEGER NOT NULL REFERENCES talk_polls(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL,
+            option_idx INTEGER NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_talk_notifications_user ON talk_notifications(user_id);",
     )?;
+    let _ = conn.execute("ALTER TABLE talk_participants ADD COLUMN notification_calls INTEGER NOT NULL DEFAULT 1", []);
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN description TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN listable INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE talk_rooms ADD COLUMN avatar_version TEXT NOT NULL DEFAULT ''", []);
@@ -432,7 +454,15 @@ fn format_message_for(conn: &Connection, m: &MsgRow, include_parent: bool, viewe
         m.message.clone()
     };
     obj.insert("message".into(), json!(display_msg));
-    let mparams: Value = serde_json::from_str(&m.message_parameters).unwrap_or_else(|_| json!({}));
+    let mut mparams: Value = serde_json::from_str(&m.message_parameters).unwrap_or_else(|_| json!({}));
+    if let Some(map) = mparams.as_object_mut() {
+        for (k, v) in map.iter_mut() {
+            if !v.is_object() {
+                let s = v.as_str().map(|x| x.to_string()).unwrap_or_else(|| v.to_string());
+                *v = json!({ "type": k, "id": s, "name": s });
+            }
+        }
+    }
     obj.insert("messageParameters".into(), mparams);
     obj.insert("messageType".into(), json!(m.message_type));
     obj.insert("systemMessage".into(), json!(m.system_message));
@@ -545,7 +575,7 @@ fn build_room_json(
             "SELECT r.token, r.room_type, r.name, r.object_type, r.object_id, r.last_activity, r.read_only,
                     p.id, p.participant_type, p.last_read_message, p.is_favorite, p.notification_level, p.last_ping,
                     COALESCE(r.description, ''), COALESCE(r.listable, 0), COALESCE(r.avatar_version, ''), COALESCE(p.is_archived, 0),
-                    COALESCE(r.mention_permissions, 0)
+                    COALESCE(r.mention_permissions, 0), COALESCE(p.notification_calls, 1)
              FROM talk_rooms r
              JOIN talk_participants p ON p.room_id = r.id AND p.user_id = ?2
              WHERE r.id = ?1",
@@ -570,6 +600,7 @@ fn build_room_json(
                     row.get::<_, String>(15)?,
                     row.get::<_, i64>(16)?,
                     row.get::<_, i64>(17)?,
+                    row.get::<_, i64>(18)?,
                 ))
             },
         )
@@ -594,6 +625,7 @@ fn build_room_json(
         avatar_version,
         is_archived,
         mention_permissions,
+        notification_calls,
     )) = room_row
     else {
         return Ok(None);
@@ -604,7 +636,7 @@ fn build_room_json(
 
     let unread_messages: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM talk_messages WHERE room_id = ?1 AND id > ?2 AND deleted = 0 AND actor_id != ?3",
+            "SELECT COUNT(*) FROM talk_messages WHERE room_id = ?1 AND id > ?2 AND deleted = 0 AND actor_id != ?3 AND message_type != 'system'",
             params![room_id, last_read_message, user],
             |r| r.get(0),
         )
@@ -665,8 +697,17 @@ fn build_room_json(
     obj.insert("canStartCall".into(), json!(true));
     obj.insert("lastActivity".into(), json!(last_activity));
     obj.insert("isFavorite".into(), json!(is_favorite != 0));
-    obj.insert("notificationLevel".into(), json!(notification_level));
-    obj.insert("notificationCalls".into(), json!(0));
+    let eff_notify_level = if notification_level == 0 {
+        if room_type == ROOM_TYPE_ONE_TO_ONE || room_type == ROOM_TYPE_NOTE_TO_SELF {
+            1
+        } else {
+            2
+        }
+    } else {
+        notification_level
+    };
+    obj.insert("notificationLevel".into(), json!(eff_notify_level));
+    obj.insert("notificationCalls".into(), json!(notification_calls));
     let (eff_perms, att_perms, def_perms, _, lobby_state, lobby_timer) =
         resolve_room_perms(conn, room_id, user, participant_type)?;
     obj.insert("lobbyState".into(), json!(lobby_state));
@@ -697,8 +738,14 @@ fn build_room_json(
     obj.insert("canLeaveConversation".into(), json!(room_type != ROOM_TYPE_ONE_TO_ONE && room_type != ROOM_TYPE_NOTE_TO_SELF));
     obj.insert("canDeleteConversation".into(), json!(participant_type == PARTICIPANT_OWNER && room_type != ROOM_TYPE_ONE_TO_ONE && room_type != ROOM_TYPE_NOTE_TO_SELF));
     obj.insert("description".into(), json!(description));
-    obj.insert("avatarVersion".into(), json!(avatar_version));
-    obj.insert("isCustomAvatar".into(), json!(!avatar_version.is_empty()));
+    let is_custom_avatar = !avatar_version.is_empty();
+    let eff_avatar_version = if is_custom_avatar {
+        avatar_version
+    } else {
+        "v4".to_string()
+    };
+    obj.insert("avatarVersion".into(), json!(eff_avatar_version));
+    obj.insert("isCustomAvatar".into(), json!(is_custom_avatar || room_type == ROOM_TYPE_NOTE_TO_SELF));
     obj.insert("callFlag".into(), json!(my_in_call));
     obj.insert("callRecording".into(), json!(0));
     obj.insert("callStartTime".into(), json!(0));

@@ -191,6 +191,9 @@ pub async fn chat_receive(
     }
 
     if !msgs.is_empty() {
+        if q.set_read_marker == 1 {
+            crate::signaling::broadcast_user_conversations_refresh(&user);
+        }
         let mut resp = ocs_response(Value::Array(msgs), &headers, &uri);
         attach_chat_headers(&mut resp, last_given, common_read);
         return resp;
@@ -518,6 +521,7 @@ pub async fn chat_send(
     match res {
         Ok(Ok(Some((msg_id, mj, common_read, recipients)))) => {
             let _ = chat_notify_tx().send((token.clone(), msg_id));
+            crate::signaling::broadcast_room_chat_comment(&token, mj.clone(), common_read);
             crate::signaling::broadcast_room_chat_refresh(&token);
             if !recipients.is_empty() {
                 for rec in &recipients {
@@ -604,6 +608,7 @@ pub async fn chat_edit(
     match res {
         Ok(Ok((mj, common_read))) => {
             let _ = chat_notify_tx().send((token.clone(), msg_id));
+            crate::signaling::broadcast_room_chat_comment(&token, mj.clone(), common_read);
             crate::signaling::broadcast_room_chat_refresh(&token);
             let mut resp = ocs_response(mj, &headers, &uri);
             attach_chat_headers(&mut resp, None, common_read);
@@ -729,6 +734,7 @@ pub async fn chat_read(
 
     match res {
         Ok(Some(common_read)) => {
+            crate::signaling::broadcast_user_conversations_refresh(&user);
             let mut resp = ocs_response(json!([]), &headers, &uri);
             attach_chat_headers(&mut resp, None, common_read);
             resp
@@ -861,6 +867,11 @@ pub(crate) fn post_shared_file_message(
     base_url: &str,
     reference_id: &str,
 ) -> Result<i64, String> {
+    let preview_avail = if mimetype.starts_with("image/") {
+        "yes"
+    } else {
+        "no"
+    };
     let mparams = json!({
         "file": {
             "type": "file",
@@ -869,7 +880,7 @@ pub(crate) fn post_shared_file_message(
             "path": format!("/{rel_path}"),
             "size": size.to_string(),
             "mimetype": mimetype,
-            "preview-available": "yes",
+            "preview-available": preview_avail,
             "link": format!("{}/index.php/f/{}", base_url.trim_end_matches('/'), file_id)
         }
     })

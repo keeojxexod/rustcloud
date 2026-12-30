@@ -128,6 +128,7 @@ pub fn set_user_call_flags(room_token: &str, user_id: &str, in_call: i64) {
             "actorId": entry.user_id,
             "userid": entry.user_id,
             "userId": entry.user_id,
+            "displayName": entry.user_id,
             "sessionid": sid,
             "sessionId": sid,
             "nextcloudSessionId": nc_sid,
@@ -311,6 +312,7 @@ fn leave_current_room(sid: &str) -> Option<String> {
         })
         .to_string();
         send_to_room(rtok, &evt, Some(sid));
+        crate::sfu::remove_session(sid.to_string());
     }
     prev_room
 }
@@ -423,6 +425,18 @@ fn process_client_message(
             }
             *my_sid = Some(sid.clone());
             *my_uid = Some(uid.clone());
+            let mut features = vec![
+                "audio-video-permissions",
+                "chat-relay",
+                "incall-all",
+                "permissions",
+                "switchto",
+                "transient-data",
+                "welcome",
+            ];
+            if crate::sfu::sfu_enabled() {
+                features.push("mcu");
+            }
             let out = json!({
                 "id": req_id,
                 "type": "hello",
@@ -433,15 +447,7 @@ fn process_client_message(
                     "userid": uid,
                     "server": {
                         "version": "2.0.0",
-                        "features": [
-                            "audio-video-permissions",
-                            "chat-relay",
-                            "incall-all",
-                            "permissions",
-                            "switchto",
-                            "transient-data",
-                            "welcome"
-                        ]
+                        "features": features
                     }
                 }
             })
@@ -506,9 +512,16 @@ fn process_client_message(
                                 .filter(|s| s != sid)
                                 .filter_map(|s| {
                                     sessions.get(&s).map(|e| {
+                                        let nc_sid = e.nc_session_id.as_deref().unwrap_or(s.as_str());
                                         json!({
                                             "sessionid": s,
+                                            "roomsessionid": nc_sid,
                                             "userid": e.user_id,
+                                            "displayName": e.user_id,
+                                            "user": {
+                                                "id": e.user_id,
+                                                "displayname": e.user_id
+                                            },
                                             "inCall": e.in_call,
                                             "incall": e.in_call
                                         })
@@ -532,6 +545,12 @@ fn process_client_message(
                     );
                 }
 
+                let nc_sid_join = hub()
+                    .sessions
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.get(sid).and_then(|e| e.nc_session_id.clone()))
+                    .unwrap_or_else(|| sid.clone());
                 let join_evt = json!({
                     "type": "event",
                     "event": {
@@ -539,7 +558,13 @@ fn process_client_message(
                         "type": "join",
                         "join": [{
                             "sessionid": sid,
+                            "roomsessionid": nc_sid_join,
                             "userid": uid,
+                            "displayName": uid,
+                            "user": {
+                                "id": uid,
+                                "displayname": uid
+                            },
                             "inCall": 0,
                             "incall": 0
                         }]
@@ -586,6 +611,194 @@ fn process_client_message(
                 }
             })
             .to_string();
+
+            if crate::sfu::sfu_enabled() && rec_type == "session" && !rec_sid.is_empty() {
+                let msg_type = data.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                let rtype = data
+                    .get("roomType")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("video")
+                    .to_string();
+                let req_sid_field = data
+                    .get("sid")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+
+                if rec_sid == sid && msg_type == "offer" {
+                    let sdp = data
+                        .pointer("/payload/sdp")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let rtok = hub()
+                        .sessions
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.get(sid).and_then(|e| e.room_token.clone()))
+                        .unwrap_or_default();
+                    let sid_c = sid.clone();
+                    let uid_c = uid.clone();
+                    let tx_c = tx.clone();
+                    tokio::spawn(async move {
+                        match crate::sfu::handle_publisher_offer(
+                            sid_c.clone(),
+                            uid_c.clone(),
+                            rtok,
+                            rtype.clone(),
+                            sdp,
+                        )
+                        .await
+                        {
+                            Ok(answer_sdp) => {
+                                let resp = json!({
+                                    "type": "message",
+                                    "message": {
+                                        "sender": {
+                                            "type": "session",
+                                            "sessionid": sid_c,
+                                            "userid": uid_c
+                                        },
+                                        "data": {
+                                            "type": "answer",
+                                            "sid": req_sid_field,
+                                            "roomType": rtype,
+                                            "to": sid_c,
+                                            "payload": {
+                                                "type": "answer",
+                                                "sdp": answer_sdp
+                                            }
+                                        }
+                                    }
+                                })
+                                .to_string();
+                                let _ = tx_c.send(resp);
+                            }
+                            Err(e) => {
+                                eprintln!("SFU publisher offer error for {sid_c}: {e}");
+                            }
+                        }
+                    });
+                    let _ = tx.send(json!({ "id": req_id, "type": "message", "message": {} }).to_string());
+                    return true;
+                }
+
+                if rec_sid != sid && msg_type == "requestoffer" {
+                    let pub_uid = hub()
+                        .sessions
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.get(rec_sid).map(|e| e.user_id.clone()))
+                        .unwrap_or_default();
+                    let sub_sid = sid.clone();
+                    let pub_sid = rec_sid.to_string();
+                    let tx_c = tx.clone();
+                    tokio::spawn(async move {
+                        match crate::sfu::request_subscriber_offer(
+                            sub_sid.clone(),
+                            pub_sid.clone(),
+                            rtype.clone(),
+                        )
+                        .await
+                        {
+                            Ok(offer_sdp) => {
+                                let resp = json!({
+                                    "type": "message",
+                                    "message": {
+                                        "sender": {
+                                            "type": "session",
+                                            "sessionid": pub_sid,
+                                            "userid": pub_uid
+                                        },
+                                        "data": {
+                                            "type": "offer",
+                                            "sid": req_sid_field,
+                                            "roomType": rtype,
+                                            "to": sub_sid,
+                                            "nick": pub_uid,
+                                            "payload": {
+                                                "type": "offer",
+                                                "sdp": offer_sdp
+                                            }
+                                        }
+                                    }
+                                })
+                                .to_string();
+                                let _ = tx_c.send(resp);
+                                if !pub_uid.is_empty() {
+                                    let nick_evt = json!({
+                                        "type": "message",
+                                        "message": {
+                                            "sender": {
+                                                "type": "session",
+                                                "sessionid": pub_sid,
+                                                "userid": pub_uid
+                                            },
+                                            "data": {
+                                                "type": "nickChanged",
+                                                "roomType": rtype,
+                                                "to": sub_sid,
+                                                "payload": { "name": pub_uid }
+                                            }
+                                        }
+                                    })
+                                    .to_string();
+                                    let _ = tx_c.send(nick_evt);
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("SFU subscriber offer error for {sub_sid} <- {pub_sid}: {e}");
+                            }
+                        }
+                    });
+                    let _ = tx.send(json!({ "id": req_id, "type": "message", "message": {} }).to_string());
+                    return true;
+                }
+
+                if rec_sid != sid && msg_type == "answer" {
+                    let sdp = data
+                        .pointer("/payload/sdp")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    crate::sfu::handle_subscriber_answer(
+                        sid.clone(),
+                        rec_sid.to_string(),
+                        rtype,
+                        sdp,
+                    );
+                    let _ = tx.send(json!({ "id": req_id, "type": "message", "message": {} }).to_string());
+                    return true;
+                }
+
+                if msg_type == "candidate" {
+                    let cand = data
+                        .pointer("/payload/candidate/candidate")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    if !cand.is_empty() {
+                        crate::sfu::add_candidate(
+                            sid.clone(),
+                            rec_sid.to_string(),
+                            rtype,
+                            cand.to_string(),
+                        );
+                    }
+                    let _ = tx.send(json!({ "id": req_id, "type": "message", "message": {} }).to_string());
+                    return true;
+                }
+
+                if rec_sid == sid && matches!(msg_type, "mute" | "unmute" | "nickChanged" | "control") {
+                    if let Ok(sessions) = hub().sessions.lock() {
+                        if let Some(rtok) = sessions.get(sid).and_then(|e| e.room_token.clone()) {
+                            drop(sessions);
+                            send_to_room(&rtok, &out_evt, Some(sid));
+                        }
+                    }
+                    let _ = tx.send(json!({ "id": req_id, "type": "message", "message": {} }).to_string());
+                    return true;
+                }
+            }
 
             if rec_type == "session" && !rec_sid.is_empty() {
                 let delivered = hub()

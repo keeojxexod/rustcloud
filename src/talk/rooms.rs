@@ -62,6 +62,30 @@ pub async fn room_note_to_self(
 }
 
 
+fn insert_conversation_created_msg(
+    conn: &rusqlite::Connection,
+    room_id: i64,
+    user: &str,
+    ts: i64,
+) -> rusqlite::Result<()> {
+    let ref_id = gen_token();
+    let params_j = json!({
+        "actor": { "type": "user", "id": user, "name": user }
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO talk_messages (room_id, actor_type, actor_id, actor_display_name, timestamp, message, message_type, system_message, reference_id, message_parameters)
+         VALUES (?1, 'users', ?2, ?2, ?3, '{actor} создал(а) беседу', 'system', 'conversation_created', ?4, ?5)",
+        params![room_id, user, ts, ref_id, params_j],
+    )?;
+    let msg_id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE talk_participants SET last_read_message = MAX(last_read_message, ?1) WHERE room_id = ?2 AND user_id = ?3",
+        params![msg_id, room_id, user],
+    )?;
+    Ok(())
+}
+
 pub async fn room_create(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -175,6 +199,7 @@ pub async fn room_create(
                 params![rid, u, PARTICIPANT_USER],
             )?;
         }
+        insert_conversation_created_msg(conn, rid, &user, ts)?;
         build_room_json(conn, rid, &user, true, "0")
     });
 
@@ -251,8 +276,8 @@ pub async fn room_get(
             obj.insert("canStartCall".into(), json!(false));
             obj.insert("lastActivity".into(), json!(last_act));
             obj.insert("isFavorite".into(), json!(false));
-            obj.insert("notificationLevel".into(), json!(0));
-            obj.insert("notificationCalls".into(), json!(0));
+            obj.insert("notificationLevel".into(), json!(2));
+            obj.insert("notificationCalls".into(), json!(1));
             obj.insert("lobbyState".into(), json!(0));
             obj.insert("lobbyTimer".into(), json!(0));
             obj.insert("sipEnabled".into(), json!(0));
@@ -275,7 +300,7 @@ pub async fn room_get(
             obj.insert("canLeaveConversation".into(), json!(true));
             obj.insert("canDeleteConversation".into(), json!(false));
             obj.insert("description".into(), json!(""));
-            obj.insert("avatarVersion".into(), json!(""));
+            obj.insert("avatarVersion".into(), json!("v4"));
             obj.insert("isCustomAvatar".into(), json!(false));
             obj.insert("callFlag".into(), json!(0));
             obj.insert("callRecording".into(), json!(0));
@@ -473,7 +498,7 @@ pub async fn listed_rooms(
                 obj.insert("canLeaveConversation".into(), json!(true));
                 obj.insert("canDeleteConversation".into(), json!(false));
                 obj.insert("description".into(), json!(""));
-                obj.insert("avatarVersion".into(), json!(""));
+                obj.insert("avatarVersion".into(), json!("v4"));
                 obj.insert("isCustomAvatar".into(), json!(false));
                 obj.insert("callFlag".into(), json!(0));
                 obj.insert("callRecording".into(), json!(0));
@@ -644,94 +669,20 @@ pub async fn room_set_notify_calls(
     headers: HeaderMap,
     uri: Uri,
     Path((_ver, token)): Path<(String, String)>,
+    body: Bytes,
 ) -> Response {
     let Some(user) = check_basic_auth(&headers, &state) else {
         return unauthorized();
     };
+    let params_val = parse_request_params(&headers, &uri, &body);
+    let level = val_i64(&params_val, "level").unwrap_or(1).clamp(0, 1);
     let res = with_db(&state, |conn| {
         if let Some((rid, _, _)) = find_room_for_user(conn, &token, &user)? {
+            conn.execute(
+                "UPDATE talk_participants SET notification_calls = ?1 WHERE room_id = ?2 AND user_id = ?3",
+                params![level, rid, user],
+            )?;
             return build_room_json(conn, rid, &user, true, "0");
-        }
-        let pub_row = conn
-            .query_row(
-                "SELECT id, token, room_type, name, display_name, object_type, object_id, last_activity, read_only
-                 FROM talk_rooms
-                 WHERE token = ?1 AND (room_type = ?2 OR listable > 0)",
-                params![token, ROOM_TYPE_PUBLIC],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, i64>(7)?,
-                        r.get::<_, i64>(8)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((id, tok, rtype, name, disp, otype, oid, last_act, ro)) = pub_row {
-            let dname = if !disp.is_empty() {
-                disp
-            } else if !name.is_empty() {
-                name.clone()
-            } else {
-                "Public room".to_string()
-            };
-            let mut obj = serde_json::Map::new();
-            obj.insert("id".into(), json!(id));
-            obj.insert("token".into(), json!(tok));
-            obj.insert("type".into(), json!(rtype));
-            obj.insert("name".into(), json!(name));
-            obj.insert("displayName".into(), json!(dname));
-            obj.insert("objectType".into(), json!(otype));
-            obj.insert("objectId".into(), json!(oid));
-            obj.insert("participantType".into(), json!(0));
-            obj.insert("participantFlags".into(), json!(0));
-            obj.insert("readOnly".into(), json!(ro));
-            obj.insert("hasPassword".into(), json!(false));
-            obj.insert("hasCall".into(), json!(false));
-            obj.insert("canStartCall".into(), json!(false));
-            obj.insert("lastActivity".into(), json!(last_act));
-            obj.insert("isFavorite".into(), json!(false));
-            obj.insert("notificationLevel".into(), json!(0));
-            obj.insert("notificationCalls".into(), json!(0));
-            obj.insert("lobbyState".into(), json!(0));
-            obj.insert("lobbyTimer".into(), json!(0));
-            obj.insert("sipEnabled".into(), json!(0));
-            obj.insert("canEnableSIP".into(), json!(false));
-            obj.insert("actorType".into(), json!("users"));
-            obj.insert("actorId".into(), json!(user));
-            obj.insert("attendeeId".into(), json!(0));
-            obj.insert("attendeePin".into(), Value::Null);
-            obj.insert("attendeePermissions".into(), json!(0));
-            obj.insert("defaultPermissions".into(), json!(DEFAULT_PERMISSIONS));
-            obj.insert("callPermissions".into(), json!(0));
-            obj.insert("permissions".into(), json!(DEFAULT_PERMISSIONS));
-            obj.insert("sessionId".into(), json!("0"));
-            obj.insert("lastPing".into(), json!(0));
-            obj.insert("lastReadMessage".into(), json!(0));
-            obj.insert("lastCommonReadMessage".into(), json!(0));
-            obj.insert("unreadMessages".into(), json!(0));
-            obj.insert("unreadMention".into(), json!(false));
-            obj.insert("unreadMentionDirect".into(), json!(false));
-            obj.insert("canLeaveConversation".into(), json!(true));
-            obj.insert("canDeleteConversation".into(), json!(false));
-            obj.insert("description".into(), json!(""));
-            obj.insert("avatarVersion".into(), json!(""));
-            obj.insert("isCustomAvatar".into(), json!(false));
-            obj.insert("callFlag".into(), json!(0));
-            obj.insert("callRecording".into(), json!(0));
-            obj.insert("callStartTime".into(), json!(0));
-            obj.insert("recordingConsent".into(), json!(0));
-            obj.insert("listable".into(), json!(1));
-            obj.insert("messageExpiration".into(), json!(0));
-            obj.insert("isArchived".into(), json!(false));
-            obj.insert("mentionPermissions".into(), json!(0));
-            return Ok(Some(Value::Object(obj)));
         }
         Ok(None)
     });
@@ -744,12 +695,49 @@ pub async fn room_set_notify_calls(
 
 
 pub async fn room_make_public(
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     headers: HeaderMap,
     uri: Uri,
-    Path((_ver, token)): Path<(String, String)>,
+    Path((_ver, _token)): Path<(String, String)>,
 ) -> Response {
-    set_room_public_inner(state, headers, uri, token, true).await
+    ocs_error(
+        "Гостевой доступ по ссылке отключён на сервере",
+        StatusCode::FORBIDDEN,
+        &headers,
+        &uri,
+    )
+}
+
+pub async fn call_link_stub(Path(token): Path<String>) -> Response {
+    let safe_token: String = token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let html = format!(
+        r#"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nextcloud Talk — ссылка не поддерживается</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f3f6f9; color: #1f2937; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }}
+  .card {{ background: #fff; border-radius: 14px; box-shadow: 0 8px 30px rgba(0,0,0,0.08); max-width: 460px; width: 100%; padding: 28px; text-align: center; }}
+  h1 {{ font-size: 20px; margin: 0 0 12px; color: #0082c9; }}
+  p {{ font-size: 15px; line-height: 1.5; margin: 0 0 12px; color: #4b5563; }}
+  code {{ background: #f1f5f9; padding: 2px 6px; border-radius: 6px; font-size: 13px; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Веб-ссылка на обсуждение не работает</h1>
+    <p>Гостевой доступ и веб-интерфейс Nextcloud Talk на этом сервере отключены.</p>
+    <p>Пожалуйста, откройте обсуждение <code>{safe_token}</code> через приложение <b>Nextcloud Talk</b> на компьютере или телефоне.</p>
+  </div>
+</body>
+</html>"#
+    );
+    (StatusCode::OK, [("Content-Type", "text/html; charset=utf-8")], html).into_response()
 }
 
 

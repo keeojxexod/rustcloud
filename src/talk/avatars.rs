@@ -182,27 +182,41 @@ pub async fn room_avatar(
         return unauthorized();
     };
     let mut is_note_to_self = false;
+    let mut is_group_room = false;
     let target = with_db(&state, |conn| {
-        let Some((rid, rtype, _)) = find_room_for_user(conn, &token, &user)? else {
-            return Ok(user.clone());
-        };
-        if rtype == ROOM_TYPE_NOTE_TO_SELF {
-            is_note_to_self = true;
-            return Ok("note-to-self".to_string());
-        }
-        if rtype == ROOM_TYPE_ONE_TO_ONE {
-            let other: Option<String> = conn
-                .query_row(
-                    "SELECT user_id FROM talk_participants WHERE room_id = ?1 AND user_id != ?2 LIMIT 1",
-                    params![rid, user],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(o) = other {
-                return Ok(o);
+        if let Some((rid, rtype, _)) = find_room_for_user(conn, &token, &user)? {
+            if rtype == ROOM_TYPE_NOTE_TO_SELF {
+                is_note_to_self = true;
+                return Ok("note-to-self".to_string());
             }
+            if rtype == ROOM_TYPE_ONE_TO_ONE {
+                let other: Option<String> = conn
+                    .query_row(
+                        "SELECT user_id FROM talk_participants WHERE room_id = ?1 AND user_id != ?2 LIMIT 1",
+                        params![rid, user],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(o) = other {
+                    return Ok(o);
+                }
+            } else {
+                is_group_room = true;
+            }
+            return Ok(token.clone());
         }
-        Ok(token.clone())
+        let is_pub: Option<i64> = conn
+            .query_row(
+                "SELECT room_type FROM talk_rooms WHERE token = ?1 AND (room_type = ?2 OR listable > 0)",
+                params![token, ROOM_TYPE_PUBLIC],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if is_pub.is_some() {
+            is_group_room = true;
+            return Ok(token.clone());
+        }
+        Ok(user.clone())
     })
     .unwrap_or_else(|_| user.clone());
 
@@ -224,15 +238,64 @@ pub async fn room_avatar(
 
     if is_note_to_self {
         let is_dark = uri.path().ends_with("/dark");
-        let svg = if is_dark {
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><circle cx="64" cy="64" r="62" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/><path d="M44 34h40a6 6 0 0 1 6 6v56l-26-16-26 16V40a6 6 0 0 1 6-6z" fill="none" stroke="#e2e8f0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
-        } else {
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><circle cx="64" cy="64" r="62" fill="#0082c9"/><path d="M44 34h40a6 6 0 0 1 6 6v56l-26-16-26 16V40a6 6 0 0 1 6-6z" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
-        };
-        return (StatusCode::OK, [("Content-Type", "image/svg+xml; charset=utf-8")], svg).into_response();
+        let wants_svg = headers
+            .get(axum::http::header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.contains("image/svg+xml"));
+        if wants_svg {
+            let svg = if is_dark {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><circle cx="64" cy="64" r="62" fill="#1e293b" stroke="#38bdf8" stroke-width="3"/><path d="M44 34h40a6 6 0 0 1 6 6v56l-26-16-26 16V40a6 6 0 0 1 6-6z" fill="none" stroke="#e2e8f0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+            } else {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><circle cx="64" cy="64" r="62" fill="#0082c9"/><path d="M44 34h40a6 6 0 0 1 6 6v56l-26-16-26 16V40a6 6 0 0 1 6-6z" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+            };
+            return (StatusCode::OK, [("Content-Type", "image/svg+xml; charset=utf-8")], svg).into_response();
+        }
+        let mut img = image::RgbaImage::new(512, 512);
+        let bg = if is_dark { [30u8, 41, 59] } else { [0u8, 130, 201] };
+        let fg = if is_dark { [226u8, 232, 240] } else { [255u8, 255, 255] };
+        for y in 0..512i32 {
+            for x in 0..512i32 {
+                let mut bg_hits = 0u32;
+                let mut fg_hits = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let px = x as f32 + (sx as f32 + 0.5) * 0.25;
+                        let py = y as f32 + (sy as f32 + 0.5) * 0.25;
+                        let dx = px - 256.0;
+                        let dy = py - 256.0;
+                        if dx * dx + dy * dy <= 248.0 * 248.0 {
+                            bg_hits += 1;
+                            let notch_y = 384.0 - (88.0 - (px - 256.0).abs()).max(0.0);
+                            let in_outer = (168.0..=344.0).contains(&px) && (128.0..=384.0).contains(&py) && py <= notch_y;
+                            let in_inner = (196.0..=316.0).contains(&px) && (156.0..=notch_y - 28.0).contains(&py);
+                            if in_outer && !in_inner {
+                                fg_hits += 1;
+                            }
+                        }
+                    }
+                }
+                let px_out = if bg_hits == 0 {
+                    image::Rgba([0, 0, 0, 0])
+                } else {
+                    let t = fg_hits as f32 / bg_hits as f32;
+                    let a = ((bg_hits as f32 / 16.0) * 255.0).round() as u8;
+                    let r = (bg[0] as f32 * (1.0 - t) + fg[0] as f32 * t).round() as u8;
+                    let g = (bg[1] as f32 * (1.0 - t) + fg[1] as f32 * t).round() as u8;
+                    let b = (bg[2] as f32 * (1.0 - t) + fg[2] as f32 * t).round() as u8;
+                    image::Rgba([r, g, b, a])
+                };
+                img.put_pixel(x as u32, y as u32, px_out);
+            }
+        }
+        let mut png_bytes = Vec::new();
+        let _ = image::DynamicImage::ImageRgba8(img).write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        );
+        return (StatusCode::OK, [("Content-Type", "image/png")], png_bytes).into_response();
     }
 
-    let mut img = image::RgbaImage::new(128, 128);
+    let mut img = image::RgbaImage::new(512, 512);
     let mut hash: u32 = 2166136261;
     for b in target.as_bytes() {
         hash = hash.wrapping_mul(16777619) ^ (*b as u32);
@@ -245,26 +308,56 @@ pub async fn room_avatar(
         (220, 38, 38),
         (13, 148, 136),
     ];
-    let (r, g, b) = palette[(hash as usize) % palette.len()];
-    for y in 0..128i32 {
-        for x in 0..128i32 {
-            let dx = x - 64;
-            let dy = y - 64;
-            if dx * dx + dy * dy <= 62 * 62 {
-                // Draw a clean white person/group silhouette inside the colored circle
-                let in_head = (x - 64) * (x - 64) + (y - 46) * (y - 46) <= 15 * 15;
-                let bx = x - 64;
-                let by = y - 92;
-                let in_body = by <= 0 && (bx * bx) * 196 + (by * by) * 676 <= 26 * 26 * 14 * 14 && y >= 68;
-                let is_fg = in_head || in_body;
-                if is_fg {
-                    img.put_pixel(x as u32, y as u32, image::Rgba([255, 255, 255, 255]));
-                } else {
-                    img.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, 255]));
+    let (cr, cg, cb) = palette[(hash as usize) % palette.len()];
+    for y in 0..512i32 {
+        for x in 0..512i32 {
+            let mut bg_hits = 0u32;
+            let mut fg_hits = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let px = x as f32 + (sx as f32 + 0.5) * 0.25;
+                    let py = y as f32 + (sy as f32 + 0.5) * 0.25;
+                    let dx = px - 256.0;
+                    let dy = py - 256.0;
+                    if dx * dx + dy * dy <= 248.0 * 248.0 {
+                        bg_hits += 1;
+                        let is_fg = if is_group_room {
+                            // Crisp outline-style two-person group icon matching Note to self style
+                            let d1 = ((px - 208.0).powi(2) + (py - 196.0).powi(2)).sqrt();
+                            let h1_ring = (29.0..=47.0).contains(&d1);
+                            let s1_d = (((px - 208.0) / 86.0).powi(2) + ((py - 344.0) / 72.0).powi(2)).sqrt();
+                            let s1_ring = py >= 262.0 && py <= 350.0 && (0.78..=1.0).contains(&s1_d);
+                            let mask1 = d1 <= 58.0 || (py >= 252.0 && py <= 358.0 && s1_d <= 1.14);
+
+                            let d2 = ((px - 320.0).powi(2) + (py - 210.0).powi(2)).sqrt();
+                            let h2_ring = (22.0..=38.0).contains(&d2);
+                            let s2_d = (((px - 320.0) / 68.0).powi(2) + ((py - 342.0) / 58.0).powi(2)).sqrt();
+                            let s2_ring = py >= 274.0 && py <= 348.0 && (0.75..=1.0).contains(&s2_d);
+                            (h1_ring || s1_ring) || (!mask1 && (h2_ring || s2_ring))
+                        } else {
+                            let d = ((px - 256.0).powi(2) + (py - 196.0).powi(2)).sqrt();
+                            let h_ring = (32.0..=52.0).contains(&d);
+                            let s_d = (((px - 256.0) / 96.0).powi(2) + ((py - 356.0) / 80.0).powi(2)).sqrt();
+                            let s_ring = py >= 268.0 && py <= 362.0 && (0.78..=1.0).contains(&s_d);
+                            h_ring || s_ring
+                        };
+                        if is_fg {
+                            fg_hits += 1;
+                        }
+                    }
                 }
-            } else {
-                img.put_pixel(x as u32, y as u32, image::Rgba([0, 0, 0, 0]));
             }
+            let px_out = if bg_hits == 0 {
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                let t = fg_hits as f32 / bg_hits as f32;
+                let a = ((bg_hits as f32 / 16.0) * 255.0).round() as u8;
+                let r = (cr as f32 * (1.0 - t) + 255.0 * t).round() as u8;
+                let g = (cg as f32 * (1.0 - t) + 255.0 * t).round() as u8;
+                let b = (cb as f32 * (1.0 - t) + 255.0 * t).round() as u8;
+                image::Rgba([r, g, b, a])
+            };
+            img.put_pixel(x as u32, y as u32, px_out);
         }
     }
     let mut png_bytes = Vec::new();

@@ -170,6 +170,7 @@ mod tests {
         .await;
         assert_eq!(st_recv, StatusCode::OK);
         assert_eq!(vrecv["ocs"]["data"].as_array().unwrap().len(), 1);
+        assert_eq!(vrecv["ocs"]["data"][0]["message"], "Hello Bob (edited)");
         assert!(hdrs.get("X-Chat-Last-Given").is_some());
 
         // Carol (non-participant) cannot read or send
@@ -233,6 +234,7 @@ mod tests {
         )
         .await;
         let token = v1["ocs"]["data"]["token"].as_str().unwrap().to_string();
+        let init_id = v1["ocs"]["data"]["lastMessage"]["id"].as_i64().unwrap_or(0);
         let chat_uri: Uri = format!("/ocs/v2.php/apps/spreed/api/v1/chat/{}?format=json", token).parse().unwrap();
 
         let st_clone = state.clone();
@@ -247,7 +249,7 @@ mod tests {
                 Query(ChatReceiveQuery {
                     look_into_future: 1,
                     limit: 50,
-                    last_known_message_id: 0,
+                    last_known_message_id: init_id,
                     include_last_known: 0,
                     timeout: 5,
                     set_read_marker: 1,
@@ -537,9 +539,11 @@ mod tests {
         .await;
         let (_, _, ntsv) = resp_json(nts).await;
         let nts_tok = ntsv["ocs"]["data"]["token"].as_str().unwrap().to_string();
+        let mut h_svg = h_alice.clone();
+        h_svg.insert(axum::http::header::ACCEPT, HeaderValue::from_static("image/svg+xml"));
         let nts_av = room_avatar(
             State(state.clone()),
-            h_alice.clone(),
+            h_svg.clone(),
             format!("/ocs/v2.php/apps/spreed/api/v1/room/{nts_tok}/avatar").parse().unwrap(),
             Path(("v1".into(), nts_tok.clone())),
         )
@@ -548,9 +552,19 @@ mod tests {
         let nts_svg = String::from_utf8_lossy(&nts_bytes);
         assert!(nts_svg.contains("<svg") && nts_svg.contains("#0082c9") && nts_svg.contains("<path"));
 
+        let nts_png = room_avatar(
+            State(state.clone()),
+            h_alice.clone(),
+            format!("/ocs/v2.php/apps/spreed/api/v1/room/{nts_tok}/avatar").parse().unwrap(),
+            Path(("v1".into(), nts_tok.clone())),
+        )
+        .await;
+        let nts_png_bytes = axum::body::to_bytes(nts_png.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&nts_png_bytes[..4], b"\x89PNG");
+
         let nts_dark = room_avatar(
             State(state.clone()),
-            h_alice,
+            h_svg,
             format!("/ocs/v2.php/apps/spreed/api/v1/room/{nts_tok}/avatar/dark").parse().unwrap(),
             Path(("v1".into(), nts_tok)),
         )

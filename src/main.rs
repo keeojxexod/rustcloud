@@ -30,6 +30,7 @@ mod push;
 mod push_proxy;
 mod setup;
 mod security;
+mod sfu;
 mod signaling;
 mod streaming;
 mod state;
@@ -788,6 +789,14 @@ async fn main() {
         .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/attachment/folder", post(talk::chat_attachment_folder))
         .route("/ocs/v2.php/apps/spreed/api/{ver}/chat/{token}/{message_id}", axum::routing::put(talk::chat_edit).delete(talk::chat_delete))
         .route("/ocs/v1.php/apps/spreed/api/{ver}/chat/{token}/{message_id}", axum::routing::put(talk::chat_edit).delete(talk::chat_delete))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/poll/{token}", post(talk::poll_create))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/poll/{token}", post(talk::poll_create))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/poll/{token}/drafts", get(talk::poll_drafts_empty))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/poll/{token}/drafts", get(talk::poll_drafts_empty))
+        .route("/ocs/v2.php/apps/spreed/api/{ver}/poll/{token}/{poll_id}", get(talk::poll_get).post(talk::poll_vote).delete(talk::poll_close))
+        .route("/ocs/v1.php/apps/spreed/api/{ver}/poll/{token}/{poll_id}", get(talk::poll_get).post(talk::poll_vote).delete(talk::poll_close))
+        .route("/call/{token}", get(talk::call_link_stub))
+        .route("/index.php/call/{token}", get(talk::call_link_stub))
         // Public links: page + download + WebDAV proxy by token.
         .route("/s/{*rest}", any(shares::public_page))
         .route("/s/", any(shares::public_page))

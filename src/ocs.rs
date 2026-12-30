@@ -198,7 +198,8 @@ pub(crate) async fn capabilities(State(state): State<AppState>, headers: HeaderM
                     "reactions",
                     "avatar",
                     "archived-conversations-v2",
-                    "unified-search"
+                    "unified-search",
+                    "talk-polls"
                 ],
                 "config": {
                     "attachments": {
