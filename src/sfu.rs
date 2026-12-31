@@ -569,6 +569,7 @@ fn handle_cmd(
                     .sdp_api()
                     .accept_offer(offer)
                     .map_err(|e| format!("accept_offer failed: {e:?}"))?;
+                subscribers.retain(|(_, s_pub, s_rtype), _| !(s_pub == &pub_sid && s_rtype == &room_type));
                 publishers.insert(
                     key,
                     PublisherPeer {

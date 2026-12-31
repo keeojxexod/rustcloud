@@ -22,6 +22,7 @@ struct SignalingHub {
     tickets: Mutex<HashMap<String, String>>,
     sessions: Mutex<HashMap<String, SessionEntry>>,
     rooms: Mutex<HashMap<String, HashSet<String>>>,
+    resumable: Mutex<HashMap<String, String>>,
 }
 
 static HUB: OnceLock<SignalingHub> = OnceLock::new();
@@ -31,6 +32,7 @@ fn hub() -> &'static SignalingHub {
         tickets: Mutex::new(HashMap::new()),
         sessions: Mutex::new(HashMap::new()),
         rooms: Mutex::new(HashMap::new()),
+        resumable: Mutex::new(HashMap::new()),
     })
 }
 
@@ -285,13 +287,14 @@ fn send_to_session(target_sid: &str, payload: &str) {
     }
 }
 
-fn leave_current_room(sid: &str) -> Option<String> {
+fn leave_current_room(sid: &str) -> Option<(String, String, i64)> {
     let h = hub();
-    let prev_room = {
+    let (prev_room, uid, was_in_call) = {
         let mut sessions = h.sessions.lock().ok()?;
         let entry = sessions.get_mut(sid)?;
+        let was = entry.in_call;
         entry.in_call = 0;
-        entry.room_token.take()
+        (entry.room_token.take(), entry.user_id.clone(), was)
     };
     if let Some(ref rtok) = prev_room {
         if let Ok(mut rooms) = h.rooms.lock() {
@@ -313,8 +316,9 @@ fn leave_current_room(sid: &str) -> Option<String> {
         .to_string();
         send_to_room(rtok, &evt, Some(sid));
         crate::sfu::remove_session(sid.to_string());
+        return Some((rtok.clone(), uid, was_in_call));
     }
-    prev_room
+    None
 }
 
 pub async fn ws_spreed_handler(
@@ -351,9 +355,30 @@ async fn handle_socket(socket: WebSocket, state: crate::state::AppState) {
     }
 
     if let Some(ref sid) = my_sid {
-        let _ = leave_current_room(sid);
+        let left = leave_current_room(sid);
         if let Ok(mut sessions) = hub().sessions.lock() {
             sessions.remove(sid);
+        }
+        if let Some((rtok, uid, was_in_call)) = left {
+            if was_in_call > 0 {
+                let still_in_call = room_user_sessions(&rtok, &uid).into_iter().any(|s| {
+                    hub().sessions
+                        .lock()
+                        .ok()
+                        .and_then(|sess| sess.get(&s).map(|e| e.in_call > 0))
+                        .unwrap_or(false)
+                });
+                if !still_in_call {
+                    if let Ok(conn) = state.db.lock() {
+                        let _ = conn.execute(
+                            "UPDATE talk_participants SET in_call = 0
+                             WHERE user_id = ?1 AND room_id = (SELECT id FROM talk_rooms WHERE token = ?2)",
+                            rusqlite::params![uid, rtok],
+                        );
+                    }
+                    set_user_call_flags(&rtok, &uid, 0);
+                }
+            }
         }
     }
     write_task.abort();
@@ -393,7 +418,18 @@ fn process_client_message(
                 .or_else(|| v.pointer("/hello/auth/params/ticket"))
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
-            let uid = lookup_ticket(state, ticket);
+            let mut resumed = false;
+            let uid = lookup_ticket(state, ticket).or_else(|| {
+                if !resume_id.is_empty() {
+                    let found = hub().resumable.lock().ok().and_then(|r| r.get(resume_id).cloned());
+                    if found.is_some() {
+                        resumed = true;
+                    }
+                    found
+                } else {
+                    None
+                }
+            });
             let Some(uid) = uid else {
                 let err_code = if !resume_id.is_empty() && ticket.is_empty() {
                     "no_such_session"
@@ -410,7 +446,17 @@ fn process_client_message(
                 let _ = tx.send(out);
                 return true;
             };
-            let sid = gen_hex(32);
+            let sid = if resumed {
+                resume_id.to_string()
+            } else {
+                gen_hex(32)
+            };
+            if let Ok(mut resumable) = hub().resumable.lock() {
+                if resumable.len() > 2000 {
+                    resumable.clear();
+                }
+                resumable.insert(sid.clone(), uid.clone());
+            }
             if let Ok(mut sessions) = hub().sessions.lock() {
                 sessions.insert(
                     sid.clone(),

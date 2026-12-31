@@ -750,14 +750,30 @@ pub async fn call_leave(
         } else {
             None
         };
-        Ok(Some(sys_evt))
+        let room_users: Vec<String> = conn
+            .prepare("SELECT user_id FROM talk_participants WHERE room_id = ?1")
+            .and_then(|mut s| {
+                let rows = s
+                    .query_map(params![rid], |r| r.get(0))?
+                    .filter_map(Result::ok)
+                    .collect();
+                Ok(rows)
+            })
+            .unwrap_or_default();
+        Ok(Some((sys_evt, room_users)))
     });
     match res {
-        Ok(Some(sys_evt)) => {
+        Ok(Some((sys_evt, room_users))) => {
+            for sid in crate::signaling::room_user_sessions(&token, &user) {
+                crate::sfu::remove_session(sid);
+            }
             crate::signaling::set_user_call_flags(&token, &user, 0);
             if let Some((mid, mj, cr)) = sys_evt {
                 let _ = chat_notify_tx().send((token.clone(), mid));
                 crate::signaling::broadcast_room_chat_comment(&token, mj, cr);
+            }
+            for u in &room_users {
+                crate::signaling::broadcast_user_conversations_refresh(u);
             }
             ocs_response(json!([]), &headers, &uri)
         }
@@ -803,7 +819,13 @@ pub async fn call_ring(
     match res {
         Ok(Some(Some((target_uid, nid)))) => {
             let push_subj = format!("{user} is calling you");
-            crate::push_proxy::dispatch_talk_call_push(&state, &[(target_uid, nid)], &token, &push_subj);
+            crate::push_proxy::dispatch_talk_call_push(&state, &[(target_uid.clone(), nid)], &token, &push_subj);
+            let _ = state.push_tx.send(std::sync::Arc::new(
+                crate::state::PushPayload::Notification {
+                    users: vec![target_uid.clone()],
+                },
+            ));
+            crate::signaling::broadcast_user_conversations_refresh(&target_uid);
             ocs_response(json!([]), &headers, &uri)
         }
         Ok(Some(None)) | Ok(None) => ocs_error("Not found", StatusCode::NOT_FOUND, &headers, &uri),
